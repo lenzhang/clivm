@@ -1,0 +1,29 @@
+<resources>
+    <string name="app_name">CLIVM Verify Lab</string>
+    <string name="header">CLIVM Verify Lab • Android 15</string>
+    <string name="last_action">Last: %1$s</string>
+    <string name="counter">Counter: %1$d</string>
+    <string name="task_hint">Type task name...</string>
+    <string name="tasks">Tasks: %1$d (Latest: %2$s)</string>
+    <string name="selected">Selected: %1$s</string>
+    <string name="inspector">Verify Lab Inspector</string>
+    <string name="inspector_details">Counter: %1$d\nTasks: %2$d\nTheme: %3$s\nSelected: %4$s</string>
+    <string-array name="items">
+        <item>Tap Gesture</item>
+        <item>Long Press</item>
+        <item>Text Entry</item>
+        <item>Key Event</item>
+        <item>Focus Change</item>
+        <item>Toggle State</item>
+        <item>Screen Capture</item>
+        <item>Scroll Position</item>
+        <item>View Hierarchy</item>
+        <item>Task Storage</item>
+        <item>Swipe Velocity</item>
+        <item>Deep Swipe Target</item>
+        <item>Dialog Focus</item>
+        <item>Back Gesture</item>
+        <item>State Restore</item>
+        <item>Bottom Anchor</item>
+    </string-array>
+</resources>

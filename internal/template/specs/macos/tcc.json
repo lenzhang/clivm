@@ -1,0 +1,10 @@
+{
+  "identifier": "/usr/local/bin/clivm-macos-helper",
+  "identifier_type": "path",
+  "code_requirement_source": "signed_guest_helper",
+  "services": {
+    "kTCCServiceAccessibility": "Allow",
+    "kTCCServiceScreenCapture": "AllowStandardUserToSetSystemService"
+  },
+  "verify_in_guest": true
+}

@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    name: Go Test & Race Detector (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.mod
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+      - name: Cross-compile ARM64 targets
+        run: |
+          GOOS=windows GOARCH=arm64 go build ./cmd/clivm ./apps/verify-lab/windows
+          GOOS=linux GOARCH=arm64 go build ./cmd/clivm ./cmd/clivmd ./cmd/clivm-relay
+
+  site:
+    name: Site & Hygiene Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node --check site/assets/app.js
+      - name: Check tracked text for local home paths and LAN addresses
+        run: |
+          # Allow only the synthetic Windows profile in the adapter test.
+          if git grep -nIP '[/]Users/(?!Tester/AppData/Local/Demo")|192[.]168[.]4[.]'; then
+            echo "::error::Remove local paths and LAN addresses before publishing."
+            exit 1
+          else
+            test "$?" -eq 1
+          fi

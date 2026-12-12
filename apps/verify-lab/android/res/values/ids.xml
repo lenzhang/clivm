@@ -1,0 +1,33 @@
+<resources>
+    <item type="id" name="tv_header" />
+    <item type="id" name="tv_last_action" />
+    <item type="id" name="tv_counter" />
+    <item type="id" name="btn_inc1" />
+    <item type="id" name="btn_inc5" />
+    <item type="id" name="btn_zero" />
+    <item type="id" name="input_task" />
+    <item type="id" name="btn_submit" />
+    <item type="id" name="tv_tasks_summary" />
+    <item type="id" name="switch_dark" />
+    <item type="id" name="switch_sync" />
+    <item type="id" name="scroll_list" />
+    <item type="id" name="item_01" />
+    <item type="id" name="item_02" />
+    <item type="id" name="item_03" />
+    <item type="id" name="item_04" />
+    <item type="id" name="item_05" />
+    <item type="id" name="item_06" />
+    <item type="id" name="item_07" />
+    <item type="id" name="item_08" />
+    <item type="id" name="item_09" />
+    <item type="id" name="item_10" />
+    <item type="id" name="item_11" />
+    <item type="id" name="item_12" />
+    <item type="id" name="item_13" />
+    <item type="id" name="item_14" />
+    <item type="id" name="item_15" />
+    <item type="id" name="item_16" />
+    <item type="id" name="tv_selected" />
+    <item type="id" name="btn_inspector" />
+    <item type="id" name="btn_close_inspector" />
+</resources>

@@ -1,0 +1,384 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"clivm/internal/adapters"
+	p "clivm/internal/protocol"
+	"clivm/internal/providers"
+)
+
+type runtimeStub struct {
+	providers.RuntimeProvider
+	report                    providers.BarrierReport
+	resets, checks, destroyed atomic.Int32
+}
+
+func (*runtimeStub) Name() string                   { return "test" }
+func (*runtimeStub) SupportedTargets() []p.TargetOS { return []p.TargetOS{p.TargetIOS} }
+func (*runtimeStub) LifecycleCapabilities() p.LifecycleCapabilities {
+	return p.LifecycleCapabilities{ColdBoot: p.CapAvailable}
+}
+func (*runtimeStub) ExecutionKind() p.ExecutionKind { return p.ExecSimulator }
+func (*runtimeStub) Create(_ context.Context, s providers.InstanceSpec) (*providers.InstanceHandle, error) {
+	return &providers.InstanceHandle{InstanceID: s.InstanceID}, nil
+}
+func (*runtimeStub) Start(context.Context, string) error { return nil }
+func (rt *runtimeStub) VerifyRestoreBarrier(context.Context, string) (providers.BarrierReport, error) {
+	rt.checks.Add(1)
+	return rt.report, nil
+}
+func (rt *runtimeStub) Reset(context.Context, string, p.ResetScope) error {
+	rt.resets.Add(1)
+	return nil
+}
+func (*runtimeStub) FocusNativeWindow(context.Context, string) error { return nil }
+func (rt *runtimeStub) Destroy(ctx context.Context, _ string) error {
+	rt.destroyed.Add(1)
+	return ctx.Err()
+}
+
+type devStub struct {
+	adapters.DeviceAdapter
+	frames, reads, clicks atomic.Int32
+	empty, failUI         bool
+}
+
+func (dev *devStub) CaptureFrame(_ context.Context, epoch uint64) (*p.FramePacket, error) {
+	dev.frames.Add(1)
+	if dev.empty {
+		return &p.FramePacket{}, nil
+	}
+	return &p.FramePacket{Epoch: epoch, Data: []byte{1}}, nil
+}
+func (dev *devStub) InspectUI(_ context.Context, epoch uint64, _ p.UIQuery) (*p.UISnapshot, error) {
+	dev.reads.Add(1)
+	if dev.failUI {
+		return nil, errors.New("offline")
+	}
+	return &p.UISnapshot{Epoch: epoch, Nodes: []p.UINode{{Ref: "@e1", Name: "OK"}}}, nil
+}
+func (dev *devStub) PerformAction(context.Context, uint64, p.ActionRequest) (p.ExecutionReport, error) {
+	dev.clicks.Add(1)
+	return p.ExecutionReport{Status: p.ExecApplied}, nil
+}
+func (*devStub) Capabilities(context.Context) map[string]p.CapabilityDescriptor {
+	return map[string]p.CapabilityDescriptor{"ui": {Status: p.CapAvailable}}
+}
+func (*devStub) DrainOSEvents(context.Context, uint64, uint64) ([]p.ObservedEvent, uint64, error) {
+	return nil, 0, nil
+}
+func (*devStub) DeployApp(context.Context, string, p.DeployMode) (adapters.DeployReport, error) {
+	return adapters.DeployReport{AppID: "app", PID: 42, BuildID: "v1"}, nil
+}
+func (*devStub) LaunchApp(context.Context, string) (int, error) { return 42, nil }
+func (*devStub) StateRoots(context.Context, string) ([]adapters.StateRootInfo, error) {
+	return []adapters.StateRootInfo{{Alias: "@data"}}, nil
+}
+func (*devStub) ProcessGroup(context.Context, string) (*p.ProcessGroupStatus, error) {
+	return &p.ProcessGroupStatus{AppID: "app"}, nil
+}
+func (*devStub) QuerySQLiteReadOnly(context.Context, string, string, string) ([]map[string]any, error) {
+	return []map[string]any{{"id": 1}}, nil
+}
+func (*devStub) InjectRemoteInput(context.Context, p.RemoteInputEvent) error { return nil }
+
+type shareStub struct {
+	view    adapters.DeviceAdapter
+	control func(p.ControlOwner) error
+	stops   int
+}
+
+func (sp *shareStub) StartShare(_ context.Context, _ p.SessionInfo, v adapters.DeviceAdapter, cfg p.ShareConfig, control func(p.ControlOwner) error) (*p.ShareLease, error) {
+	sp.view, sp.control = v, control
+	return &p.ShareLease{LANURL: "local", SessionID: cfg.SessionID}, control(p.OwnerHumanControl)
+}
+func (sp *shareStub) StopShare(context.Context, string) error {
+	sp.stops++
+	if sp.control(p.OwnerHumanControl) == nil {
+		return errors.New("expired control callback accepted")
+	}
+	return nil
+}
+
+func rig(t *testing.T) (*Daemon, *runtimeStub, *devStub) {
+	t.Helper()
+	rt := &runtimeStub{report: providers.BarrierReport{ChannelOK: true, NetworkResetOK: true, GraphicsCanaryOK: true}}
+	dev := &devStub{}
+	reg := Registry{Share: &shareStub{}}
+	reg.Register(func() providers.RuntimeProvider { return rt }, func(context.Context, *providers.InstanceHandle) (adapters.DeviceAdapter, error) { return dev, nil }, nil)
+	d := New(reg)
+	t.Cleanup(func() {
+		if err := d.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return d, rt, dev
+}
+
+func TestBarrierFailures(t *testing.T) {
+	for _, fail := range []func(*runtimeStub, *devStub){
+		func(rt *runtimeStub, _ *devStub) { rt.report.ChannelOK = false },
+		func(rt *runtimeStub, _ *devStub) { rt.report.ClockSkewMS = -50000 },
+		func(rt *runtimeStub, _ *devStub) { rt.report.NetworkResetOK = false },
+		func(rt *runtimeStub, _ *devStub) { rt.report.GraphicsCanaryOK = false },
+		func(_ *runtimeStub, dev *devStub) { dev.empty = true },
+	} {
+		d, rt, dev := rig(t)
+		fail(rt, dev)
+		if _, err := d.Up(t.Context(), p.UpRequest{}); err == nil || rt.destroyed.Load() != 1 || len(d.List()) != 0 {
+			t.Fatal(err)
+		}
+	}
+}
+
+func rpc(t *testing.T, h http.Handler, method, path, body string, status int, v any) {
+	t.Helper()
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
+	if w.Code != status {
+		t.Fatalf("%s %s -> %d %s", method, path, w.Code, w.Body)
+	}
+	if v != nil {
+		if err := json.Unmarshal(w.Body.Bytes(), v); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestHTTP(t *testing.T) {
+	d, rt, dev := rig(t)
+	h := d.Handler()
+	var info p.SessionInfo
+	rpc(t, h, "GET", p.RouteHealth, "", 200, nil)
+	rpc(t, h, "POST", p.RouteSessions, `{"target":"ios","app_id":"app","require_capabilities":["ui"]}`, 200, &info)
+	if info.Phase != p.PhaseLeased || info.AppPID != 42 || info.Identity.Epoch != 1 {
+		t.Fatal(info)
+	}
+	path := p.RouteSessionByID + info.Identity.SessionID + "/"
+	post := func(route, body string, v any) { t.Helper(); rpc(t, h, "POST", path+route, body, 200, v) }
+	rpc(t, h, "GET", p.RouteSessions, "", 200, nil)
+	for _, route := range []string{p.SubCapabilities, p.SubProc, p.SubEvents + "?since=0", p.SubStateRoots} {
+		rpc(t, h, "GET", path+route, "", 200, nil)
+	}
+	post(p.SubUI, "", nil)
+	var result p.ActionResult
+	post(p.SubControl, `{"target_owner":"HUMAN_CONTROL"}`, nil)
+	post(p.SubAct, `{"kind":"tap","action_id":"a"}`, &result)
+	if result.Execution.Status != p.ExecPausedByHuman || dev.reads.Load() != 1 {
+		t.Fatal(result)
+	}
+	dev.failUI = true
+	rpc(t, h, "POST", path+p.SubControl, `{"target_owner":"AGENT_CONTROL"}`, 500, nil)
+	if d.List()[0].ControlOwner != p.OwnerResyncUI {
+		t.Fatal("granted control after failed resync")
+	}
+	dev.failUI = false
+	post(p.SubControl, `{"target_owner":"AGENT_CONTROL"}`, &info)
+	if info.UIRevision < 2 || dev.reads.Load() != 3 {
+		t.Fatal(info)
+	}
+	post(p.SubAct, `{"kind":"tap","target":{"ref":"@e1"}}`, &result)
+	if result.Execution.Status != p.ExecStaleRef {
+		t.Fatal(result)
+	}
+	post(p.SubUI, "{}", nil)
+	const click = `{"action_id":"a","kind":"tap","target":{"ref":"@e1"}}`
+	result = p.ActionResult{}
+	post(p.SubAct, click, &result)
+	result = p.ActionResult{}
+	post(p.SubAct, click, &result)
+	if dev.clicks.Load() != 1 || !result.Execution.Deduplicated {
+		t.Fatal(result)
+	}
+	post(p.SubShare, `{"mode":"interactive"}`, nil)
+	share := d.registry.Share.(*shareStub)
+	if err := share.view.InjectRemoteInput(t.Context(), p.RemoteInputEvent{}); err != nil {
+		t.Fatal(err)
+	}
+	post(p.SubReset, "{}", &info)
+	if info.Identity.Epoch != 2 || dev.frames.Load() != 2 || rt.checks.Load() != 2 || rt.resets.Load() != 1 || info.Phase != p.PhaseLeased {
+		t.Fatal(info)
+	}
+	if share.stops != 1 || share.control(p.OwnerHumanControl) == nil || share.view.InjectRemoteInput(t.Context(), p.RemoteInputEvent{}) == nil {
+		t.Fatal("old share still active")
+	}
+	post(p.SubAct, `{"epoch":1,"kind":"tap","action_id":"a"}`, &result)
+	if result.Execution.Status != p.ExecStaleRef {
+		t.Fatal(result)
+	}
+	post(p.SubAct, `{"kind":"tap","target":{"ref":"@e1"}}`, &result)
+	if result.Execution.Status != p.ExecStaleRef {
+		t.Fatal(result)
+	}
+	post(p.SubUI, "{}", nil)
+	result = p.ActionResult{}
+	post(p.SubAct, click, &result)
+	if result.Execution.Deduplicated || dev.clicks.Load() != 2 {
+		t.Fatal(result)
+	}
+	var batch p.BatchResult
+	post(p.SubDo, `{"fail_fast":true,"steps":[{"expect":{"kind":"visible","expr":"OK"}},{"expect":{"kind":"app_event","expr":"missing"}},{"action":{"kind":"tap"}}]}`, &batch)
+	if batch.AbortedAt != 2 || batch.Completed != 2 || batch.StepResults[1].Assertion.Status != p.AssertInconclusive {
+		t.Fatal(batch)
+	}
+	post(p.SubDeploy, `{"artifact_path":"demo"}`, nil)
+	post(p.SubStateSQL, `{"query":"SELECT 1"}`, nil)
+	post(p.SubPreviewFocus, "", nil)
+	for _, route := range []string{p.SubFixture, p.SubClock} {
+		rpc(t, h, "POST", path+route, "{}", 501, nil)
+	}
+	rpc(t, h, "DELETE", path+p.SubShare, "", 200, nil)
+	post(p.SubDown, "", nil)
+	if rt.destroyed.Load() != 1 || len(d.List()) != 0 {
+		t.Fatal("leaked runtime")
+	}
+}
+
+func TestExpiryDuringWait(t *testing.T) {
+	d, rt, dev := rig(t)
+	info, err := d.Up(t.Context(), p.UpRequest{LeaseTTLSeconds: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := d.lookup(info.Identity.SessionID)
+	h := d.Handler()
+	w := httptest.NewRecorder()
+	body := bytes.NewBufferString(`{"kind":"tap","wait":{"mode":"until","condition":{"kind":"visible","expr":"never","timeout_ms":10000}}}`)
+	req := httptest.NewRequest("POST", p.RouteSessionByID+info.Identity.SessionID+"/act", body)
+	done := make(chan struct{})
+	go func() { h.ServeHTTP(w, req); close(done) }()
+	select {
+	case <-s.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expired runtime not destroyed")
+	}
+	<-done
+	if rt.destroyed.Load() != 1 || dev.clicks.Load() != 1 || len(d.List()) != 0 {
+		t.Fatal("expiry failed")
+	}
+}
+
+func TestCloseAndFailedReset(t *testing.T) {
+	d, rt, dev := rig(t)
+	info, err := d.Up(t.Context(), p.UpRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := d.lookup(info.Identity.SessionID)
+	dev.empty = true
+	rpc(t, d.Handler(), "POST", p.RouteSessionByID+info.Identity.SessionID+"/reset", "{}", 500, nil)
+	<-s.done
+	dev.empty = false
+	for range 4 {
+		if _, err = d.Up(t.Context(), p.UpRequest{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() { d.List(); d.Close() })
+	}
+	wg.Wait()
+	if rt.destroyed.Load() != 5 {
+		t.Fatal(rt.destroyed.Load())
+	}
+}
+
+type appStub struct{ adapters.AppAdapter }
+
+func (*appStub) Available(context.Context) bool { return true }
+func (*appStub) Capabilities(context.Context) map[string]p.CapabilityDescriptor {
+	return map[string]p.CapabilityDescriptor{"sql": {Status: p.CapAvailable}}
+}
+func (*appStub) QueryLiveSQL(context.Context, string, string) ([]map[string]any, error) {
+	return []map[string]any{{"ok": true}}, nil
+}
+func (*appStub) ApplyFixture(context.Context, string, map[string]any) error { return nil }
+func (*appStub) VerifyFixture(context.Context, string) (bool, string, error) {
+	return true, "verified", nil
+}
+func (*appStub) FreezeClock(context.Context, time.Time) error { return nil }
+func (*appStub) AdvanceClock(_ context.Context, delta time.Duration) (time.Time, error) {
+	return time.Unix(0, 0).Add(delta), nil
+}
+
+func TestAppBridge(t *testing.T) {
+	d, _, _ := rig(t)
+	d.registry.entries[0].app = func(context.Context, *providers.InstanceHandle) (adapters.AppAdapter, error) { return &appStub{}, nil }
+	info, err := d.Up(t.Context(), p.UpRequest{Recipe: &p.EnvironmentRecipe{RequireCapabilities: []string{"sql"}, DefaultFixture: "demo"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := d.Handler()
+	post := func(route, body string, v any) {
+		t.Helper()
+		rpc(t, h, "POST", p.RouteSessionByID+info.Identity.SessionID+"/"+route, body, 200, v)
+	}
+	var rows p.SQLQueryResponse
+	post(p.SubStateSQL, `{"query":"SELECT 1"}`, &rows)
+	if rows.Consistency != "in_process" {
+		t.Fatal(rows)
+	}
+	post(p.SubStateSQL, `{"source":"sandbox","query":"SELECT 1"}`, &rows)
+	if rows.Consistency != "online_backup" {
+		t.Fatal(rows)
+	}
+	var f p.FixtureResponse
+	post(p.SubFixture, `{"name":"demo","operation":"apply"}`, &f)
+	if !f.Applied {
+		t.Fatal(f)
+	}
+	post(p.SubFixture, `{"name":"demo","operation":"verify"}`, &f)
+	if !f.Verified {
+		t.Fatal(f)
+	}
+	var clock p.ClockResponse
+	post(p.SubClock, `{"operation":"freeze","freeze_at":"2026-01-01T00:00:00Z"}`, &clock)
+	if clock.CurrentTime.Year() != 2026 {
+		t.Fatal(clock)
+	}
+	post(p.SubClock, `{"operation":"advance","advance_ms":2000}`, &clock)
+	if clock.CurrentTime.Unix() != 2 {
+		t.Fatal(clock)
+	}
+}
+
+func TestResetWhileDecoding(t *testing.T) {
+	d, _, dev := rig(t)
+	info, err := d.Up(t.Context(), p.UpRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := d.Handler()
+	path := p.RouteSessionByID + info.Identity.SessionID + "/"
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", path+p.SubAct, reader)
+	done := make(chan struct{})
+	go func() { h.ServeHTTP(w, req); close(done) }()
+	if _, err = io.WriteString(writer, `{"kind":`); err != nil {
+		t.Fatal(err)
+	}
+	rpc(t, h, "POST", path+p.SubReset, "{}", 200, nil)
+	if _, err = io.WriteString(writer, `"tap"}`); err != nil {
+		t.Fatal(err)
+	}
+	writer.Close()
+	<-done
+	if w.Code != 409 || dev.clicks.Load() != 0 {
+		t.Fatal(w.Code, w.Body)
+	}
+}

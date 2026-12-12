@@ -1,0 +1,86 @@
+<com.clivm.verifylab.TouchTrailFrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:fitsSystemWindows="true">
+
+    <LinearLayout android:id="@+id/page" android:orientation="vertical"
+        android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_gravity="center_vertical"
+        android:paddingHorizontal="16dp" android:paddingVertical="12dp" android:gravity="center_vertical"
+        android:focusableInTouchMode="true">
+
+        <TextView android:id="@id/tv_header" style="@style/Label" android:text="@string/header"
+            android:drawableStart="@drawable/mark" android:drawablePadding="10dp"
+            android:textSize="20sp" android:layout_height="44dp"
+            android:autoSizeTextType="uniform" android:autoSizeMinTextSize="14sp"
+            android:autoSizeMaxTextSize="20sp" android:autoSizeStepGranularity="1sp" />
+
+        <TextView android:id="@id/tv_last_action" style="@style/Label"
+            android:layout_marginTop="8dp" android:layout_height="40dp" android:paddingHorizontal="12dp"
+            android:drawablePadding="10dp" android:textSize="13sp" android:accessibilityLiveRegion="polite" />
+
+        <LinearLayout android:id="@+id/count_card" style="@style/Card">
+            <TextView android:id="@id/tv_counter" style="@style/Label"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="44dp"
+                android:autoSizeTextType="uniform" android:autoSizeMinTextSize="12sp"
+                android:autoSizeMaxTextSize="21sp" android:autoSizeStepGranularity="1sp" />
+            <Button android:id="@id/btn_inc1" style="@style/Action.Small" android:text="+1" />
+            <Button android:id="@id/btn_inc5" style="@style/Action.Small" android:text="+5" />
+            <Button android:id="@id/btn_zero" style="@style/Action.Small" android:text="Zero" />
+        </LinearLayout>
+
+        <LinearLayout android:id="@+id/task_card" style="@style/Card" android:orientation="vertical">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content">
+                <EditText android:id="@id/input_task" android:layout_width="0dp" android:layout_weight="1"
+                    android:layout_height="44dp" android:paddingHorizontal="12dp" android:textSize="15sp"
+                    android:hint="@string/task_hint" android:inputType="text" android:singleLine="true"
+                    android:imeOptions="actionDone" android:importantForAutofill="no" />
+                <Button android:id="@id/btn_submit" style="@style/Action.Small"
+                    android:layout_width="98dp" android:text="Add Task" />
+            </LinearLayout>
+            <TextView android:id="@id/tv_tasks_summary" style="@style/Label"
+                android:layout_marginTop="10dp" android:textSize="14sp" />
+        </LinearLayout>
+
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="12dp" android:clipToPadding="false" android:clipChildren="false">
+            <Switch android:id="@id/switch_dark" style="@style/Toggle" android:text="Dark Theme" />
+            <Switch android:id="@id/switch_sync" style="@style/Toggle" android:text="Auto Sync"
+                android:layout_marginStart="10dp" />
+        </LinearLayout>
+
+        <!-- The only weighted card shrinks to fit and never displays more than nine 110px rows. -->
+        <LinearLayout android:id="@+id/list_card" style="@style/Card" android:orientation="vertical"
+            android:layout_height="990px" android:layout_weight="1" android:paddingVertical="8dp">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="36dp"
+                android:gravity="center_vertical">
+                <TextView android:id="@+id/list_title" style="@style/Label" android:text="GESTURES"
+                    android:layout_width="0dp" android:layout_weight="1" android:letterSpacing="0.12"
+                    android:textSize="12sp" />
+                <TextView android:id="@id/tv_selected" style="@style/Label" android:layout_width="wrap_content"
+                    android:textSize="14sp" />
+            </LinearLayout>
+            <ScrollView android:id="@id/scroll_list" android:layout_width="match_parent"
+                android:layout_height="match_parent" android:fadeScrollbars="false"
+                android:importantForAccessibility="yes">
+                <LinearLayout android:id="@+id/rows" android:orientation="vertical"
+                    android:layout_width="match_parent" android:layout_height="wrap_content" />
+            </ScrollView>
+        </LinearLayout>
+
+        <Button android:id="@id/btn_inspector" style="@style/Action" android:text="Open Inspector" />
+    </LinearLayout>
+
+    <FrameLayout android:id="@+id/modal" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:background="#A0061024" android:padding="24dp" android:clickable="true"
+        android:importantForAccessibility="no" android:visibility="gone">
+        <LinearLayout android:id="@+id/inspector_card" android:orientation="vertical"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_gravity="center" android:padding="24dp" android:elevation="10dp">
+            <TextView android:id="@+id/inspector_title" style="@style/Label"
+                android:text="@string/inspector" android:textSize="22sp" />
+            <TextView android:id="@+id/inspector_details" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:layout_marginVertical="16dp"
+                android:lineSpacingExtra="10dp" android:textSize="17sp" />
+            <Button android:id="@id/btn_close_inspector" style="@style/Action" android:text="Close Inspector" />
+        </LinearLayout>
+    </FrameLayout>
+</com.clivm.verifylab.TouchTrailFrameLayout>

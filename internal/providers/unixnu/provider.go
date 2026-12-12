@@ -1,0 +1,518 @@
+package unixnu
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"syscall"
+	"time"
+
+	"clivm/internal/protocol"
+	"clivm/internal/providers"
+	"clivm/internal/providers/qemu"
+	"clivm/internal/storage"
+)
+
+var _ providers.RuntimeProvider = (*Provider)(nil)
+
+type Provider struct {
+	cfg       Config
+	mu        sync.Mutex
+	instances map[string]*instance
+}
+
+type instance struct {
+	mu                sync.Mutex
+	paths             InstancePaths
+	socketDir         string // owned separately only for long work paths
+	dataSource        string
+	args              []string
+	vm                Process
+	paused, destroyed bool
+}
+
+func NewProvider(cfg Config) *Provider {
+	if cfg.Backend == "" {
+		cfg.Backend = DefaultBackend()
+	}
+	if cfg.Binary == "" {
+		cfg.Binary = "crosvm"
+		if cfg.Backend.qemu() {
+			cfg.Binary = "qemu-system-aarch64"
+		}
+	}
+	if cfg.Storage == nil {
+		cfg.Storage = defaultStorage()
+	}
+	if cfg.Starter == nil {
+		cfg.Starter = execStarter{}
+	}
+	return &Provider{cfg: cfg.defaults(), instances: make(map[string]*instance)}
+}
+
+func (*Provider) Name() string { return "unixnu-virt" }
+func (*Provider) SupportedTargets() []protocol.TargetOS {
+	return []protocol.TargetOS{protocol.TargetMacOS, protocol.TargetIOS}
+}
+func (*Provider) ExecutionKind() protocol.ExecutionKind { return protocol.ExecNativeVM }
+func (*Provider) LifecycleCapabilities() protocol.LifecycleCapabilities {
+	return protocol.LifecycleCapabilities{
+		ColdBoot:             protocol.CapConditional,
+		DiskClone:            protocol.CapAvailable,
+		PauseResume:          protocol.CapAvailable,
+		SaveRestore:          protocol.CapConditional,
+		ConcurrentMemoryFork: protocol.CapUnsupported,
+	}
+}
+func (*Provider) FocusNativeWindow(context.Context, string) error { return errors.ErrUnsupported }
+
+// The daemon can construct a separate provider for each session. Keep logical
+// port reservations until Destroy, even between process restarts.
+var ports = struct {
+	sync.Mutex
+	used map[int]bool
+}{used: make(map[int]bool)}
+
+func reservePort() (int, error) {
+	for range 64 {
+		l, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			return 0, err
+		}
+		n := l.Addr().(*net.TCPAddr).Port
+		ports.Lock()
+		free := n >= 5900 && !ports.used[n]
+		if free {
+			ports.used[n] = true
+		}
+		ports.Unlock()
+		l.Close()
+		if free {
+			return n, nil
+		}
+	}
+	return 0, errors.New("cannot allocate distinct loopback ports")
+}
+
+func (i *instance) cleanup() error {
+	s := i.paths
+	if err := os.RemoveAll(s.WorkDir); err != nil {
+		return err
+	}
+	if i.socketDir != "" {
+		if err := os.RemoveAll(i.socketDir); err != nil {
+			return err
+		}
+	}
+	ports.Lock()
+	defer ports.Unlock()
+	delete(ports.used, s.ControlPort)
+	delete(ports.used, s.AppBridgePort)
+	delete(ports.used, s.VNCPort)
+	return nil
+}
+
+func (p *Provider) cloneWritable(ctx context.Context, source, dest string, overlay bool) (storage.Method, error) {
+	if overlay {
+		report, err := storage.CreateQCOW2Overlay(ctx, p.cfg.QEMUImg, source, "", dest)
+		return report.Method, err
+	}
+	report, err := p.cfg.Storage.CloneFile(ctx, source, dest)
+	if err != nil {
+		return "", err
+	}
+	if report.Method == storage.MethodQCOW2 {
+		return "", errors.New("raw disks require file clones, not qcow2 overlays")
+	}
+	return report.Method, os.Chmod(dest, 0600)
+}
+
+func (p *Provider) Create(ctx context.Context, s providers.InstanceSpec) (handle *providers.InstanceHandle, err error) {
+	if s.InstanceID == "" || (s.Recipe.Target != protocol.TargetMacOS && s.Recipe.Target != protocol.TargetIOS) {
+		return nil, errors.New("expected instance ID and macOS or iOS target")
+	}
+	if s.CheckpointPath != "" {
+		return nil, fmt.Errorf("checkpoint restore: %w", errors.ErrUnsupported)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	b, err := p.cfg.ResolveTemplate(s.TemplateDir)
+	if err != nil {
+		return nil, err
+	}
+	if s.WorkDir == "" {
+		s.WorkDir = storage.ResolveTierConfig().EphemeralRoot
+	}
+	parent, err := filepath.Abs(s.WorkDir)
+	if err != nil {
+		return nil, err
+	}
+	if err = os.MkdirAll(parent, 0700); err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp(parent, "unixnu-")
+	if err != nil {
+		return nil, err
+	}
+	i := &instance{dataSource: b.DataStorePath}
+	x := &i.paths
+	x.WorkDir = dir
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, i.cleanup())
+		}
+	}()
+	x.FirmwarePath, x.SystemOSPath = b.FirmwarePath, b.SystemOSPath
+	x.QCOW2, err = p.cfg.useQCOW2(b.DataStorePath, dir)
+	if err != nil {
+		return nil, err
+	}
+	ext := ".img"
+	if x.QCOW2 {
+		ext = ".qcow2"
+	}
+	x.BootImagePath = filepath.Join(dir, "boot"+ext)
+	x.DataStorePath = filepath.Join(dir, "data-store"+ext)
+	x.SocketPath = x.socket(p.cfg.Backend)
+	// sockaddr_un.sun_path has only 104 bytes on Darwin.
+	if len(x.SocketPath) >= 104 {
+		i.socketDir, err = os.MkdirTemp("", "ux-")
+		if err != nil {
+			return nil, err
+		}
+		x.SocketPath = filepath.Join(i.socketDir, filepath.Base(x.SocketPath))
+		if len(x.SocketPath) >= 104 {
+			return nil, errors.New("temporary directory too long for Unix socket")
+		}
+	}
+	for _, n := range []*int{&x.ControlPort, &x.AppBridgePort, &x.VNCPort} {
+		*n, err = reservePort()
+		if err != nil {
+			return nil, err
+		}
+	}
+	socketKey := "qmp"
+	if p.cfg.Backend.qemu() {
+		i.args, err = BuildQEMUArgs(p.cfg, *x)
+	} else {
+		socketKey = "crosvm"
+		i.args, err = BuildCrosvmArgs(p.cfg, *x)
+	}
+	if err != nil {
+		return nil, err
+	}
+	boot, err := p.cloneWritable(ctx, b.BootImagePath, x.BootImagePath, x.QCOW2)
+	if err != nil {
+		return nil, err
+	}
+	data, err := p.cloneWritable(ctx, b.DataStorePath, x.DataStorePath, x.QCOW2)
+	if err != nil {
+		return nil, err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.instances[s.InstanceID] != nil {
+		return nil, errors.New("duplicate instance")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	p.instances[s.InstanceID] = i
+	return &providers.InstanceHandle{
+		InstanceID: s.InstanceID, ProviderName: p.Name(), Target: s.Recipe.Target, Execution: p.ExecutionKind(),
+		WorkDir: dir, ControlEndpoint: loopback(x.ControlPort), AppBridgeAddr: loopback(x.AppBridgePort),
+		Metadata: map[string]string{
+			"backend": string(p.cfg.Backend), socketKey: x.SocketPath, "vnc_port": strconv.Itoa(x.VNCPort),
+			"systemos": x.SystemOSPath, "boot_clone": string(boot), "data_clone": string(data),
+		},
+	}, nil
+}
+
+// Never hold the registry lock across disk I/O, monitor calls or guest probes.
+func (p *Provider) withInstance(id string, fn func(*instance) error) error {
+	p.mu.Lock()
+	i := p.instances[id]
+	p.mu.Unlock()
+	if i == nil {
+		return errors.New("unknown UniXNU instance")
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.destroyed {
+		return errors.New("destroyed UniXNU instance")
+	}
+	return fn(i)
+}
+
+func (i *instance) alive() error {
+	if i.vm == nil {
+		return errors.New("instance not started")
+	}
+	select {
+	case <-i.vm.Done():
+		return errors.Join(errors.New("VM process exited"), i.vm.Err())
+	default:
+		return nil
+	}
+}
+
+func (i *instance) stop() error {
+	if i.vm != nil {
+		if err := i.vm.Stop(); err != nil {
+			return err
+		}
+		i.vm = nil
+		i.paused = false
+	}
+	if err := os.Remove(i.paths.SocketPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func (i *instance) qmp(ctx context.Context, command func(*qemu.QMPClient, context.Context) error) error {
+	c, err := qemu.DialQMP(ctx, i.paths.SocketPath)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	return command(c, ctx)
+}
+
+func running(c *qemu.QMPClient, ctx context.Context) error {
+	s, err := c.QueryStatus(ctx)
+	if err != nil {
+		return err
+	}
+	if !s.Running {
+		return fmt.Errorf("guest not running: %s", s.Status)
+	}
+	return nil
+}
+
+func (p *Provider) Start(ctx context.Context, id string) error {
+	return p.withInstance(id, func(i *instance) error { return p.start(ctx, i) })
+}
+
+func (p *Provider) start(ctx context.Context, i *instance) error {
+	if i.vm != nil {
+		if i.alive() == nil {
+			return errors.New("instance already running")
+		}
+		if err := i.stop(); err != nil {
+			return err
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	vm, err := p.cfg.Starter.Start(ctx, i.paths.WorkDir, p.cfg.Binary, i.args)
+	if err != nil {
+		return err
+	}
+	i.vm = vm
+	if err := i.waitReady(ctx, p.cfg.Backend); err != nil {
+		return errors.Join(err, i.stop())
+	}
+	return nil
+}
+
+func (i *instance) waitReady(ctx context.Context, backend Backend) error {
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		// The socket can exist briefly between bind and listen.
+		var err error
+		if backend.qemu() {
+			err = i.qmp(ctx, running)
+		} else {
+			var info os.FileInfo
+			info, err = os.Stat(i.paths.SocketPath)
+			if err == nil && info.Mode()&os.ModeSocket == 0 {
+				return errors.New("invalid crosvm control socket")
+			}
+		}
+		if err == nil {
+			return errors.Join(ctx.Err(), i.alive())
+		}
+		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ECONNREFUSED) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-i.vm.Done():
+			return i.alive()
+		case <-ticker.C:
+		}
+	}
+}
+
+func (p *Provider) setPaused(ctx context.Context, i *instance, paused bool) error {
+	if err := i.alive(); err != nil {
+		return err
+	}
+	var err error
+	if p.cfg.Backend.qemu() {
+		cmd := (*qemu.QMPClient).Cont
+		if paused {
+			cmd = (*qemu.QMPClient).Stop
+		}
+		err = i.qmp(ctx, cmd)
+	} else {
+		cmd := "resume"
+		if paused {
+			cmd = "suspend"
+		}
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		ctrl, e := p.cfg.Starter.Start(ctx, i.paths.WorkDir, p.cfg.Binary, []string{cmd, i.paths.SocketPath})
+		if e != nil {
+			return e
+		}
+		select {
+		case <-ctx.Done():
+			return errors.Join(ctx.Err(), ctrl.Stop())
+		case <-ctrl.Done():
+			err = ctrl.Err()
+		}
+	}
+	if err == nil {
+		i.paused = paused
+	}
+	return err
+}
+
+func (p *Provider) Pause(ctx context.Context, id string) error {
+	return p.withInstance(id, func(i *instance) error { return p.setPaused(ctx, i, true) })
+}
+
+func (p *Provider) Resume(ctx context.Context, id string) error {
+	return p.withInstance(id, func(i *instance) error { return p.setPaused(ctx, i, false) })
+}
+
+func (p *Provider) Reset(ctx context.Context, id string, scope protocol.ResetScope) error {
+	return p.withInstance(id, func(i *instance) error {
+		if err := i.alive(); err != nil {
+			return err
+		}
+		paused := i.paused
+		switch scope {
+		case protocol.ResetDevice:
+			if p.cfg.Backend.qemu() {
+				return i.qmp(ctx, (*qemu.QMPClient).SystemReset)
+			}
+			if err := i.stop(); err != nil {
+				return err
+			}
+		case protocol.ResetAppData, protocol.ResetScenario:
+			// Stage before shutting down. A failed clone leaves the VM intact.
+			next := i.paths.DataStorePath + ".new"
+			defer os.Remove(next)
+			if _, err := p.cloneWritable(ctx, i.dataSource, next, i.paths.QCOW2); err != nil {
+				return err
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := i.stop(); err != nil {
+				return err
+			}
+			if err := os.Rename(next, i.paths.DataStorePath); err != nil {
+				return err
+			}
+		default:
+			return errors.ErrUnsupported
+		}
+		if err := p.start(ctx, i); err != nil {
+			return err
+		}
+		if paused {
+			return p.setPaused(ctx, i, true)
+		}
+		return nil
+	})
+}
+
+// CaptureFrame reads the virtual display directly, without guest helper access.
+func (p *Provider) CaptureFrame(ctx context.Context, id string) (data []byte, width, height int, err error) {
+	if !p.cfg.Backend.qemu() {
+		return nil, 0, 0, errors.ErrUnsupported
+	}
+	err = p.withInstance(id, func(i *instance) error {
+		if err := i.alive(); err != nil {
+			return err
+		}
+		return i.qmp(ctx, func(c *qemu.QMPClient, ctx context.Context) error {
+			data, width, height, err = c.ScreendumpPNG(ctx, i.paths.WorkDir)
+			return err
+		})
+	})
+	return
+}
+
+func (p *Provider) VerifyRestoreBarrier(ctx context.Context, id string) (r providers.BarrierReport, err error) {
+	err = p.withInstance(id, func(i *instance) error {
+		if err := i.alive(); err != nil {
+			return err
+		}
+		if i.paused || p.cfg.GuestProbe == nil {
+			return errors.New("restore requires a running guest and a guest probe")
+		}
+		ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+		defer cancel()
+		if p.cfg.Backend.qemu() {
+			if err := i.qmp(ctx, running); err != nil {
+				return err
+			}
+		}
+		r, err = p.cfg.GuestProbe(ctx, loopback(i.paths.ControlPort))
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		switch {
+		case r.FailureReason != "":
+			return errors.New(r.FailureReason)
+		case !r.ChannelOK:
+			return errors.New("guest helper disconnected")
+		case r.ClockSkewMS < -1000 || r.ClockSkewMS > 1000:
+			return fmt.Errorf("guest clock skew %d ms", r.ClockSkewMS)
+		case !r.NetworkResetOK:
+			return errors.New("guest network reset failed")
+		case !r.GraphicsCanaryOK:
+			return errors.New("graphics canary did not change")
+		}
+		return i.alive()
+	})
+	if err != nil {
+		r.FailureReason = err.Error()
+	}
+	return
+}
+
+func (p *Provider) Destroy(_ context.Context, id string) error {
+	return p.withInstance(id, func(i *instance) error {
+		if err := i.stop(); err != nil {
+			return err
+		}
+		if err := i.cleanup(); err != nil {
+			return err
+		}
+		i.destroyed = true
+		p.mu.Lock()
+		delete(p.instances, id)
+		p.mu.Unlock()
+		return nil
+	})
+}

@@ -1,0 +1,60 @@
+package providers
+
+import (
+	"context"
+
+	"clivm/internal/protocol"
+)
+
+// InstanceSpec specifies how a RuntimeProvider allocates or clones a target instance.
+type InstanceSpec struct {
+	InstanceID     string
+	Recipe         protocol.EnvironmentRecipe
+	WorkDir        string
+	Headless       bool
+	TemplateDir    string
+	CheckpointPath string
+}
+
+// InstanceHandle describes a running or paused runtime instance.
+type InstanceHandle struct {
+	InstanceID      string                 `json:"instance_id"`
+	ProviderName    string                 `json:"provider_name"`
+	Target          protocol.TargetOS      `json:"target"`
+	Execution       protocol.ExecutionKind `json:"execution"`
+	ControlEndpoint string                 `json:"control_endpoint"`
+	AppBridgeAddr   string                 `json:"app_bridge_addr,omitempty"`
+	WorkDir         string                 `json:"work_dir"`
+	Metadata        map[string]string      `json:"metadata,omitempty"`
+}
+
+// BarrierReport captures the verification results of the mandatory Restore Barrier.
+type BarrierReport struct {
+	ChannelOK        bool   `json:"channel_ok"`
+	ClockSkewMS      int64  `json:"clock_skew_ms"`
+	NetworkResetOK   bool   `json:"network_reset_ok"`
+	GraphicsCanaryOK bool   `json:"graphics_canary_ok"`
+	FailureReason    string `json:"failure_reason,omitempty"`
+}
+
+// RuntimeProvider manages VM / Simulator / Container lifecycle independently of UI automation.
+type RuntimeProvider interface {
+	Name() string
+	SupportedTargets() []protocol.TargetOS
+	ExecutionKind() protocol.ExecutionKind
+	LifecycleCapabilities() protocol.LifecycleCapabilities
+
+	Create(ctx context.Context, spec InstanceSpec) (*InstanceHandle, error)
+	Start(ctx context.Context, instanceID string) error
+	Pause(ctx context.Context, instanceID string) error
+	Resume(ctx context.Context, instanceID string) error
+	VerifyRestoreBarrier(ctx context.Context, instanceID string) (BarrierReport, error)
+	Reset(ctx context.Context, instanceID string, scope protocol.ResetScope) error
+	FocusNativeWindow(ctx context.Context, instanceID string) error
+	Destroy(ctx context.Context, instanceID string) error
+}
+
+// WarmSnapshotSaver is optional. Snapshots belong to the running instance.
+type WarmSnapshotSaver interface {
+	SaveWarmSnapshot(ctx context.Context, instanceID, name string) error
+}

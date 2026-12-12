@@ -1,0 +1,272 @@
+package protocol
+
+import "time"
+
+// Default daemon endpoints & environment variables.
+const (
+	EnvSocketPath = "CLIVM_SOCKET"
+	EnvDaemonURL  = "CLIVM_HOST"
+	EnvSessionID  = "CLIVM_SESSION"
+
+	DefaultHTTPPort = 7331
+)
+
+// Standard HTTP/Unix-socket JSON API routes served by clivmd.
+const (
+	RouteHealth      = "/v1/health"
+	RouteSessions    = "/v1/sessions"  // POST: UpRequest -> SessionInfo; GET: []SessionInfo
+	RouteSessionByID = "/v1/sessions/" // + {sid}[/{subroute}]
+	SubCapabilities  = "capabilities"  // GET -> CapabilityReport
+	SubUI            = "ui"            // POST: UIQuery -> UISnapshot
+	SubAct           = "act"           // POST: ActionRequest -> ActionResult
+	SubDo            = "do"            // POST: BatchRequest -> BatchResult
+	SubEvents        = "events"        // GET ?since=N -> EventsResponse
+	SubDeploy        = "deploy"        // POST: DeployRequest -> DeployResponse
+	SubReset         = "reset"         // POST: ResetRequest -> SessionInfo
+	SubStateRoots    = "state/roots"   // GET -> StateRootsResponse
+	SubStateSQL      = "state/sql"     // POST: SQLQueryRequest -> SQLQueryResponse
+	SubFixture       = "fixture"       // POST: FixtureRequest -> FixtureResponse
+	SubClock         = "clock"         // POST: ClockRequest -> ClockResponse
+	SubProc          = "proc"          // GET -> ProcessGroupStatus
+	SubShare         = "share"         // POST: ShareRequest -> ShareLease; DELETE -> stop share
+	SubControl       = "control"       // POST: ControlRequest -> SessionInfo (single-writer lock transition)
+	SubPreviewFocus  = "preview/focus" // POST -> focus native window if available
+	SubDown          = "down"          // POST -> release/destroy session
+)
+
+type APIError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+type UpRequest struct {
+	Name                string             `json:"name,omitempty"`
+	RecipePath          string             `json:"recipe_path,omitempty"`
+	Recipe              *EnvironmentRecipe `json:"recipe,omitempty"`
+	Target              TargetOS           `json:"target,omitempty"`
+	Provider            string             `json:"provider,omitempty"`
+	AppID               string             `json:"app_id,omitempty"`
+	ArtifactPath        string             `json:"artifact_path,omitempty"`
+	RequireCapabilities []string           `json:"require_capabilities,omitempty"`
+	Headless            *bool              `json:"headless,omitempty"`
+	LeaseTTLSeconds     int                `json:"lease_ttl_seconds,omitempty"`
+}
+
+type BatchStep struct {
+	Action *ActionRequest      `json:"action,omitempty"`
+	Expect *AssertionCondition `json:"expect,omitempty"`
+}
+
+type BatchRequest struct {
+	SessionID string      `json:"session_id"`
+	Steps     []BatchStep `json:"steps"`
+	FailFast  bool        `json:"fail_fast"`
+}
+
+type BatchResult struct {
+	SessionID   string         `json:"session_id"`
+	Epoch       uint64         `json:"epoch"`
+	Completed   int            `json:"completed"`
+	Total       int            `json:"total"`
+	AbortedAt   int            `json:"aborted_at,omitempty"` // 1-based index when FailFast stops
+	StepResults []ActionResult `json:"step_results"`
+}
+
+type EventsResponse struct {
+	SessionID string          `json:"session_id"`
+	Epoch     uint64          `json:"epoch"`
+	Cursor    uint64          `json:"cursor"`
+	Events    []ObservedEvent `json:"events"`
+}
+
+type DeployRequest struct {
+	ArtifactPath string     `json:"artifact_path"`
+	AppID        string     `json:"app_id,omitempty"`
+	Mode         DeployMode `json:"mode"`
+}
+
+type DeployResponse struct {
+	Session    SessionInfo `json:"session"`
+	AppID      string      `json:"app_id"`
+	BuildID    string      `json:"build_id"`
+	PID        int         `json:"pid"`
+	Replaced   bool        `json:"replaced"`
+	DurationMS int64       `json:"duration_ms"`
+}
+
+type ResetRequest struct {
+	Scope ResetScope `json:"scope"`
+}
+
+type SQLQueryRequest struct {
+	Source    string `json:"source,omitempty"` // "auto" | "app_bridge" | "sandbox"
+	RootAlias string `json:"root_alias,omitempty"`
+	DBPath    string `json:"db_path"`
+	Query     string `json:"query"`
+}
+
+type SQLQueryResponse struct {
+	Source      string           `json:"source"`
+	Consistency string           `json:"consistency"` // "in_process" | "online_backup" | "offline"
+	Rows        []map[string]any `json:"rows"`
+}
+
+type FixtureRequest struct {
+	Operation string         `json:"operation"` // "apply" | "verify"
+	Name      string         `json:"name"`
+	Params    map[string]any `json:"params,omitempty"`
+}
+
+type FixtureResponse struct {
+	Name     string `json:"name"`
+	Applied  bool   `json:"applied"`
+	Verified bool   `json:"verified"`
+	Detail   string `json:"detail,omitempty"`
+}
+
+type ClockRequest struct {
+	Operation string `json:"operation"` // "freeze" | "advance"
+	Scope     string `json:"scope"`     // "application"
+	FreezeAt  string `json:"freeze_at,omitempty"`
+	AdvanceMS int64  `json:"advance_ms,omitempty"`
+}
+
+type ClockResponse struct {
+	Scope       string    `json:"scope"`
+	CurrentTime time.Time `json:"current_time"`
+}
+
+type ShareRequest struct {
+	Mode       ShareMode `json:"mode"`
+	TTLSeconds int       `json:"ttl_seconds,omitempty"`
+	MaxViewers int       `json:"max_viewers,omitempty"`
+	RelayURL   string    `json:"relay_url,omitempty"`
+}
+
+type ControlRequest struct {
+	TargetOwner ControlOwner `json:"target_owner"`
+	Holder      string       `json:"holder,omitempty"`
+}
+
+const (
+	SubScreenshot      = "screenshot"
+	SubRecordStart     = "record/start"
+	SubRecordStop      = "record/stop"
+	SubNetStatus       = "net/status"
+	SubNetMock         = "net/mock"
+	SubNetClear        = "net/clear"
+	SubNetThrottle     = "net/throttle"
+	SubNetRecord       = "net/record"
+	SubNetReplay       = "net/replay"
+	SubNetTraces       = "net/traces"
+	SubShareRepro      = "share/repro"
+	SubShareReproClear = "share/repro/clear"
+	SubWarm            = "warm"
+)
+
+type ScreenshotMark struct {
+	Index  int    `json:"index"`
+	Ref    string `json:"ref"`
+	Role   string `json:"role"`
+	Name   string `json:"name"`
+	TestID string `json:"test_id"`
+	Bounds Rect   `json:"bounds"`
+}
+
+type ScreenshotResponse struct {
+	Data      []byte           `json:"data"`
+	Format    string           `json:"format"`
+	Width     int              `json:"width"`
+	Height    int              `json:"height"`
+	Annotated bool             `json:"annotated"`
+	Marks     []ScreenshotMark `json:"marks,omitempty"`
+	SavedPath string           `json:"saved_path,omitempty"`
+}
+
+type RecordStartRequest struct {
+	FPS int `json:"fps"`
+}
+
+type RecordStartResponse struct {
+	FPS int `json:"fps"`
+}
+
+type RecordStopRequest struct {
+	MP4Path   string `json:"mp4_path"`
+	StripPath string `json:"strip_path,omitempty"`
+}
+
+type RecordStopResponse struct {
+	Frames       int    `json:"frames"`
+	UniqueFrames int    `json:"unique_frames"`
+	DurationMS   int64  `json:"duration_ms"`
+	Width        int    `json:"width"`
+	Height       int    `json:"height"`
+	MP4Path      string `json:"mp4_path,omitempty"`
+	StripPath    string `json:"strip_path,omitempty"`
+	Bytes        int64  `json:"bytes"`
+}
+
+type NetStatusResponse struct {
+	NetProxyURL   string `json:"net_proxy_url"`
+	NetGatewayURL string `json:"net_gateway_url"`
+	Profile       string `json:"profile"`
+	Mocks         int    `json:"mocks"`
+	RuleID        string `json:"rule_id,omitempty"`
+	Recording     bool   `json:"recording"`
+	Replaying     bool   `json:"replaying"`
+	CassettePath  string `json:"cassette_path,omitempty"`
+}
+
+type NetMockRequest struct {
+	PathPrefix string `json:"path_prefix"`
+	Method     string `json:"method,omitempty"`
+	Status     int    `json:"status"`
+	Body       string `json:"body,omitempty"`
+	DelayMS    int    `json:"delay_ms,omitempty"`
+	Hits       int    `json:"hits,omitempty"`
+}
+
+type NetThrottleRequest struct {
+	Profile string `json:"profile"`
+}
+
+type NetCassetteRequest struct {
+	Operation string `json:"operation,omitempty"`
+	Path      string `json:"path,omitempty"`
+}
+
+type NetTrace struct {
+	Seq        uint64    `json:"seq"`
+	Timestamp  time.Time `json:"timestamp"`
+	Method     string    `json:"method"`
+	URL        string    `json:"url"`
+	Status     int       `json:"status"`
+	DurationMS int64     `json:"duration_ms"`
+	Mocked     bool      `json:"mocked"`
+	RuleID     string    `json:"rule_id,omitempty"`
+	Error      string    `json:"error,omitempty"`
+}
+
+type NetTracesResponse struct {
+	Cursor uint64     `json:"cursor"`
+	Traces []NetTrace `json:"traces"`
+}
+
+type ShareReproResponse struct {
+	YAML      string `json:"yaml"`
+	Steps     int    `json:"steps"`
+	SavedPath string `json:"saved_path,omitempty"`
+}
+
+type WarmSnapshotRequest struct {
+	Name        string `json:"name"`
+	TemplateDir string `json:"template_dir,omitempty"`
+}
+
+type WarmSnapshotResponse struct {
+	Name        string    `json:"name"`
+	Provider    string    `json:"provider"`
+	TemplateDir string    `json:"template_dir,omitempty"`
+	CapturedAt  time.Time `json:"captured_at"`
+}

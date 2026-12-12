@@ -1,0 +1,43 @@
+{
+  "app": {
+    "bundleName": "com.clivm.verifylab",
+    "bundleType": "app",
+    "vendor": "CLIVM",
+    "versionCode": 1,
+    "versionName": "1.0.0",
+    "icon": "$media:icon",
+    "label": "$string:app_name",
+    "compileSdkType": "OpenHarmony",
+    "compileSdkVersion": "26.0.0.38",
+    "minAPIVersion": 26,
+    "targetAPIVersion": 26,
+    "apiReleaseType": "Release",
+    "buildMode": "release",
+    "debug": false
+  },
+  "module": {
+    "name": "entry",
+    "type": "entry",
+    "mainElement": "EntryAbility",
+    "deviceTypes": ["default", "phone"],
+    "deliveryWithInstall": true,
+    "installationFree": false,
+    "pages": "$profile:main_pages",
+    "compileMode": "esmodule",
+    "virtualMachine": "ark24.0.0.0",
+    "abilities": [
+      {
+        "name": "EntryAbility",
+        "srcEntry": "./ets/entryability/EntryAbility.ets",
+        "icon": "$media:icon",
+        "label": "$string:app_name",
+        "startWindowIcon": "$media:icon",
+        "startWindowBackground": "$color:background",
+        "exported": true,
+        "skills": [
+          { "entities": ["entity.system.home"], "actions": ["action.system.home"] }
+        ]
+      }
+    ]
+  }
+}

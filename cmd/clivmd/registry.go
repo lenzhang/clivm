@@ -1,0 +1,515 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"net/netip"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"clivm/internal/adapters"
+	"clivm/internal/adapters/apple"
+	harmonyadapter "clivm/internal/adapters/harmony"
+	"clivm/internal/adapters/windows"
+	"clivm/internal/bootstrap"
+	"clivm/internal/daemon"
+	"clivm/internal/inject"
+	p "clivm/internal/protocol"
+	"clivm/internal/providers"
+	androidprov "clivm/internal/providers/android"
+	"clivm/internal/providers/darwin"
+	harmonyprov "clivm/internal/providers/harmony"
+	"clivm/internal/providers/qemu"
+	"clivm/internal/providers/torture"
+	"clivm/internal/providers/unixnu"
+	"clivm/internal/share"
+	"clivm/internal/storage"
+	"clivm/sdk/app-bridge/goclient"
+)
+
+type shareAdapter struct {
+	*share.Manager
+}
+
+func (s shareAdapter) StartShare(ctx context.Context, sess p.SessionInfo, adapter adapters.DeviceAdapter, cfg p.ShareConfig, onControl func(p.ControlOwner) error) (*p.ShareLease, error) {
+	return s.Manager.StartShare(ctx, sess, adapter, cfg, share.ControlCallback(onControl))
+}
+
+func appBridgeFactory(_ context.Context, h *providers.InstanceHandle) (adapters.AppAdapter, error) {
+	if h == nil || !strings.HasPrefix(h.AppBridgeAddr, "http://") && !strings.HasPrefix(h.AppBridgeAddr, "https://") {
+		return nil, nil
+	}
+	return goclient.New(h.AppBridgeAddr), nil
+}
+
+func buildDefaultRegistry(shareMgr *share.Manager) daemon.Registry {
+	return buildRegistry(shareMgr, unixnuConfigFromEnv())
+}
+
+func buildRegistry(shareMgr *share.Manager, cfg unixnu.Config) daemon.Registry {
+	return buildTieredRegistry(shareMgr, cfg, storage.ResolveTierConfig())
+}
+
+// The daemon supplies identity and recipe. Fill in missing storage paths here
+// while retaining per-request overrides and provider-specific templates.
+type tieredProvider struct {
+	providers.RuntimeProvider
+	work, template string
+}
+
+func (r tieredProvider) SaveWarmSnapshot(ctx context.Context, id, name string) error {
+	saver, ok := r.RuntimeProvider.(providers.WarmSnapshotSaver)
+	if !ok {
+		return errors.ErrUnsupported
+	}
+	return saver.SaveWarmSnapshot(ctx, id, name)
+}
+
+func (r tieredProvider) Create(ctx context.Context, spec providers.InstanceSpec) (*providers.InstanceHandle, error) {
+	if spec.WorkDir == "" {
+		spec.WorkDir = r.work
+	}
+	if spec.TemplateDir == "" {
+		spec.TemplateDir = r.template
+	}
+	h, err := r.RuntimeProvider.Create(ctx, spec)
+	if err == nil && h != nil && h.ProviderName == "deveco-emu" {
+		h.Metadata["app_id"] = spec.Recipe.AppID
+	}
+	return h, err
+}
+
+func buildTieredRegistry(shareMgr *share.Manager, cfg unixnu.Config, tiers storage.TierConfig) daemon.Registry {
+	var reg daemon.Registry
+	saved, err := bootstrap.LoadHostConfig()
+	if err != nil {
+		log.Printf("Ignoring host config: %v", err)
+	}
+	host := saved.Effective()
+	if host.MacOSTemplate != "" && (cfg.TemplateDir == "" || cfg.TemplateDir == tiers.TemplateRoot) {
+		cfg.TemplateDir = host.MacOSTemplate
+	}
+	runtimeFor := func(provider providers.RuntimeProvider, template string) daemon.RuntimeFactory {
+		return func() providers.RuntimeProvider {
+			return tieredProvider{provider, tiers.EphemeralRoot, template}
+		}
+	}
+	if shareMgr != nil {
+		reg.Share = shareAdapter{shareMgr}
+	}
+
+	// 1. iOS Simulator (apple-simctl)
+	if udid := host.IOSTemplateUDID; udid != "" {
+		simProv := darwin.NewSimctlProvider(udid)
+		reg.Register(
+			runtimeFor(simProv, ""),
+			func(_ context.Context, h *providers.InstanceHandle) (adapters.DeviceAdapter, error) {
+				sim, err := simProv.Adapter(h.InstanceID)
+				if err != nil {
+					return nil, err
+				}
+				if path := strings.TrimSpace(os.Getenv("CLIVM_DARWIN_INJECT_DYLIB")); path != "" {
+					if err := inject.ValidateDylib(path); err != nil {
+						return nil, err
+					}
+					// Simulator apps share the host loopback namespace.
+					ln, err := net.Listen("tcp4", "127.0.0.1:0")
+					if err != nil {
+						return nil, err
+					}
+					defer ln.Close()
+					sim.Injection = &inject.DarwinInjectConfig{DylibPath: path, BridgePort: ln.Addr().(*net.TCPAddr).Port, Epoch: 1}
+					h.AppBridgeAddr = "http://" + ln.Addr().String()
+				}
+				return sim, nil
+			},
+			appBridgeFactory,
+		)
+	}
+
+	// 2. Android Emulator (android-avd, strictly emulator-<port> only)
+	if avd := host.AndroidAVD; avd != "" {
+		var portMu sync.Mutex
+		nextPort := 5554
+		if raw := os.Getenv("CLIVM_ANDROID_BASE_PORT"); raw != "" {
+			if parsed, err := strconv.Atoi(raw); err == nil && parsed >= 5554 {
+				nextPort = parsed
+			}
+		}
+		byInstance := make(map[string]*androidprov.Provider)
+		reg.Register(
+			func() providers.RuntimeProvider {
+				portMu.Lock()
+				port := nextPort
+				nextPort += 2
+				portMu.Unlock()
+				// NewProvider reads CLIVM_ANDROID_SNAPSHOT. Its adapter reads
+				// CLIVM_ANDROID_FASTUI_JAR and connects lazily after boot.
+				ap := androidprov.NewProvider(avd, port)
+				tracked := &trackedAndroidProvider{Provider: ap, mu: &portMu, index: byInstance}
+				return tieredProvider{tracked, tiers.EphemeralRoot, ""}
+			},
+			func(ctx context.Context, h *providers.InstanceHandle) (adapters.DeviceAdapter, error) {
+				portMu.Lock()
+				ap := byInstance[h.InstanceID]
+				portMu.Unlock()
+				if ap == nil {
+					return nil, os.ErrNotExist
+				}
+				a, err := ap.Adapter(h.InstanceID)
+				if err != nil {
+					return nil, err
+				}
+				if host.AndroidFastUIJar != "" && os.Getenv("CLIVM_ANDROID_FASTUI_JAR") == "" {
+					// FastUI is optional. Keep the normal UI fallback if startup fails.
+					_ = a.EnableFastUI(ctx, host.AndroidFastUIJar)
+				}
+				if a.AutoInject {
+					h.AppBridgeAddr, err = a.ForwardAppBridge(ctx)
+					if err != nil {
+						return nil, err
+					}
+				}
+				return a, nil
+			},
+			appBridgeFactory,
+		)
+	}
+
+	// 3. macOS Native VM (apple-vz, <=2 concurrent slot guard)
+	vzProv := darwin.NewVZProvider(nil)
+	reg.Register(
+		runtimeFor(vzProv, ""),
+		func(_ context.Context, h *providers.InstanceHandle) (adapters.DeviceAdapter, error) {
+			bridge, err := vzProv.Bridge(h.InstanceID)
+			if err != nil {
+				return nil, err
+			}
+			appID := ""
+			if h.Metadata != nil {
+				appID = h.Metadata["app_id"]
+			}
+			return apple.NewMacOSGuestAdapter(bridge, appID), nil
+		},
+		appBridgeFactory,
+	)
+
+	// Keep apple-vz first for callers that don't explicitly select unixnu-virt.
+	if cfg.TemplateDir != "" || cfg.Template != (unixnu.TemplateBundle{}) {
+		// ResolveTemplate discovers the backend-specific edk2 names on its own.
+		if cfg.TemplateDir != "" && cfg.Template.FirmwarePath == "" {
+			path := filepath.Join(cfg.TemplateDir, "edk2.fd")
+			if _, err := os.Lstat(path); err == nil {
+				cfg.Template.FirmwarePath = path
+			}
+		}
+		if cfg.GuestProbe == nil {
+			cfg.GuestProbe = probeUnixnuGuest
+		}
+		prov := &unixnuProvider{unixnu.NewProvider(cfg)}
+		reg.Register(
+			runtimeFor(prov, ""),
+			func(_ context.Context, h *providers.InstanceHandle) (adapters.DeviceAdapter, error) {
+				bridge, err := unixnuGuestBridge(h.ControlEndpoint)
+				if err != nil {
+					return nil, err
+				}
+				return apple.NewMacOSGuestAdapter(bridge, h.Metadata["app_id"]), nil
+			},
+			appBridgeFactory,
+		)
+	}
+
+	// 4. Windows 11 ARM64 VM (qemu-hvf-win + swtpm + Session-0-aware UIA helper)
+	winDir := tiers.TemplateRoot
+	if saved.WindowsTemplate != "" {
+		winDir = saved.WindowsTemplate
+	}
+	if dir := strings.TrimSpace(os.Getenv("CLIVM_WINDOWS_TEMPLATE_DIR")); dir != "" {
+		winDir = dir
+	}
+	qcfg, template := qemuConfigFromEnv(winDir)
+	registerQEMU := func(config qemu.Config, dir string) {
+		prov := qemu.NewWindowsHVFProvider(config)
+		reg.Register(runtimeFor(prov, dir),
+			func(_ context.Context, h *providers.InstanceHandle) (adapters.DeviceAdapter, error) {
+				helper := windows.NewWindowsAdapter(&windows.Client{Address: h.ControlEndpoint}, p.EnvironmentRecipe{
+					Target: h.Target, AppID: h.Metadata["app_id"],
+				})
+				if h.Target == p.TargetWindows {
+					return helper, nil
+				}
+				return &qmpDisplay{WindowsAdapter: helper, provider: prov, id: h.InstanceID}, nil
+			}, appBridgeFactory)
+	}
+	if qcfg.KernelPath != "" {
+		// Keep the Windows registration independent of the verification guest.
+		firmware := strings.TrimSpace(os.Getenv("CLIVM_WIN_FIRMWARE"))
+		if firmware == "" {
+			firmware = qcfg.Firmware
+		}
+		if firmware == "" {
+			firmware = saved.WindowsFirmware
+		}
+		if firmware == "" {
+			firmware = bootstrap.WindowsFirmware(winDir)
+		}
+		registerQEMU(qemu.Config{Firmware: firmware, Probe: windows.ProbeGuest}, winDir)
+		if template != "" {
+			registerQEMU(qcfg, template)
+		}
+	} else {
+		if qcfg.Firmware == "" {
+			qcfg.Firmware = saved.WindowsFirmware
+		}
+		if qcfg.Firmware == "" {
+			qcfg.Firmware = bootstrap.WindowsFirmware(template)
+		}
+		registerQEMU(qcfg, template)
+	}
+
+	// Select the local image before optional DevEco or the synthetic provider.
+	if img, _ := harmonyprov.ResolveImages(host.OpenHarmonyDir); img.Kernel != "" {
+		ohos := harmonyprov.NewOpenHarmonyQEMUProvider(harmonyprov.OpenHarmonyQEMUConfig{HDCPath: host.HDCPath})
+		reg.Register(runtimeFor(ohos, host.OpenHarmonyDir),
+			func(_ context.Context, h *providers.InstanceHandle) (adapters.DeviceAdapter, error) {
+				appID := h.Metadata["app_id"]
+				if appID == "" {
+					appID = "com.example.app"
+				}
+				hdc, err := ohos.HDC(h.InstanceID)
+				if err != nil {
+					return nil, err
+				}
+				a, err := harmonyadapter.NewHarmonyAdapter(hdc,
+					p.EnvironmentRecipe{Target: h.Target, AppID: appID})
+				if err != nil {
+					return nil, err
+				}
+				a.FallbackFrame = func(ctx context.Context) ([]byte, error) {
+					return ohos.ScreendumpPNG(ctx, h.InstanceID)
+				}
+				return a, nil
+			}, appBridgeFactory)
+	}
+
+	// 5. HarmonyOS NEXT Emulator (deveco-emu + emulator-only hdc/uitest)
+	if hmName := strings.TrimSpace(os.Getenv("CLIVM_HARMONY_EMULATOR")); hmName != "" {
+		hmProv := harmonyprov.NewHarmonyProvider(harmonyprov.Config{
+			Name:        hmName,
+			ImageRoot:   os.Getenv("CLIVM_HARMONY_IMAGE_ROOT"),
+			VerifyGuest: probeDevEcoGuest,
+		})
+		reg.Register(
+			runtimeFor(hmProv, tiers.TemplateRoot),
+			func(_ context.Context, h *providers.InstanceHandle) (adapters.DeviceAdapter, error) {
+				appID := "com.example.app"
+				if h.Metadata != nil && h.Metadata["app_id"] != "" {
+					appID = h.Metadata["app_id"]
+				}
+				return harmonyadapter.NewHarmonyAdapter(harmonyprov.HDC{Path: h.Metadata["hdc"], Target: h.ControlEndpoint}, p.EnvironmentRecipe{
+					Target: p.TargetHarmonyOS,
+					AppID:  appID,
+				})
+			},
+			appBridgeFactory,
+		)
+	}
+
+	// 6. Built-in Ground-Truth Torture Provider (supports all 5 target OSes for self-test & CI)
+	tortureProv := torture.NewProvider()
+	reg.Register(
+		runtimeFor(tortureProv, ""),
+		func(_ context.Context, h *providers.InstanceHandle) (adapters.DeviceAdapter, error) {
+			return tortureProv.Instance(h.InstanceID)
+		},
+		func(_ context.Context, h *providers.InstanceHandle) (adapters.AppAdapter, error) {
+			return tortureProv.Instance(h.InstanceID)
+		},
+	)
+
+	return reg
+}
+
+// DevEco does not expose QMP. Reconnect only this emulator and require
+// changing guest pixels, as required by HarmonyProvider's restore barrier.
+func probeDevEcoGuest(ctx context.Context, h harmonyprov.HDC) (bool, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := h.Reconnect(ctx); err != nil {
+		return false, false, err
+	}
+	a, err := harmonyadapter.NewHarmonyAdapter(h, p.EnvironmentRecipe{Target: p.TargetHarmonyOS, AppID: "com.example.app"})
+	if err != nil {
+		return false, false, err
+	}
+	var last []byte
+	for {
+		frame, err := a.CaptureFrame(ctx, 0)
+		if err == nil {
+			if last != nil && !bytes.Equal(frame.Data, last) {
+				return true, true, nil
+			}
+			last = frame.Data
+		}
+		select {
+		case <-ctx.Done():
+			return true, false, errors.Join(errors.New("DevEco display did not change"), ctx.Err(), err)
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+}
+
+func qemuConfigFromEnv(template string) (qemu.Config, string) {
+	if dir := strings.TrimSpace(os.Getenv("CLIVM_QEMU_TEMPLATE_DIR")); dir != "" {
+		template = dir
+	}
+	cfg := qemu.Config{
+		Firmware:     strings.TrimSpace(os.Getenv("CLIVM_QEMU_FIRMWARE")),
+		KernelPath:   strings.TrimSpace(os.Getenv("CLIVM_QEMU_KERNEL")),
+		InitrdPath:   strings.TrimSpace(os.Getenv("CLIVM_QEMU_INITRD")),
+		KernelAppend: os.Getenv("CLIVM_QEMU_APPEND"),
+		Probe:        windows.ProbeGuest,
+	}
+	if cfg.Firmware == "" {
+		cfg.Firmware = strings.TrimSpace(os.Getenv("CLIVM_WIN_FIRMWARE"))
+	}
+	cfg.CPUs, _ = strconv.Atoi(strings.TrimSpace(os.Getenv("CLIVM_QEMU_CPUS")))
+	cfg.MemoryMiB, _ = strconv.Atoi(strings.TrimSpace(os.Getenv("CLIVM_QEMU_MEM_MIB")))
+	cfg.DisableTPM, _ = strconv.ParseBool(strings.TrimSpace(os.Getenv("CLIVM_QEMU_DISABLE_TPM")))
+	if cfg.KernelPath != "" {
+		cfg.Target = p.TargetOS("linux")
+		cfg.DisplayDevice = "virtio-gpu-pci"
+	}
+	return cfg, template
+}
+
+// Direct-boot guests use the same JSON-RPC probe contract, but their display
+// comes directly from QMP. Do not advertise Windows desktop capabilities.
+type qmpDisplay struct {
+	*windows.WindowsAdapter
+	provider *qemu.WindowsHVFProvider
+	id       string
+	frame    atomic.Uint64
+}
+
+func (*qmpDisplay) Name() string { return "qemu-qmp" }
+
+func (*qmpDisplay) Capabilities(context.Context) map[string]p.CapabilityDescriptor {
+	return map[string]p.CapabilityDescriptor{"frame": {Status: p.CapAvailable, Source: "QMP"}}
+}
+
+func (d *qmpDisplay) CaptureFrame(ctx context.Context, epoch uint64) (*p.FramePacket, error) {
+	data, w, h, err := d.provider.CaptureFrame(ctx, d.id)
+	if err != nil {
+		return nil, err
+	}
+	return &p.FramePacket{Epoch: epoch, FrameID: d.frame.Add(1), Format: "png", Width: w, Height: h,
+		Scale: 1, Data: data, Captured: time.Now()}, nil
+}
+
+func unixnuConfigFromEnv() unixnu.Config {
+	dir := strings.TrimSpace(os.Getenv("CLIVM_UNIXNU_TEMPLATE_DIR"))
+	if dir == "" {
+		dir = storage.ResolveTierConfig().TemplateRoot
+	}
+	cpus, _ := strconv.Atoi(strings.TrimSpace(os.Getenv("CLIVM_UNIXNU_CPUS")))
+	memory, _ := strconv.Atoi(strings.TrimSpace(os.Getenv("CLIVM_UNIXNU_MEMORY_MIB")))
+	return unixnu.Config{
+		TemplateDir: dir,
+		OverlayMode: strings.TrimSpace(os.Getenv("CLIVM_UNIXNU_OVERLAY_MODE")),
+		Backend:     unixnu.Backend(strings.TrimSpace(os.Getenv("CLIVM_UNIXNU_BACKEND"))),
+		CPUs:        cpus,
+		MemoryMiB:   memory,
+		EnableKSM:   strings.TrimSpace(os.Getenv("CLIVM_UNIXNU_KSM")) == "1",
+	}
+}
+
+// Adapt the provider's handle to the device and App Bridge factory contracts.
+type unixnuProvider struct{ *unixnu.Provider }
+
+func (u *unixnuProvider) Create(ctx context.Context, spec providers.InstanceSpec) (*providers.InstanceHandle, error) {
+	h, err := u.Provider.Create(ctx, spec)
+	if err != nil {
+		return nil, err
+	}
+	h.Metadata["app_id"] = spec.Recipe.AppID
+	if addr, err := netip.ParseAddrPort(h.AppBridgeAddr); err == nil && addr.Addr().IsLoopback() {
+		h.AppBridgeAddr = "http://" + h.AppBridgeAddr
+	}
+	return h, nil
+}
+
+func unixnuGuestBridge(endpoint string) (apple.GuestBridge, error) {
+	network, address := "unix", strings.TrimPrefix(endpoint, "unix://")
+	address = strings.TrimPrefix(address, "unix:")
+	if address == "" {
+		return apple.GuestBridge{}, errors.New("empty UniXNU guest endpoint")
+	}
+	if !filepath.IsAbs(address) && strings.Contains(address, ":") {
+		network, address = "tcp", strings.TrimPrefix(endpoint, "tcp://")
+		addr, err := netip.ParseAddrPort(address)
+		if err != nil || !addr.Addr().IsLoopback() || addr.Port() == 0 {
+			return apple.GuestBridge{}, fmt.Errorf("invalid UniXNU guest endpoint %q", endpoint)
+		}
+	}
+	return apple.GuestBridge{Dial: func(ctx context.Context) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, address)
+	}}, nil
+}
+
+func probeUnixnuGuest(ctx context.Context, endpoint string) (providers.BarrierReport, error) {
+	bridge, err := unixnuGuestBridge(endpoint)
+	if err != nil {
+		return providers.BarrierReport{}, err
+	}
+	// QMP can report running before the guest HTTP helper accepts connections.
+	// Retry transport errors within the provider's boot deadline only.
+	for {
+		var report providers.BarrierReport
+		err := bridge.Call(ctx, "POST", "/barrier", nil, &report)
+		var transportErr *url.Error
+		if !errors.As(err, &transportErr) {
+			return report, err
+		}
+		select {
+		case <-ctx.Done():
+			return providers.BarrierReport{}, errors.Join(ctx.Err(), err)
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
+type trackedAndroidProvider struct {
+	*androidprov.Provider
+	mu    *sync.Mutex
+	index map[string]*androidprov.Provider
+}
+
+func (t *trackedAndroidProvider) Create(ctx context.Context, s providers.InstanceSpec) (*providers.InstanceHandle, error) {
+	h, err := t.Provider.Create(ctx, s)
+	if err == nil && h != nil {
+		t.mu.Lock()
+		t.index[h.InstanceID] = t.Provider
+		t.mu.Unlock()
+	}
+	return h, err
+}
+
+func (t *trackedAndroidProvider) Destroy(ctx context.Context, id string) error {
+	err := t.Provider.Destroy(ctx, id)
+	t.mu.Lock()
+	delete(t.index, id)
+	t.mu.Unlock()
+	return err
+}

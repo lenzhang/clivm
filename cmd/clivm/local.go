@@ -1,0 +1,152 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+
+	"clivm/internal/onboard"
+	p "clivm/internal/protocol"
+	"clivm/internal/storage"
+	"clivm/internal/template"
+	"clivm/skills"
+)
+
+func (c *command) initProject() (any, error) {
+	dir := c.flags.String("dir", ".", "project root")
+	overwrite := c.flags.Bool("overwrite", false, "replace clivm.yaml")
+	pos, err := c.parse()
+	if err != nil {
+		return nil, err
+	}
+	if len(pos) != 0 {
+		return nil, errors.New("init takes no positional arguments")
+	}
+	return onboard.WriteInitConfig(*dir, *overwrite)
+}
+
+func (c *command) skill() (any, error) {
+	all := c.flags.Bool("all", false, "install for all agents")
+	agent := c.flags.String("agent", "", "agent name (see skill list)")
+	project := c.flags.Bool("project", false, "install only in the current project")
+	global := c.flags.Bool("global", false, "install in your home directory (default)")
+	pos, err := c.parse()
+	if err != nil {
+		return nil, err
+	}
+	if len(pos) != 1 || *project && *global {
+		return nil, errors.New("expected skill list or install with one scope")
+	}
+	names := onboard.SkillTargets(*project)
+	if pos[0] == "list" && !*all && *agent == "" {
+		return names, nil
+	}
+	if pos[0] != "install" || *all == (*agent != "") {
+		return nil, errors.New("expected skill install --all or --agent NAME")
+	}
+	if !*all {
+		if !slices.Contains(names, *agent) {
+			return nil, errors.New("unsupported agent for this scope (see skill list)")
+		}
+		names = []string{*agent}
+	}
+	opts := onboard.InstallOptions{Targets: names}
+	if *project {
+		opts.ProjectDir = "."
+	}
+	return onboard.InstallSkills(skills.FS, opts)
+}
+
+func (c *command) template() (any, error) {
+	root := storage.ResolveTierConfig().TemplateRoot
+	if root == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, err
+		}
+		root = filepath.Join(home, ".clivm", "templates")
+	}
+	f := c.flags
+	dir := f.String("dir", root, "template registry for list and inspect")
+	dst := f.String("dst", root, "pull destination registry")
+	name := f.String("name", "", "template or warm snapshot name")
+	target := f.String("target", "", "guest OS")
+	arch := f.String("arch", "arm64", "guest architecture")
+	out := f.String("out", root, "build destination registry")
+	source := f.String("source", "", "source media path")
+	var iso, ipsw string
+	mediaPath := func(dst *string) func(string) error {
+		return func(path string) error {
+			if path == "" {
+				return errors.New("missing installation media path")
+			}
+			*dst = path
+			return nil
+		}
+	}
+	f.Func("from-iso", "stage a Windows installation ISO and a 64 GiB qcow2 disk plan", mediaPath(&iso))
+	f.Func("from-ipsw", "stage an Apple silicon macOS restore IPSW and provisioning files", mediaPath(&ipsw))
+	meta := f.String("template-dir", "", "record snapshot in this template")
+	pos, err := c.parse()
+	if err != nil {
+		return nil, err
+	}
+	if len(pos) == 0 {
+		return nil, errors.New("expected template subcommand")
+	}
+	if pos[0] != "build" && (iso != "" || ipsw != "") {
+		return nil, errors.New("installation media requires template build")
+	}
+	switch pos[0] {
+	case "list":
+		if len(pos) != 1 {
+			return nil, errors.New("expected template list [--dir DIR]")
+		}
+		items, err := template.ListTemplates(*dir)
+		if items == nil && (err == nil || os.IsNotExist(err)) {
+			return []template.TemplateManifest{}, nil
+		}
+		return items, err
+	case "inspect":
+		if len(pos) != 2 {
+			return nil, errors.New("expected template inspect PATH or NAME")
+		}
+		path := pos[1]
+		if filepath.Base(path) == "manifest.json" {
+			path = filepath.Dir(path)
+		} else if filepath.Base(path) == path {
+			if _, err := os.Stat(filepath.Join(path, "manifest.json")); os.IsNotExist(err) {
+				path = filepath.Join(*dir, path)
+			}
+		}
+		return template.ReadManifest(path)
+	case "pull":
+		if len(pos) != 3 {
+			return nil, errors.New("expected template pull SRC NAME")
+		}
+		return template.PullTemplate(c.ctx, pos[1], pos[2], *dst)
+	case "build":
+		if len(pos) != 1 || *name == "" || *target == "" {
+			return nil, errors.New("expected template build --name NAME --target OS")
+		}
+		return template.BuildTemplate(c.ctx, template.BuildSpec{
+			Name: *name, Target: p.TargetOS(*target), Arch: *arch, OutputDir: *out,
+			SourceImage: *source, FromISO: iso, FromIPSW: ipsw,
+		})
+	case "warm":
+		if *name == "" {
+			return nil, errors.New("snapshot --name required")
+		}
+		sid, _, err := c.operands(pos[1:], 0)
+		if err != nil {
+			return nil, err
+		}
+		path, err := daemonPath(*meta)
+		if err != nil {
+			return nil, err
+		}
+		return c.daemon.SaveWarmSnapshot(c.ctx, sid, p.WarmSnapshotRequest{Name: *name, TemplateDir: path})
+	}
+	return nil, errors.New("unknown template command")
+}

@@ -1,0 +1,9 @@
+{
+  "guest_directory": "C:\\Clivm",
+  "required_files": ["ClivmWinHelper.exe", "guest.json"],
+  "answer_file": "autounattend.xml",
+  "session": "clivm",
+  "interactive_only": true,
+  "network": "isolated",
+  "port": 7733
+}

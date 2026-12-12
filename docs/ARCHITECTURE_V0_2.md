@@ -1,0 +1,182 @@
+# CLIVM v0.2 正式架构设计规范
+
+> 本文说明 CLIVM 的核心接口、运行环境与分阶段实施计划。各平台当前支持的能力以 `clivm doctor` 和会话中的 `clivm capabilities` 输出为准。
+
+---
+
+## 1. 产品愿景、核心场景与北极星指标
+
+### 1.1 核心产品场景（Local-First + Instant Share）
+**CLIVM** 是面向研发团队的 **Agent-First、个人电脑本地优先（Local-First）的跨端应用验证与即时体验分享工具**：
+1. **每个开发同学在自己电脑上直接拉起五端环境**：无论开发者使用的是 **macOS、Linux 还是 Windows 电脑**，本地安装 `clivm` 后，AI Coding Agent 即可在本机极速拉起预制好最新编译 App 的 **手机 + PC 五端环境（iOS、Android、鸿蒙 NEXT、macOS、Windows）**，自动完成 UI 交互与底层白盒状态验证。
+2. **后台静默运行，绝不抢占开发者本机键鼠焦点**：无论 Agent 正在高频点击验证，还是同事正在远程试玩，所有画面采集与键鼠/触控注入全部直接作用于虚拟机的**虚拟帧缓冲与虚拟输入设备（Virtual Display / Virtual HID）**，开发者本机可同时正常写代码，互不干扰。
+3. **一行命令把自己电脑上的环境变成可分享体验链接（`clivm share`）**：Agent 验证通过后，开发者执行 `clivm share <sid>` 即可生成一个带临时鉴权与有效期的浏览器链接（支持局域网直连或经由极简无状态穿透网关转发）。产品、设计、测试或同事点开浏览器即可在 1–2 人小并发下直接点按体验该开发机上刚跑起来的 App，无需下载安装包、无需配任何环境。
+
+### 1.2 北极星指标
+> **从 Agent 提交一个验证意图，到获得证据充分、无假阳性/假阴性、可复验的业务结论，所需的端到端时间与模型交互回合数。**
+
+### 1.3 明确的工程边界
+1. **架构跨全宿主机，落地分阶段推进**：
+   - **架构层（Day 1）**：核心控制面、存储克隆抽象（`StorageDriver`）、统一协议与分享网关完全跨平台（支持 `macOS` / `Linux` / `Windows` 宿主机）。
+   - **实施层（Phase 1 先行）**：第一阶段先在 **macOS 宿主机** 上把手机 + PC 五端闭环全部打通；第二阶段平滑点亮 **Linux 与 Windows 宿主机** 上的各端 Provider，让用非 Mac 电脑的同学也能本机跑齐。
+2. **面向自有源码应用（含少量无源码三方库）**：默认具备 Debug/Test 构建、本地符号（`.dSYM` / `.pdb` / `mapping.txt`）与编译期按需注入 `#if DEBUG` 轻量测试桥（`CLIVM App Bridge`）的条件。
+3. **轻量分享规模**：面向百人级研发团队，**单台开发机分享出去的实例同时仅 1–2 人观看/操作**，无需重型 WebRTC SFU 媒体集群或复杂公有云多租户计费系统。
+
+---
+
+## 2. 顶层正交架构（Host-Agnostic Core + 三层分离适配器 + 极简分享通道）
+
+```text
+┌───────────────────────────────────────────────────────────────────────────────┐
+│                      Developer Laptop (macOS / Linux / Windows)               │
+│                                                                               │
+│  ┌─────────────────────────┐   ┌───────────────────────────────────────────┐  │
+│  │ AI Agent (`clivm` CLI / │   │ Local Preview & Share Server              │  │
+│  │ JSON / SKILL / 薄 MCP)  │   │ • 本机唤醒原生窗口 (`clivm preview`)       │  │
+│  └────────────┬────────────┘   │ • 后台 Web 交互画布 (0 观众 = 0 编码开销)   │  │
+│               │                │ • 一键分享链接 (`clivm share` -> LAN/Relay)│  │
+│               ▼                └─────────────────────┬─────────────────────┘  │
+│  ┌───────────────────────────────────────────────────▼─────────────────────┐  │
+│  │                  CLIVM Local Daemon (`clivmd` in Go)                    │  │
+│  │  • Session / Lease / Epoch Manager & Single-Writer Lock (Agent ↔ 试玩者) │  │
+│  │  • Capability Resolver & Restore Barrier (校时/网络重置/图形健康帧自检)   │  │
+│  │  • Action & Assertion Engine (ack / 有界 settle / until + action_id去重)│  │
+│  │  • StorageDriver (APFS clonefile / Btrfs-XFS reflink / qcow2 overlay)   │  │
+│  │  • Event Attribution Recorder & Local Evidence Store (异步崩溃符号化)     │  │
+│  └──────┬──────────────────────────────┬──────────────────────────────┬────┘  │
+│         │                              │                              │       │
+│  1. Runtime Provider            2. Device Adapter              3. App Adapter │
+│  (跨宿主机可插拔运行底座)        (后台帧采集+虚拟输入+OS探针)    (L0符号+L1测试桥)│
+└─────────┼──────────────────────────────┼──────────────────────────────┼───────┘
+          │                              │                              │
+          ▼                              ▼                              ▼
+   [macOS / Linux / Win 宿主引擎]  [无焦点抢占的后台控制通道]     [自研待测 App 进程]
+                                                                        ▲
+          ┌─────────────────────────────────────────────────────────────┘
+          │ 外部同事浏览器点开分享链接 (1–2 人)
+   [局域网直连 HTTP/WS] 或 [团队极简无状态穿透网关 `clivm-relay` (突破跨网段/居家办公 NAT)]
+```
+
+### 三层正交适配器职责
+1. **`Runtime Provider`**：只负责虚拟机/模拟器的创建、磁盘 CoW 克隆、Warm Pool 预热、本地检查点恢复与销毁（按当前开发机是 Mac、Linux 还是 Windows 自动匹配最优本地引擎）。
+2. **`Device Adapter`**：只负责**不抢占宿主机物理键鼠**的后台画面捕获、虚拟输入注入、UI 语义树提取、系统弹窗识别与 OS 级灰盒探针（跨宿主机高度复用）。
+3. **`App Adapter`**：利用自研应用优势提供 L0（Debug 沙盒 + 本地符号崩溃还原）与 L1（`#if DEBUG` 进程内网络 Trace、一致性 SQL/KV、业务 Fixture、应用虚拟时钟），**与宿主机完全无关，写一次五端通用**。
+
+---
+
+## 3. 跨宿主机 × 五端运行引擎全景与分阶段路线
+
+### 3.1 Phase 1 首发宿主机：macOS (Apple Silicon) 本地五端矩阵
+在 Mac 开发机上，五端全部具备原生 `VZ`/`HVF` 硬件加速与 `APFS clonefile` 秒级克隆：
+
+| 目标端 | Mac 本地 Runtime Provider | 后台无干扰画面 & 输入通道（支持分享链接） | Device Adapter & App Adapter |
+| :--- | :--- | :--- | :--- |
+| **Android** | `android-avd` (`arm64-v8a`, HVF + Quick Boot 快照) | `-no-window` 后台运行；通过 Emulator gRPC Controller / `scrcpy` 通道抓帧与注入触控 | `adb` 常驻端侧测试服务 + L0(`run-as`/符号) + L1 测试桥 |
+| **iPhone** | `apple-simctl` (`CoreSimulator` 无界面 `boot` + `simctl clone`)；预留 `vphone-vz` | 无需打开前台 `Simulator.app`；通过常驻 WDA MJPEG 流抓帧 + XCUITest HID 合成后台触控 | WDA / `simctl` 桥接 + L0(容器直读/`.dSYM`) + L1 测试桥 |
+| **macOS** | **双引擎互补**：<br>1. `apple-vz` (`Virtualization.framework`，官方零门槛，受内核 `hv_apple_isa_vm_quota` 限制单机 ≤2 台)<br>2. **`unixnu-virt`** (`UniXNU / macOS-DroidVM` 标准 ARMv8-A `kc-k27` Virtio 镜像 + `QEMU -M virt -accel hvf`，**不申请 Apple 私有 ISA，无需关 SIP 即可彻底突破 2 台并发限制**；共享只读 `systemos.img` + 按实例 APFS 克隆 `data-store.img`) | Guest 内虚拟显示器保持活跃 `WindowServer`，由 `macos-helper` 调 `ScreenCaptureKit` 抓帧 + Guest 内 `CGEvent` 注入（绝不碰宿主机鼠标） | 登录态 Swift Helper over `vsock`/loopback `hostfwd` + L0(`.dSYM`/预授权) + L1 测试桥 |
+| **Windows** | `qemu-hvf-win` (`qemu-system-aarch64 -accel hvf` + `swtpm`，Win11 ARM64 + Prism 跑 x64/x86 包) | QEMU `-display none` 后台运行；内置 VNC / `DXGI` 抓帧 + `virtio-input` 键鼠注入 | `System Service` + 登录桌面 `Interactive User Helper` (UIA) + `.pdb` 符号化 |
+| **HarmonyOS / OpenHarmony** | 默认使用 `openharmony-qemu`（QEMU-HVF + OpenHarmony 镜像），通过 `clivm setup --target harmonyos` 配置，无需 DevEco Studio 或华为账号。商业版 HMS Kits 可选 `deveco-emu`（DevEco Emulator） | 仅连接本机回环地址，通过 `hdc` 抓帧、`uitest` 注入触控与按键 | `hdc` + `uitest` 读取控件树，查询应用沙盒内的 RDB（SQLite）数据 |
+
+### 3.2 Phase 2 扩展宿主机：Linux 与 Windows 开发机本地五端矩阵
+当开发同学使用 **Linux PC** 或 **Windows PC** 时，上层 CLI、分享服务、`Device Adapter` 与 `App Bridge` 完全不变，仅切换本地 `Runtime Provider` 与 `StorageDriver`（`Btrfs/XFS reflink` / `qcow2 overlay`）：
+- **在 Linux 开发机上**：
+  - **Android**：`Redroid` 容器 / `Cuttlefish` / `AVD-KVM`；
+  - **Windows**：`qemu-kvm-win` + `swtpm`；
+  - **鸿蒙**：华为官方 Linux 版 `Emulator CLI` / `ohos-qemu`；
+  - **iPhone**：轻量走 Linux 零 VM 模拟器运行时（`x86sim` 路线）或真机固件 `vphone-linux` (`qemu-vphone` + `reims-vgpu`)；
+  - **macOS**：
+    - **ARM64 Linux KVM / 高通骁龙 Gunyah 宿主**：直接复用 **`unixnu-virt`**（`QEMU -M virt -accel kvm` + Linux KSM `memfd` 内存页合并，或 `crosvm` over `/dev/gunyah` `--protected-vm-without-firmware --hugepages --prepare-lend-mthp-mode chunked` + `DroidVMGpu/metal2vulkan`），**一套镜像通吃 Mac / 通用 ARM64 Linux 服务器 / 高通平台，原生满速跑最新 macOS 27+ 且无任何台数上限**；
+    - **x86_64 Linux KVM 宿主**：`qemu-kvm-macos` + `reims-vgpu` / `venera`（Metal→Vulkan 硬件加速，≤macOS 26，无 2 台实例限制）。
+- **在 Windows 开发机上**：
+  - **Windows**：`Windows Sandbox` / `Hyper-V` / `QEMU-WHPX`；
+  - **Android & 鸿蒙**：官方 `AVD (WHPX)` & `DevEco Emulator (Hyper-V)`；
+  - **iPhone & macOS**：`vphone-windows`（原生 Vulkan 加速）与 WSL2-KVM `macos` Provider。
+
+---
+
+## 4. 一键分享个人电脑上的体验环境（`clivm share` 设计）
+
+为了实现“开发同学在自己电脑拉起环境后，随时发个链接给产品/设计/测试点一点”：
+
+### 4.1 极简分享链路（局域网直连 + 轻量无状态穿透 Relay）
+```bash
+# 生成可交互分享链接（默认有效期 2 小时，最多允许 2 人同时在线）
+$ clivm share s1 --mode interactive --ttl 2h
+LAN URL:    http://192.0.2.42:7331/s/k9x2m?t=eyJ...
+Share URL:  https://share.example.org/s/k9x2m?t=eyJ...  (via clivm-relay)
+```
+1. **办公网/VPN 同网段**：直接走开发机 `clivmd` 内置 HTTP/WebSocket 端口，点开即连，零中转延迟。
+2. **跨网段 / 居家办公 / NAT 穿透**：团队只需在任意一台内网或云端小机器部署一个 **200 行 Go 代码的无状态反向隧道 `clivm-relay`**（也可直接复用 `Tailscale` / `Cloudflare Tunnel`）。开发机执行 `clivm share` 时主动向 `clivm-relay` 建一条加密 WebSocket/YAMUX 反向多路复用连接，不落盘任何业务数据，关闭分享连接即断。
+3. **按需推流（0 观众 = 0 开销）**：只有当外部浏览器真正打开分享链接时，开发机才启动针对该虚拟机后台帧缓冲的自适应编码（轻量 WebSocket JPEG/WebP 差分帧或 H.264，30fps 低延迟）；所有人关掉网页后立刻停流。
+
+### 4.2 安全与人机单写者锁（不乱环境、不撞操作）
+- **最小暴露面**：分享链接仅暴露该单一虚拟机的**画面流 + 虚拟键鼠/触控事件 + 可选操作步骤说明**，外部试玩者**完全无法访问开发机宿主机文件系统、Shell 或 `clivmd` 控制接口**。
+- **单写者控制权切换**：
+  - 默认可设为 `view-only`（旁观 Agent 跑自动化）或 `interactive`（允许试玩）。
+  - 一旦试玩者在网页上点击“开始操作”，会话进入 `HUMAN_CONTROL`，本机正在操作的 Agent 自动挂起等待；试玩结束释放（或超时无操作）后自动执行 `RESYNC_UI` 刷新窗口焦点与子树版本，再把干净状态交回给 Agent 或开发者。
+
+---
+
+## 5. 环境制品、快照边界与恢复安全（防幽灵故障）
+
+1. **三级制品职责分离（确保新同学拉起即用）**：
+   - **`EnvironmentRecipe` (`clivm.yaml`)**：随项目 Git 仓库分发，定义五端构建产物路径、依赖的底座版本、数据映射与预设 Fixture——任何开发同学 `git pull` 后一条 `clivm up` 即可按配方装配。
+   - **`DiskTemplate`**：团队内部镜像源分发的标准化黄金 OS 磁盘底座（已跳过首次引导、配置好自动登录桌面与端侧 Helper；下载一次后在开发机本地缓存，每次用 CoW 0 秒克隆分支）。同时提供 `preauthorized`（免权限弹窗直奔业务）和 `first_run`（专测首次授权交互）两类模板策略。
+   - **`RuntimeCheckpoint`**：含 RAM/设备/NVRAM/`swtpm` 的检查点，**仅作为开发机本地加速缓存**（不跨机器拷贝，默认停在“App 已装好、尚未建立外部服务端登录连接”的状态；若宿主机系统升级或 GPU 状态不兼容，自动无感降级回 CoW 磁盘启动）。
+2. **强制恢复屏障（`Restore Barrier`）与五元组身份**：
+   - 任何休眠/快照/热池实例交付前必须通过：`递增 epoch → 控制重连 → 时钟偏差校验 → 网络/半死连接重置 → 动态测试帧图形健康检查 → App 就绪 → LEASED`。
+   - 所有请求、事件与证据携带 `(environment_id, instance_id, session_id, epoch, action_id)`，杜绝旧代数异步回调污染当前会话。
+
+---
+
+## 6. Agent 闭环交互与自研 App 双层白盒协议
+
+### 6.1 高效防误判的 Agent 操作协议
+- **一等 `Capability` 协商**：动态汇报 `available | partial | conditional | unsupported | denied`，禁止盲猜能力。
+- **三级显式等待**：`--wait ack`（≤50ms 输入确认） / `--wait settle --budget 300ms`（有界观察焦点子树，不被轮询、WebSocket、无限动画卡死） / `--until '<断言>'`（确定性验收）。
+- **两级 UI 定位器与系统弹窗置顶**：交互期短句柄 `@e12` 绑定 `(epoch, window_id, subtree_rev, 业务指纹)` 防列表复用误点；导出回归脚本统一落为结构化语义选择器；系统权限框/防火墙抢焦点时首行置顶 `BLOCKING_INTERACTABLE / BLOCKING_INACCESSIBLE`。
+- **四维动作返回与非幂等保护**：每次动作独立返回 `execution`（凭 `action_id` 防超时自动重试重复下单）、`settle`、`assertion`（支持 `passed | failed | inconclusive`）、`observation`（含覆盖率 `coverage`、游标 `cursor` 及区分 `direct / correlated / temporal / background` 的增量事件）。
+
+### 6.2 面向自研源码 App 的双层白盒探针
+- **L0 零代码改动层（Debug 构建 + 本地符号 + OS 灰盒）**：开放应用沙盒目录直读（SQLite Online Backup 安全读库）；监控完整进程组（主进程 + Renderer/GPU/Service 子进程），闪退后异步采集五端崩溃日志并**自动结合开发机本地 `.dSYM` / `.pdb` / `mapping.txt` 还原精确堆栈**（包括崩在无源码三方库里的调用链）；OS 级断网/弱网、连接流向、权限开关、媒体/深链注入；`deploy` 强校验运行 PID 与 Build ID。
+- **L1 编译期轻量测试桥（`#if DEBUG` 注入几十行 `CLIVM App Bridge`）**：端内 HTTP/RPC 拦截器直出 **100% 精准归因的网络 Trace 与 Mock**（无视 QUIC/HTTP3 与证书固定）；进程内一致性只读 SQL 与运行态内存 KV 读取（无缓存覆盖与 WAL 漏读）；一键触发业务 `Fixture`；应用层虚拟时钟 `clivm clock`（测过期/跨日不破坏系统 TLS）。
+
+---
+
+## 7. 仓库目录结构与演进里程碑
+
+### 7.1 仓库结构 (`clivm/`)
+```text
+clivm/
+├── cmd/
+│   ├── clivm/                   # 跨平台开发者 & Agent CLI (Go)
+│   ├── clivmd/                  # 跨平台本地守护进程 (Go)
+│   └── clivm-relay/             # 极简无状态团队分享穿透网关 (~200行 Go，可选部署)
+├── internal/
+│   ├── protocol/                # Session / Epoch / Capability / ActionResult / Event 模型
+│   ├── bootstrap/               # 宿主机诊断、环境配置与依赖安装
+│   ├── storage/                 # StorageDriver 抽象 (apfs / reflink / qcow2)
+│   ├── daemon/                  # 租约 TTL、Warm Pool、Restore Barrier、单写者接管锁
+│   ├── engine/                  # Action 执行器、ack/settle/until 等待与断言引擎
+│   ├── evidence/                # 会话制品库、脱敏、配额与本地符号崩溃还原管线
+│   ├── share/                   # 后台无焦点帧流服务、虚拟输入转发、LAN & Relay 隧道客户端
+│   ├── providers/               # 按宿主机解耦的 Runtime Providers (darwin/*, linux/*, windows/*)
+│   └── adapters/                # 跨宿主机复用的五端 Device Adapters & App Bridge 宿主端
+├── native/                      # macos-vz-runner(Swift), macos-helper(Swift), win-helper, android-agent
+├── sdk/app-bridge/              # L1 编译期测试桥协议与各端轻量接入模板 + Agent 自动接入 Skill
+├── torture-apps/                # 真值验收“酷刑测试应用”（覆盖动画/WS/WAL/列表复用/崩溃）
+└── docs/
+    └── ARCHITECTURE_V0_2.md
+```
+
+### 7.2 分阶段实施路线
+- **M0（核心骨架 + 本机后台体验分享 + Mac 上「1 手机 + 1 PC」打穿，约 2–3 周）**
+  - 完成跨平台 Go 控制面（`clivmd` + `clivm` + `StorageDriver` + 核心闭环协议 + `Torture App`）。
+  - 打通**不抢本机键鼠焦点**的后台帧采集与 `clivm share`（局域网直连 + 极简 `clivm-relay` 穿透链接 + 单写者锁）。
+  - 在 macOS 开发机上首批点亮 **`Android AVD`** 与 **`macOS VZ`**。
+- **M1（Mac 开发机补齐 `iOS Simulator` + L1 `App Bridge` 标准规范，约 2 周）**
+  - 点亮无前台窗口干扰的 `apple-simctl` 后台流与控制；定稿五端通用 L1 `App Bridge` 及自动接入 Skill。
+- **M2（Mac 开发机补齐 `Windows 11` + `鸿蒙 NEXT`，实现 Mac 个人电脑五端大满贯，约 3–4 周）**
+  - 点亮 `qemu-hvf-win`（双进程 UIA + Prism 兼容 x64 应用 + `.pdb` 符号化）与 `deveco-emu`（`hdc` + `uitest` + `FaultLog`）。
+- **M3（点亮 Linux 与 Windows 开发机本地 Providers，实现全员任意电脑本地拉起 + 分享）**
+  - 在完全复用上层协议、白盒探针和 `clivm share` 的前提下，补齐 `providers/linux/*` 与 `providers/windows/*`（包括 Linux KVM 下的 Windows/Android/鸿蒙 CLI/`reims-vgpu` macOS/`x86sim` & `vphone` 等），让使用 Linux 或 Windows 电脑的开发同学也能在自己本机获得一致的五端拉起与分享体验。

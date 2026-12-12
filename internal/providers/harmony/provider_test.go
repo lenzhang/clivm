@@ -1,0 +1,69 @@
+package harmony
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"clivm/internal/protocol"
+	"clivm/internal/providers"
+)
+
+func TestTargets(t *testing.T) {
+	for _, s := range []string{"127.0.0.1:1", "127.0.0.1:65535", "emulator-5554"} {
+		if err := ValidateTarget(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, s := range []string{"", "ABC1234", "192.168.0.8:1234", "localhost:123", "127.0.0.1:65536", "127.0.0.1:0", "emulator-0002", "emulator-", "emulator-4\n", "127.0.0.1:2;ls", "emulator-+42", "-t"} {
+		if err := ValidateTarget(s); err == nil {
+			t.Errorf("accepted %q", s)
+		}
+		if _, err := (HDC{Path: "/usr/bin/true", Target: s}).Run(t.Context(), "shell", "date"); err == nil {
+			t.Fatal("unsafe target reached command")
+		}
+	}
+}
+
+func TestInstanceClone(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("Darwin cp -c")
+	}
+	dir := t.TempDir()
+	src := filepath.Join(dir, "base")
+	if err := os.Mkdir(src, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "data"), []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := NewHarmonyProvider(Config{Tools: Tools{Emulator: "/usr/bin/true", HDC: "/usr/bin/true"}, Name: "Phone", Target: "127.0.0.1:7070"})
+	h, err := p.Create(t.Context(), providers.InstanceSpec{InstanceID: "one", TemplateDir: src, WorkDir: dir, Recipe: protocol.EnvironmentRecipe{Target: protocol.TargetHarmonyOS}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Join(p.args(p.instances["one"]), " ")
+	if !strings.Contains(args, "-noWindow") || !strings.Contains(args, "-instancePath "+h.Metadata["instancePath"]) || !strings.Contains(args, "-hdcport 7070") {
+		t.Fatal(args)
+	}
+	if err = os.WriteFile(filepath.Join(h.Metadata["instancePath"], "data"), []byte("private"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = p.Destroy(t.Context(), "one"); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(src, "data"))
+	if err != nil || string(b) != "original" {
+		t.Fatal(string(b), err)
+	}
+}
+
+func TestHDCAlwaysSelectsTarget(t *testing.T) {
+	h := HDC{Path: "/bin/echo", Target: "127.0.0.1:9020"}
+	b, err := h.Run(t.Context(), "shell", "uitest", "dumpLayout")
+	if err != nil || string(b) != "-t 127.0.0.1:9020 shell uitest dumpLayout\n" {
+		t.Fatalf("command %q, error %v", b, err)
+	}
+}

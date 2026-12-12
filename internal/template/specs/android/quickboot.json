@@ -1,0 +1,6 @@
+{
+  "kind": "android_quickboot",
+  "relative_path": "snapshots/default_boot",
+  "launch_args": ["-no-window", "-no-audio", "-gpu", "swiftshader_indirect"],
+  "boot_script": "boot.sh"
+}

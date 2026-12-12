@@ -1,0 +1,259 @@
+package harmony
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"image"
+	"image/png"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"clivm/internal/protocol"
+	provider "clivm/internal/providers/harmony"
+)
+
+const layoutData = `{"attributes":{"type":"Root","windowId":"7"},"children":[
+ {"attributes":{"type":"Column","id":"row"},"children":[
+ {"attributes":{"type":"Button","text":"Send","id":"submit","bounds":"[10,20][90,60]","clickable":"true","focused":true,"enabled":"true"}},
+ {"attributes":{"type":"Text","text":"hi","enabled":false}}]},
+ {"attributes":{"type":"Blank"}}]}`
+
+func TestLayout(t *testing.T) {
+	s, err := ParseLayout([]byte(layoutData), 3, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.TotalNodes != 5 || s.ReturnedNodes != 3 || s.FocusedWindow != "7" {
+		t.Fatal(s)
+	}
+	b := s.Nodes[0].Children[0]
+	if b.Ref != "@e2" || !b.Enabled || !b.Focused || !b.Interactive || b.WindowID != "7" || b.Bounds != (protocol.Rect{X: 10, Y: 20, W: 80, H: 40}) || b.SubtreeRevision != 4 {
+		t.Fatal(b)
+	}
+	if Fingerprint(b) != (protocol.NodeFingerprint{Role: "Button", Label: "Send", TestID: "submit", ParentItem: "row"}) {
+		t.Fatal(b)
+	}
+	filter(s, protocol.UIQuery{Interactive: true, WithinRef: "@e1", FindText: "SEND"})
+	if s.ReturnedNodes != 1 || s.Nodes[0].Ref != "@e2" {
+		t.Fatal(s)
+	}
+	if _, err = ParseLayout([]byte("{}"), 0, 0); err == nil {
+		t.Fatal("empty layout accepted")
+	}
+}
+func TestHarmonyActions(t *testing.T) {
+	ctx := t.Context()
+	recipe := protocol.EnvironmentRecipe{AppID: "com.example.demo"}
+	if _, err := NewHarmonyAdapter(provider.HDC{Target: "usb-device"}, recipe); err == nil {
+		t.Fatal("allowed USB")
+	}
+	a, err := NewHarmonyAdapter(provider.HDC{Target: "emulator-7000"}, recipe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	layout := layoutData
+	var input string
+	var picture bytes.Buffer
+	png.Encode(&picture, image.NewRGBA(image.Rect(0, 0, 10, 12)))
+	a.run = func(ctx context.Context, args ...string) ([]byte, error) {
+		line := strings.Join(args, " ")
+		switch {
+		case strings.HasPrefix(line, "file recv -b com.example.demo /data/file "):
+			return nil, os.WriteFile(args[len(args)-1], []byte("ok"), 0600)
+		case strings.HasPrefix(line, "file recv "):
+			b := []byte(layout)
+			if strings.HasSuffix(args[2], ".png") {
+				b = picture.Bytes()
+			}
+			return nil, os.WriteFile(args[3], b, 0600)
+		case strings.HasPrefix(line, "shell uitest uiInput "):
+			input = line
+		case strings.HasPrefix(line, "shell hidumper"):
+			return []byte("FaultType:CppCrash\nReason:SIGSEGV\nPid:42"), nil
+		}
+		return nil, nil
+	}
+	if _, err = a.InspectUI(ctx, 2, protocol.UIQuery{}); err != nil {
+		t.Fatal(err)
+	}
+	r := protocol.ActionRequest{Kind: protocol.ActionTap, Target: protocol.Selector{Ref: "@e2"}}
+	rep, err := a.PerformAction(ctx, 2, r)
+	if err != nil || rep.Status != protocol.ExecApplied || input != "shell uitest uiInput click 50 40" {
+		t.Fatal(rep, err, input)
+	}
+	layout = strings.ReplaceAll(layout, "Send", "Delete")
+	input = ""
+	if _, err = a.InspectUI(ctx, 2, protocol.UIQuery{}); err != nil {
+		t.Fatal(err)
+	}
+	rep, err = a.PerformAction(ctx, 2, r)
+	if err != nil || rep.Status != protocol.ExecStaleRef || input != "" {
+		t.Fatal(rep, err, input)
+	}
+	frame, err := a.CaptureFrame(ctx, 2)
+	if err != nil || frame.Width != 10 || frame.Height != 12 || frame.Epoch != 2 {
+		t.Fatal(frame, err)
+	}
+	if _, err = a.ReadSandbox(ctx, "../evil"); err == nil {
+		t.Fatal("accepted traversal")
+	}
+	if b, err := a.ReadSandbox(ctx, "data/file"); err != nil || string(b) != "ok" {
+		t.Fatal(string(b), err)
+	}
+	events, n, err := a.DrainOSEvents(ctx, 2, 0)
+	if err != nil || n != 1 || len(events) != 1 || events[0].Fields["kind"] != "native" {
+		t.Fatal(events, n, err)
+	}
+	if events, n, err = a.DrainOSEvents(ctx, 2, n); err != nil || len(events) != 0 || n != 1 {
+		t.Fatal(events, n, err)
+	}
+}
+func TestInputAndFaultLog(t *testing.T) {
+	for _, tc := range []struct {
+		r    protocol.ActionRequest
+		want string
+	}{
+		{protocol.ActionRequest{Kind: protocol.ActionKey, Key: "Back"}, "keyEvent Back"},
+		{protocol.ActionRequest{Kind: protocol.ActionSwipe, From: &protocol.Rect{X: 2}, To: &protocol.Rect{Y: 9}}, "swipe 2 0 0 9"},
+		{protocol.ActionRequest{Kind: protocol.ActionType, From: &protocol.Rect{X: 4}, Text: "a'b"}, "inputText 4 0 'a'\"'\"'b'"},
+	} {
+		args, err := inputArgs(tc.r)
+		if err != nil || strings.Join(args, " ") != "shell uitest uiInput "+tc.want {
+			t.Fatal(args, err)
+		}
+	}
+	if _, err := inputArgs(protocol.ActionRequest{Kind: protocol.ActionKey, Key: "Back;ls"}); err == nil {
+		t.Fatal("unsafe key")
+	}
+	e, ok := ParseFaultLog("Module name:demo\nError name:TypeError\nError message:broken\nPid:42")
+	if !ok || e.Fields["kind"] != "ArkTS" || e.Fields["pid"] != "42" {
+		t.Fatal(e)
+	}
+	if _, ok = ParseFaultLog("Reason: Normal exit"); ok {
+		t.Fatal("unexpected crash")
+	}
+}
+
+func TestFallbackAndDeploy(t *testing.T) {
+	ctx := t.Context()
+	a, err := NewHarmonyAdapter(provider.HDC{Target: "127.0.0.1:1234"}, protocol.EnvironmentRecipe{AppID: "org.example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err = png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 3, 7))); err != nil {
+		t.Fatal(err)
+	}
+	var calls []string
+	a.run = func(ctx context.Context, args ...string) ([]byte, error) {
+		calls = append(calls, strings.Join(args, " "))
+		if args[0] == "shell" && args[1] == "uitest" {
+			return nil, os.ErrPermission
+		}
+		return []byte("success"), nil
+	}
+	a.FallbackFrame = func(context.Context) ([]byte, error) { return buf.Bytes(), nil }
+	for id := uint64(1); id <= 2; id++ {
+		frame, err := a.CaptureFrame(ctx, 12)
+		if err != nil || frame.Width != 3 || frame.Height != 7 || frame.Epoch != 12 || frame.FrameID != id {
+			t.Fatal(frame, err)
+		}
+	}
+	for _, mode := range []protocol.DeployMode{protocol.DeployClean, protocol.DeployReinstall, protocol.DeployUpgrade, protocol.DeployHot} {
+		calls = nil
+		rep, err := a.DeployApp(ctx, "debug.hap", mode)
+		if err != nil || !rep.Replaced || calls[len(calls)-1] != "install -r debug.hap" {
+			t.Fatal(calls, err)
+		}
+		if mode == protocol.DeployClean && (len(calls) != 2 || calls[0] != "shell bm clean -n org.example -d") {
+			t.Fatal(calls)
+		}
+	}
+}
+
+func TestReadOnlySQLite(t *testing.T) {
+	ctx := t.Context()
+	a, err := NewHarmonyAdapter(provider.HDC{Target: "127.0.0.1:1234"}, protocol.EnvironmentRecipe{AppID: "org.example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Capabilities(ctx)["sqlite"].Status != protocol.CapConditional {
+		t.Fatal("missing sqlite")
+	}
+	a.run = func(context.Context, ...string) ([]byte, error) { t.Fatal("unexpected HDC"); return nil, nil }
+	for _, tc := range [][3]string{
+		{"@other", "app.db", "select 1"}, {"", "../app.db", "select 1"}, {"", "/etc/passwd", "select 1"}, {"", "db;rm", "select 1"},
+		{"", "app.db", "delete from items"}, {"", "app.db", "SELECT 1; DROP TABLE items"}, {"", "app.db", ".shell uname"},
+	} {
+		if _, err = a.QuerySQLiteReadOnly(ctx, tc[0], tc[1], tc[2]); err == nil {
+			t.Fatal(tc)
+		}
+	}
+	if _, err := exec.LookPath("sqlite3"); err != nil {
+		t.Skip("sqlite3 required")
+	}
+	src := filepath.Join(t.TempDir(), "app.db")
+	if b, err := exec.CommandContext(ctx, "sqlite3", "-init", os.DevNull, src, "PRAGMA journal_mode=WAL; CREATE TABLE items(id)").CombinedOutput(); err != nil {
+		t.Fatal(err, string(b))
+	}
+	// Hold the writer open so the row exists only in the WAL during the pull.
+	writerCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	writer := exec.CommandContext(writerCtx, "sqlite3", "-init", os.DevNull, "-batch", src)
+	in, err := writer.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := writer.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { in.Close(); writer.Wait() }()
+	if _, err = in.Write([]byte("INSERT INTO items VALUES (42);\nSELECT id FROM items;\n")); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := bufio.NewReader(out).ReadString('\n'); err != nil || strings.TrimSpace(line) != "42" {
+		t.Fatal(line, err)
+	}
+	var pulls []string
+	var tmp string
+	a.run = func(ctx context.Context, args ...string) ([]byte, error) {
+		if args[0] != "file" || args[1] != "recv" {
+			t.Fatal(args)
+		}
+		pulls = append(pulls, args[2])
+		suffix, ok := strings.CutPrefix(args[2], "/data/app/el2/100/database/org.example/entry/rdb/app.db")
+		if !ok {
+			return nil, os.ErrNotExist
+		}
+		if suffix == "" {
+			tmp = args[3]
+		}
+		b, err := os.ReadFile(src + suffix)
+		if err != nil {
+			return nil, err
+		}
+		return nil, os.WriteFile(args[3], b, 0600)
+	}
+	rows, err := a.QuerySQLiteReadOnly(ctx, "@sandbox", "app.db", "WITH s AS (SELECT * FROM items) SELECT * FROM s;")
+	if err != nil || len(rows) != 1 || rows[0]["id"] != float64(42) {
+		t.Fatal(rows, err)
+	}
+	if len(pulls) != 3 || pulls[1] != pulls[0]+"-wal" || pulls[2] != pulls[0]+"-shm" {
+		t.Fatal(pulls)
+	}
+	if _, err := os.Stat(tmp); !os.IsNotExist(err) {
+		t.Fatal("leaked snapshot")
+	}
+	if _, err := a.QuerySQLiteReadOnly(ctx, "", "app.db", "WITH q AS (SELECT 1) DELETE FROM items"); err == nil {
+		t.Fatal("write succeeded")
+	}
+}

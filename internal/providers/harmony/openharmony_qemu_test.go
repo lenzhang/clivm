@@ -1,0 +1,370 @@
+package harmony
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"image/png"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"clivm/internal/protocol"
+	"clivm/internal/providers"
+)
+
+func TestLocalOpenHarmonyBoot(t *testing.T) {
+	root := os.Getenv("CLIVM_TEST_OPENHARMONY_DIR")
+	if root == "" {
+		t.Skip("set CLIVM_TEST_OPENHARMONY_DIR for a local headless VM")
+	}
+	p := NewOpenHarmonyQEMUProvider(OpenHarmonyQEMUConfig{})
+	s := providers.InstanceSpec{InstanceID: "local", TemplateDir: root, WorkDir: t.TempDir(), Headless: true, Recipe: protocol.EnvironmentRecipe{Target: protocol.TargetHarmonyOS}}
+	h, err := p.Create(t.Context(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := p.Destroy(t.Context(), s.InstanceID); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err = p.Start(t.Context(), s.InstanceID); err != nil {
+		log, _ := os.ReadFile(filepath.Join(h.WorkDir, "serial.log"))
+		t.Fatalf("%v\n%s", err, log[max(0, len(log)-1500):])
+	}
+	verifyOHOS(t, p, h)
+}
+
+func verifyOHOS(t *testing.T, p *OpenHarmonyQEMUProvider, h *providers.InstanceHandle) {
+	t.Helper()
+	ctx, id := t.Context(), h.InstanceID
+	r, err := p.VerifyRestoreBarrier(ctx, id)
+	if err != nil || !r.ChannelOK || !r.NetworkResetOK || !r.GraphicsCanaryOK {
+		t.Fatal(r, err)
+	}
+	if err = p.Pause(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err = p.Resume(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	frame, err := p.ScreendumpPNG(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := png.Decode(bytes.NewReader(frame))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("guest frame %v, clock skew %d ms", img.Bounds(), r.ClockSkewMS)
+}
+
+func TestQMPHelper(t *testing.T) {
+	if os.Getenv("OHOS_QMP_HELPER") != "1" {
+		return
+	}
+	var socket string
+	for n, arg := range os.Args {
+		if arg == "-qmp" {
+			socket = strings.Split(strings.TrimPrefix(os.Args[n+1], "unix:"), ",")[0]
+		}
+	}
+	l, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if err = os.WriteFile(os.Getenv("OHOS_READY"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	enc, dec := json.NewEncoder(conn), json.NewDecoder(conn)
+	enc.Encode(map[string]any{"QMP": map[string]any{"version": map[string]any{}}})
+	log, err := os.Create(os.Getenv("OHOS_QMP_LOG"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	for {
+		var msg struct {
+			ID        int
+			Execute   string
+			Arguments map[string]string
+		}
+		if err := dec.Decode(&msg); err != nil {
+			t.Fatal(err)
+		}
+		log.WriteString(msg.Execute + "\n")
+		if msg.Execute == "screendump" {
+			if err := os.WriteFile(msg.Arguments["filename"], []byte("P6\n1 1\n255\n\x20\x0a\x23"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		enc.Encode(map[string]any{"id": msg.ID, "return": map[string]any{}})
+		if msg.Execute == "quit" {
+			return
+		}
+	}
+}
+
+func ohosFixture(t *testing.T, kernel string) (OpenHarmonyQEMUConfig, providers.InstanceSpec) {
+	t.Helper()
+	dir := t.TempDir()
+	base := filepath.Join(dir, "base")
+	images := base
+	if kernel == "Image" {
+		images = filepath.Join(base, "images")
+	}
+	if err := os.MkdirAll(images, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(file, body string) string {
+		if err := os.WriteFile(file, []byte(body), 0700); err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
+	for _, name := range []string{kernel, "system.img", "vendor.img", "ramdisk.img", "updater.img", "userdata.img"} {
+		write(filepath.Join(images, name), "base")
+	}
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OHOS_BIN", bin)
+	t.Setenv("OHOS_READY", filepath.Join(dir, "ready"))
+	t.Setenv("OHOS_QMP_LOG", filepath.Join(dir, "monitor"))
+	t.Setenv("OHOS_HDC_LOG", filepath.Join(dir, "hdc.log"))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	write(filepath.Join(dir, "qemu-img"), `#!/bin/sh
+[ "$1 $2 $3 $4 $5 $6" = "create -f qcow2 -F raw -b" ] || exit 1
+[ -f "$7" ] || exit 1
+echo "$7" > "$8"
+`)
+	write(filepath.Join(dir, "qemu-system-aarch64"), `#!/bin/sh
+echo "$@" > args
+export OHOS_QMP_HELPER=1
+exec "$OHOS_BIN" -test.run=^TestQMPHelper$ -- "$@"
+`)
+	hdc := write(filepath.Join(dir, "hdc"), `#!/bin/sh
+echo "$*" >> "$OHOS_HDC_LOG"
+case "$2" in 127.0.0.1:*) ;; *) exit 1 ;; esac
+if [ -n "$OHOS_PRIVATE" ]; then
+  case "$1" in
+    tconn) echo "Connect server failed"; exit 1 ;;
+    -s) if [ "$5" = -m ]; then exec sleep 30; fi
+        [ "$3" = tconn ] && exit 0
+        exit 1 ;;
+    -t) [ "$3" = -s ] || exit 1; target="$2"; shift 4; set -- -t "$target" "$@" ;;
+  esac
+fi
+if [ "$1" = tconn ]; then exit 0; fi
+[ "$1" = -t ] || exit 1
+shift 2
+case "$*" in
+"shell param get bootevent.boot.completed") if [ -z "$OHOS_NEVER" ] && [ -f "$OHOS_READY" ]; then echo true; else echo 0; fi ;;
+"shell date +%s") if [ -n "$OHOS_CLOCK" ]; then echo "$OHOS_CLOCK"; else date +%s; fi ;;
+*) exit 2 ;;
+esac
+`)
+	return OpenHarmonyQEMUConfig{HDCPath: hdc, Accel: "tcg", BootTimeout: 5 * time.Second},
+		providers.InstanceSpec{InstanceID: "one", TemplateDir: base, WorkDir: filepath.Join(dir, "work"), Recipe: protocol.EnvironmentRecipe{Target: protocol.TargetHarmonyOS, AppID: "org.test"}}
+}
+
+func TestOpenHarmonyQEMU(t *testing.T) {
+	cfg, s := ohosFixture(t, "Image")
+	p := NewOpenHarmonyQEMUProvider(cfg)
+	caps := p.LifecycleCapabilities()
+	if caps.PauseResume != protocol.CapAvailable || caps.SaveRestore != protocol.CapUnsupported || caps.ConcurrentMemoryFork != protocol.CapUnsupported {
+		t.Fatal(caps)
+	}
+	ctx := t.Context()
+	h, err := p.Create(ctx, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Destroy(ctx, h.InstanceID)
+	if h.ProviderName != "openharmony-qemu" || h.Metadata["app_id"] != "org.test" || h.Metadata["hdc"] != cfg.HDCPath || ValidateTarget(h.ControlEndpoint) != nil {
+		t.Fatal(h)
+	}
+	if _, err = p.Create(ctx, s); err == nil {
+		t.Fatal("duplicate instance")
+	}
+	s.InstanceID = "two"
+	h2, err := p.Create(ctx, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h2.WorkDir == h.WorkDir || h2.ControlEndpoint == h.ControlEndpoint {
+		t.Fatal("shared instance")
+	}
+	if err = p.Destroy(ctx, h2.InstanceID); err != nil {
+		t.Fatal(err)
+	}
+	read := func(file string) string {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(b))
+	}
+	base := filepath.Join(s.TemplateDir, "images")
+	for _, name := range []string{"updater", "userdata"} {
+		if read(filepath.Join(h.WorkDir, name+".qcow2")) != filepath.Join(base, name+".img") {
+			t.Fatal("backing file", name)
+		}
+	}
+	if err = p.Start(ctx, h.InstanceID); err != nil {
+		t.Fatal(err)
+	}
+	args := read(filepath.Join(h.WorkDir, "args"))
+	for _, part := range []string{"-display none", "-audiodev none,id=snd0", "-monitor none", "-machine virt,gic-version=3 -accel tcg,thread=multi -cpu max,pauth-impdef=on",
+		"video=Virtual-1:360x720 console=ttyAMA0,115200", "timeout_ratio=20 ohos.boot.appfreeze_ratio=9999",
+		"hostfwd=tcp:" + h.ControlEndpoint + "-:55555", "-device virtio-tablet-pci", "-device virtio-keyboard-pci", "-qmp unix:" + h.Metadata["qmp"],
+		"file=" + h.WorkDir + "/updater.qcow2,format=qcow2,id=updater,index=0",
+		"file=" + base + "/system.img,format=raw,id=system,index=1,readonly=on,file.locking=off",
+		"file=" + base + "/vendor.img,format=raw,id=vendor,index=2,readonly=on,file.locking=off",
+		"file=" + h.WorkDir + "/userdata.qcow2,format=qcow2,id=userdata,index=3"} {
+		if !strings.Contains(args, part) {
+			t.Errorf("missing %q in %s", part, args)
+		}
+	}
+	verifyOHOS(t, p, h)
+	t.Setenv("OHOS_CLOCK", "1")
+	if r, err := p.VerifyRestoreBarrier(ctx, h.InstanceID); err == nil || r.FailureReason == "" {
+		t.Fatal("accepted stale guest clock")
+	}
+	if err := p.Destroy(ctx, h.InstanceID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(h.WorkDir); !os.IsNotExist(err) || len(p.instances) != 0 {
+		t.Fatal("instance leaked")
+	}
+	if got := read(os.Getenv("OHOS_QMP_LOG")); got != "qmp_capabilities\nscreendump\nstop\ncont\nscreendump\nquit" {
+		t.Fatal(got)
+	}
+	lines := strings.Split(read(os.Getenv("OHOS_HDC_LOG")), "\n")
+	for _, line := range lines {
+		if line != "tconn "+h.ControlEndpoint && line != "tconn "+h.ControlEndpoint+" -remove" && !strings.HasPrefix(line, "-t "+h.ControlEndpoint+" shell ") {
+			t.Fatal("unscoped hdc", line)
+		}
+	}
+	if lines[len(lines)-1] != "tconn "+h.ControlEndpoint+" -remove" {
+		t.Fatal(lines)
+	}
+	for _, name := range []string{"system", "vendor", "userdata", "updater"} {
+		if read(filepath.Join(base, name+".img")) != "base" {
+			t.Fatal("base changed")
+		}
+	}
+}
+
+func TestOpenHarmonyValidationAndTimeout(t *testing.T) {
+	cfg, s := ohosFixture(t, "bzImage")
+	cfg.QEMU = "qemu-system-aarch64" // fake monitor helper
+	t.Setenv("OHOS_NEVER", "1")
+	cfg.BootTimeout = 150 * time.Millisecond
+	cfg.Width, cfg.Height = 432, 864
+	cfg.Accel = "kvm"
+	p := NewOpenHarmonyQEMUProvider(cfg)
+	ctx := t.Context()
+	nested := s
+	nested.WorkDir = filepath.Join(s.TemplateDir, "work")
+	if _, err := p.Create(ctx, nested); err == nil {
+		t.Fatal("work under template")
+	}
+	h, err := p.Create(ctx, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Destroy(ctx, s.InstanceID)
+	i := p.instances[s.InstanceID]
+	args, err := p.args(ctx, i)
+	if err != nil || i.images.QEMU != "qemu-system-x86_64" || !strings.Contains(strings.Join(args, " "), "-machine q35 -enable-kvm -cpu host") || !strings.Contains(strings.Join(args, " "), "432x864 console=ttyS0") {
+		t.Fatal(args, err)
+	}
+	if err = p.Start(ctx, h.InstanceID); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+	select {
+	case <-i.done:
+	default:
+		t.Fatal("VM still running")
+	}
+	if err = os.Remove(filepath.Join(s.TemplateDir, "vendor.img")); err != nil {
+		t.Fatal(err)
+	}
+	s.InstanceID = "missing"
+	if _, err := p.Create(ctx, s); err == nil || !strings.Contains(err.Error(), "vendor.img") {
+		t.Fatal(err)
+	}
+}
+
+func TestPrivateHDCServer(t *testing.T) {
+	cfg, s := ohosFixture(t, "Image")
+	t.Setenv("OHOS_PRIVATE", "1")
+	p := NewOpenHarmonyQEMUProvider(cfg)
+	ctx := t.Context()
+	h, err := p.Create(ctx, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Destroy(ctx, h.InstanceID)
+	if err = p.Start(ctx, h.InstanceID); err != nil {
+		t.Fatal(err)
+	}
+	hdc, err := p.HDC(h.InstanceID)
+	if err != nil || !strings.HasPrefix(hdc.Server, "127.0.0.1:") || hdc.Target != h.ControlEndpoint || hdc.Server == hdc.Target {
+		t.Fatal(hdc, err)
+	}
+	hdc.Server = "192.168.1.1:8710"
+	if _, err = hdc.Run(ctx, "shell", "date", "+%s"); err == nil {
+		t.Fatal("remote server accepted")
+	}
+	server := p.instances[s.InstanceID].server
+	if err = p.Destroy(ctx, s.InstanceID); err != nil || server.ProcessState == nil {
+		t.Fatal("server not reaped", err)
+	}
+}
+
+func TestDiscoverHDC(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	sdk := filepath.Join(home, "sdk")
+	t.Setenv("DEVECO_SDK_HOME", sdk)
+	candidates := []string{filepath.Join(home, "explicit"), filepath.Join(home, "env"), filepath.Join(home, ".clivm/openharmony/toolchains/hdc"), filepath.Join(sdk, "toolchains/hdc")}
+	for _, path := range candidates {
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("#!/bin/sh"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("CLIVM_HDC_PATH", candidates[1])
+	for n, want := range candidates {
+		explicit := ""
+		if n == 0 {
+			explicit = want
+		}
+		if n == 2 {
+			t.Setenv("CLIVM_HDC_PATH", "")
+		}
+		got, err := DiscoverHDC(explicit)
+		if err != nil || got != want {
+			t.Fatal(got, err)
+		}
+		if err := os.Remove(want); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

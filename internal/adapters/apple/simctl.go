@@ -1,0 +1,287 @@
+// Package apple implements headless CoreSimulator and macOS guest transports.
+package apple
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"image/png"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"clivm/internal/adapters"
+	"clivm/internal/hotdeploy"
+	"clivm/internal/inject"
+	p "clivm/internal/protocol"
+)
+
+type Runner func(context.Context, string, ...string) ([]byte, error)
+
+func (run Runner) command(ctx context.Context, bin string, args ...string) ([]byte, error) {
+	if run != nil {
+		return run(ctx, bin, args...)
+	}
+	cmd := exec.CommandContext(ctx, bin, args...)
+	out, err := cmd.Output()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return nil, fmt.Errorf("%s: %w: %s", bin, err, exit.Stderr)
+	}
+	return out, err
+}
+
+func (run Runner) Simctl(ctx context.Context, args ...string) ([]byte, error) {
+	return run.command(ctx, "xcrun", append([]string{"simctl"}, args...)...)
+}
+
+type Simulator struct {
+	UDID, AppID, SessionID string
+	Run                    Runner
+	Injection              *inject.DarwinInjectConfig
+	WDA                    *WDAClient
+	frames                 atomic.Uint64
+	pid                    atomic.Int64
+}
+
+var _ adapters.DeviceAdapter = (*Simulator)(nil)
+
+func (*Simulator) Name() string { return "apple-simctl" }
+
+func (s *Simulator) Capabilities(ctx context.Context) map[string]p.CapabilityDescriptor {
+	wda := p.CapConditional
+	if s.WDA != nil {
+		wda = p.CapAvailable
+	}
+	return map[string]p.CapabilityDescriptor{
+		"capture.screenshot": {Status: p.CapAvailable, Source: "simctl"},
+		"ui.tree":            {Status: wda, Source: "WDA"},
+		"ui.interact":        {Status: wda, Source: "WDA"},
+		"state.roots":        {Status: p.CapAvailable, Source: "simctl"},
+	}
+}
+
+func (s *Simulator) plist(ctx context.Context, path, key string) (string, error) {
+	data, err := s.Run.command(ctx, "/usr/bin/plutil", "-extract", key, "raw", "-o", "-", "--", filepath.Join(path, "Info.plist"))
+	if err != nil {
+		return "", err
+	}
+	value := strings.TrimSpace(string(data))
+	if value == "" || filepath.Base(value) != value || value == ".." || value == "." {
+		return "", fmt.Errorf("invalid %s", key)
+	}
+	return value, nil
+}
+
+// ValidateBundle runs before allocating a clone and again before install.
+func (s *Simulator) ValidateBundle(ctx context.Context, path string) (string, error) {
+	if filepath.Ext(path) != ".app" {
+		return "", errors.New("apple-simctl requires an iOS Simulator .app bundle")
+	}
+	exe, err := s.plist(ctx, path, "CFBundleExecutable")
+	if err != nil {
+		return "", err
+	}
+	binary := filepath.Join(path, exe)
+	if err := ValidateSimulatorBinary(binary); err != nil {
+		return "", err
+	}
+	return binary, nil
+}
+
+func (s *Simulator) DeployApp(ctx context.Context, path string, mode p.DeployMode) (adapters.DeployReport, error) {
+	start := time.Now()
+	var report adapters.DeployReport
+	binary, err := s.ValidateBundle(ctx, path)
+	if err != nil {
+		return report, err
+	}
+	app, err := s.plist(ctx, path, "CFBundleIdentifier")
+	if err != nil {
+		return report, err
+	}
+	if s.AppID != "" && s.AppID != app {
+		return report, fmt.Errorf("expected bundle %s, got %s", s.AppID, app)
+	}
+	f, err := os.Open(binary)
+	if err != nil {
+		return report, err
+	}
+	defer f.Close()
+	hash := sha256.New()
+	if _, err = io.Copy(hash, f); err != nil {
+		return report, err
+	}
+	report.AppID = app
+	report.BuildID = fmt.Sprintf("%x", hash.Sum(nil))
+	install := true
+	switch mode {
+	case p.DeployHot:
+		out, lookupErr := s.Run.Simctl(ctx, "get_app_container", s.UDID, app, "app")
+		if lookupErr == nil {
+			install = false
+			// simctl also reports ESRCH when the app was already stopped.
+			if err = s.StopApp(ctx, app); err != nil && !strings.Contains(err.Error(), "No such process") {
+				return report, err
+			}
+			report.Replaced, err = s.syncBundle(ctx, path, strings.TrimSpace(string(out)))
+			if err != nil {
+				return report, err
+			}
+		} else if ctx.Err() != nil {
+			return report, ctx.Err()
+		}
+	case p.DeployClean, p.DeployReinstall:
+		if _, err = s.Run.Simctl(ctx, "uninstall", s.UDID, app); err != nil {
+			return report, err
+		}
+	case p.DeployUpgrade, "":
+	default:
+		return report, errors.ErrUnsupported
+	}
+	if install {
+		if _, err = s.Run.Simctl(ctx, "install", s.UDID, path); err != nil {
+			return report, err
+		}
+		report.Replaced = true
+	}
+	report.PID, err = s.LaunchApp(ctx, app)
+	report.DurationMS = time.Since(start).Milliseconds()
+	return report, err
+}
+
+// syncBundle mirrors only the installed code bundle after stopping the app.
+func (s *Simulator) syncBundle(ctx context.Context, src, dst string) (bool, error) {
+	if !filepath.IsAbs(dst) || filepath.Ext(dst) != ".app" || filepath.Clean(dst) != dst {
+		return false, errors.New("invalid simulator app container")
+	}
+	info, err := os.Lstat(dst)
+	if err != nil || !info.IsDir() {
+		return false, errors.New("expected a directory for the installed simulator app")
+	}
+	src, err = filepath.Abs(src)
+	if err != nil {
+		return false, err
+	}
+	src, err = filepath.EvalSymlinks(src)
+	if err != nil {
+		return false, err
+	}
+	dst, err = filepath.EvalSymlinks(dst)
+	if err != nil {
+		return false, err
+	}
+	if src == dst || strings.HasPrefix(src, dst+"/") || strings.HasPrefix(dst, src+"/") {
+		return false, errors.New("overlapping simulator app bundles")
+	}
+	report, err := hotdeploy.SyncAppBundle(ctx, src, dst)
+	return !report.Unchanged, err
+}
+
+func (s *Simulator) LaunchApp(ctx context.Context, app string) (int, error) {
+	run := s.Run
+	if s.Injection != nil {
+		if app == "" || (s.AppID != "" && app != s.AppID) {
+			return 0, errors.New("expected configured debug application")
+		}
+		path, err := s.Run.Simctl(ctx, "get_app_container", s.UDID, app, "app")
+		if err != nil {
+			return 0, err
+		}
+		cfg := *s.Injection
+		cfg.TargetBinary, err = s.ValidateBundle(ctx, strings.TrimSpace(string(path)))
+		if err != nil {
+			return 0, err
+		}
+		env := cfg.SimctlChildEnv()
+		if env == nil {
+			return 0, fmt.Errorf("debug bridge launch: %w", cfg.Validate(true))
+		}
+		run = func(ctx context.Context, bin string, args ...string) ([]byte, error) {
+			var launch []string
+			for k, v := range env {
+				launch = append(launch, k+"="+v)
+			}
+			launch = append(launch, bin)
+			return s.Run.command(ctx, "/usr/bin/env", append(launch, args...)...)
+		}
+	}
+	data, err := run.Simctl(ctx, "launch", s.UDID, app)
+	if err != nil {
+		return 0, err
+	}
+	id, raw, ok := strings.Cut(strings.TrimSpace(string(data)), ":")
+	pid, err := strconv.Atoi(strings.TrimSpace(raw))
+	if !ok || id != app || err != nil || pid <= 0 {
+		return 0, fmt.Errorf("invalid simctl launch response %q", data)
+	}
+	s.pid.Store(int64(pid))
+	return pid, nil
+}
+
+func (s *Simulator) StopApp(ctx context.Context, app string) error {
+	_, err := s.Run.Simctl(ctx, "terminate", s.UDID, app)
+	if err == nil {
+		s.pid.Store(0)
+	}
+	return err
+}
+
+func (s *Simulator) StateRoots(ctx context.Context, app string) ([]adapters.StateRootInfo, error) {
+	out, err := s.Run.Simctl(ctx, "get_app_container", s.UDID, app, "data")
+	if err != nil {
+		return nil, err
+	}
+	return []adapters.StateRootInfo{{Alias: "@sandbox", Status: p.CapAvailable, Access: "ro", RealPath: strings.TrimSpace(string(out))}}, nil
+}
+
+func (s *Simulator) ProcessGroup(ctx context.Context, app string) (*p.ProcessGroupStatus, error) {
+	pid := int(s.pid.Load())
+	if pid == 0 || app != s.AppID {
+		return nil, errors.ErrUnsupported
+	}
+	out, err := s.Run.Simctl(ctx, "spawn", s.UDID, "launchctl", "list")
+	if err != nil {
+		return nil, err
+	}
+	running := false
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 3 && fields[0] == strconv.Itoa(pid) && strings.Contains(fields[2], app) {
+			running = true
+			break
+		}
+	}
+	return &p.ProcessGroupStatus{AppID: app, Members: []p.ProcessMember{{Name: app, Role: "main", PID: pid, Running: running}}}, nil
+}
+
+func (s *Simulator) CaptureFrame(ctx context.Context, epoch uint64) (*p.FramePacket, error) {
+	data, err := s.Run.Simctl(ctx, "io", s.UDID, "screenshot", "--type=png", "-")
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := png.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	scale := 1.0
+	if s.WDA != nil && s.WDA.Scale > 0 {
+		scale = s.WDA.Scale
+	}
+	return &p.FramePacket{Epoch: epoch, SessionID: s.SessionID, FrameID: s.frames.Add(1), Format: "png", Width: cfg.Width, Height: cfg.Height, Scale: scale, Data: data, Captured: time.Now()}, nil
+}
+
+func (*Simulator) QuerySQLiteReadOnly(context.Context, string, string, string) ([]map[string]any, error) {
+	return nil, errors.ErrUnsupported
+}
+
+func (*Simulator) DrainOSEvents(_ context.Context, _, since uint64) ([]p.ObservedEvent, uint64, error) {
+	return nil, since, errors.ErrUnsupported
+}

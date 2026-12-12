@@ -1,0 +1,436 @@
+// Command clivm is the agent-facing client of clivmd.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"slices"
+	"strings"
+	"time"
+
+	"clivm/internal/bootstrap"
+	"clivm/internal/client"
+	"clivm/internal/format"
+	p "clivm/internal/protocol"
+)
+
+const usage = `clivm [--json] COMMAND [SESSION] [arguments] [flags]
+Session precedence is explicit ID or --session, CLIVM_SESSION, .clivm/current_session.
+  doctor [--target OS] [--json]
+  setup [--target all|OS] [--download] [--avd NAME] [--dir PATH] [--dry-run] [--force]
+      [--emulator-url URL --sdk-url URL | --from-emulator-zip PATH --from-sdk-archive PATH]
+  init [--dir PATH --overwrite]
+  skill list | skill install (--all | --agent NAME) [--project | --global]
+  template list [--dir DIR] | inspect PATH|NAME | pull SRC NAME [--dst DIR]
+  template build --name NAME --target OS [--arch ARCH --out DIR]
+      [--source PATH | --from-iso PATH | --from-ipsw PATH]
+  template warm [SESSION] --name SNAP [--template-dir DIR]
+  up [recipe] [--target OS --provider NAME --app-id ID --artifact PATH]
+  ps | capabilities | proc | down
+  ui [--interactive --find TEXT --within REF --since N --budget N]
+  act [SESSION] tap REF | type REF TEXT | key KEY | back | launch [APP]
+  act [SESSION] swipe|scroll X1,Y1 X2,Y2
+  act [SESSION] swipe|scroll (--from X,Y | --ref REF | --test-id ID | --name NAME) --to X,Y
+      [--wait ack|settle --budget 300ms | --until kind:expr --timeout 5s]
+  do FILE|- [--fail-fast=false]       events [--since CURSOR]
+  deploy PATH [--mode upgrade|reinstall|clean|hot]
+  screenshot [SESSION] OUT.PNG [--som]
+  record start [SESSION] [--fps 15] | record stop [SESSION] OUT.MP4 [--strip OUT.PNG]
+  net status | mock --path PREFIX [--method M --status CODE --body JSON --delay-ms N --hits N]
+  net clear | throttle normal|3g|weak|flaky|offline | record start|stop [FILE]
+  net replay FILE | traces [--since SEQ]
+  reset process|app-data|device|scenario
+  state roots | state sql --db PATH QUERY
+  fixture apply|verify NAME [--params JSON]
+  clock freeze RFC3339 | clock advance DURATION
+  share [--mode view-only|interactive --ttl 2h] | share --stop
+  share --export-repro FILE | share --clear-repro
+  preview [--focus]                   control agent|human|view|resync
+Run clivm COMMAND --help for command flags.`
+
+type command struct {
+	ctx     context.Context
+	daemon  *client.Client
+	args    []string
+	flags   *flag.FlagSet
+	session string
+	json    bool
+	failed  bool
+	stdin   io.Reader
+}
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	code := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
+}
+
+func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer) int {
+	c := command{ctx: ctx, stdin: in}
+	if len(args) > 0 && args[0] == "--json" {
+		c.json = true
+		args = args[1:]
+	}
+	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+		fmt.Fprintln(out, usage)
+		return 0
+	}
+	name := args[0]
+	c.args = args[1:]
+	c.flags = flag.NewFlagSet(name, flag.ContinueOnError)
+	c.flags.SetOutput(io.Discard)
+	c.flags.BoolVar(&c.json, "json", c.json, "print full JSON")
+	switch name {
+	case "doctor", "setup", "init", "skill":
+	default:
+		c.daemon = client.New()
+		if name != "up" && name != "ps" {
+			c.flags.StringVar(&c.session, "session", "", "session ID")
+		}
+	}
+	result, err := c.execute(name)
+	if errors.Is(err, flag.ErrHelp) {
+		fmt.Fprintln(out, usage)
+		c.flags.SetOutput(out)
+		c.flags.PrintDefaults()
+		return 0
+	}
+	if err != nil {
+		if c.json {
+			api := p.APIError{Code: "cli", Message: err.Error()}
+			var remote *client.HTTPError
+			if errors.As(err, &remote) {
+				api = remote.APIError
+			}
+			_ = json.NewEncoder(stderr).Encode(api)
+		} else {
+			fmt.Fprintln(stderr, "clivm:", err)
+		}
+		return 1
+	}
+	var text string
+	if report, ok := result.(fmt.Stringer); ok && !c.json && (name == "doctor" || name == "setup") {
+		text = report.String()
+	} else {
+		text, err = render(result, c.json)
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	fmt.Fprintln(out, text)
+	if c.failed {
+		return 2
+	}
+	switch v := result.(type) {
+	case p.ActionResult:
+		if format.Failed(v) {
+			return 2
+		}
+	case p.BatchResult:
+		if v.AbortedAt != 0 || v.Completed < v.Total || slices.ContainsFunc(v.StepResults, format.Failed) {
+			return 2
+		}
+	}
+	return 0
+}
+
+// parse allows interleaved flags and operands and preserves values following --.
+func (c *command) parse() ([]string, error) {
+	var pos []string
+	args := c.args
+	for len(args) > 0 {
+		if args[0] == "--" {
+			return append(pos, args[1:]...), nil
+		}
+		if !strings.HasPrefix(args[0], "-") || args[0] == "-" {
+			pos = append(pos, args[0])
+			args = args[1:]
+			continue
+		}
+		if err := c.flags.Parse(args); err != nil {
+			return nil, err
+		}
+		tail := c.flags.Args()
+		if args[len(args)-len(tail)-1] == "--" {
+			return append(pos, tail...), nil
+		}
+		args = tail
+	}
+	return pos, nil
+}
+
+// operands reserves n trailing operands and consumes an optional leading ID.
+func (c *command) operands(pos []string, n int) (string, []string, error) {
+	if len(pos) == n+1 && c.session == "" {
+		c.session, pos = pos[0], pos[1:]
+	}
+	if len(pos) != n {
+		return "", nil, fmt.Errorf("%s expects %d arguments after optional session (see --help)", c.flags.Name(), n)
+	}
+	id, err := client.ResolveSession(c.session)
+	return id, pos, err
+}
+
+func (c *command) execute(name string) (any, error) {
+	f, d, ctx := c.flags, c.daemon, c.ctx
+	switch name {
+	case "doctor", "setup":
+		target := f.String("target", "all", "all, harmonyos, android, ios, macos or windows")
+		var opts bootstrap.SetupOptions
+		if name == "setup" {
+			f.BoolVar(&opts.Download, "download", false, "allow large downloads with --target all (default uses local files and cache only). Explicit --target harmonyos or --target android downloads missing runtimes automatically")
+			f.StringVar(&opts.AVD, "avd", "", "use this Android AVD instead of discovering or creating one")
+			f.StringVar(&opts.Dir, "dir", "", "OpenHarmony install root or desktop template directory")
+			f.StringVar(&opts.EmulatorURL, "emulator-url", "", "Oniro emulator ZIP URL")
+			f.StringVar(&opts.SDKURL, "sdk-url", "", "OpenHarmony SDK tar.gz URL")
+			f.StringVar(&opts.FromEmulatorZip, "from-emulator-zip", "", "local emulator ZIP")
+			f.StringVar(&opts.FromSDKArchive, "from-sdk-archive", "", "local SDK tar.gz")
+			f.BoolVar(&opts.DryRun, "dry-run", false, "show steps without downloads or writes")
+			f.BoolVar(&opts.Force, "force", false, "re-extract installed images and tools")
+		}
+		pos, err := c.parse()
+		if err != nil {
+			return nil, err
+		}
+		if len(pos) != 0 {
+			return nil, fmt.Errorf("%s takes flags only", name)
+		}
+		if name == "doctor" {
+			return bootstrap.Doctor(ctx, p.TargetOS(*target))
+		}
+		opts.Target = p.TargetOS(*target)
+		return bootstrap.Setup(ctx, opts)
+	case "init":
+		return c.initProject()
+	case "skill":
+		return c.skill()
+	case "template":
+		return c.template()
+	case "screenshot":
+		return c.screenshot()
+	case "record":
+		return c.record()
+	case "net":
+		return c.network()
+	case "up":
+		return c.up()
+	case "ps":
+		pos, err := c.parse()
+		if err != nil {
+			return nil, err
+		}
+		if len(pos) > 0 {
+			return nil, errors.New("ps takes no arguments")
+		}
+		return d.Sessions(ctx)
+	case "act":
+		return c.act()
+	case "do":
+		return c.batch()
+	case "state", "fixture", "clock":
+		return c.nested(name)
+	case "capabilities", "ui", "events", "proc", "deploy", "reset", "share", "preview", "control", "down":
+	default:
+		return nil, fmt.Errorf("unknown command %q (see clivm --help)", name)
+	}
+	var ui p.UIQuery
+	var since uint64
+	var value, mode, app, relay, holder string
+	var focus, stop, clearRepro bool
+	var repro string
+	var ttl time.Duration
+	var viewers int
+	switch name {
+	case "ui":
+		f.StringVar(&ui.Scope, "scope", "focused", "focused, app or all")
+		f.BoolVar(&ui.Interactive, "interactive", false, "interactive nodes only")
+		f.StringVar(&ui.WithinRef, "within", "", "subtree ref")
+		f.StringVar(&ui.FindText, "find", "", "match text")
+		f.Uint64Var(&ui.SinceRev, "since", 0, "since UI revision")
+		f.IntVar(&ui.TokenBudget, "budget", 500, "snapshot token budget")
+	case "events":
+		f.Uint64Var(&since, "since", 0, "event cursor")
+	case "deploy":
+		f.StringVar(&value, "artifact", "", "artifact path")
+		f.StringVar(&mode, "mode", "upgrade", "upgrade, reinstall, clean or hot")
+		f.StringVar(&app, "app-id", "", "app identifier")
+	case "reset":
+		f.StringVar(&value, "scope", "", "process, app-data, device or scenario")
+	case "share":
+		f.StringVar(&mode, "mode", "view-only", "view-only or interactive")
+		f.DurationVar(&ttl, "ttl", 2*time.Hour, "lease duration")
+		f.IntVar(&viewers, "max-viewers", 2, "viewer limit")
+		f.StringVar(&relay, "relay-url", "", "relay URL")
+		f.StringVar(&relay, "relay", "", "relay URL alias")
+		f.BoolVar(&stop, "stop", false, "revoke active share")
+		f.StringVar(&repro, "export-repro", "", "write human actions as a replayable batch")
+		f.BoolVar(&clearRepro, "clear-repro", false, "discard recorded input")
+	case "preview":
+		f.BoolVar(&focus, "focus", false, "request native focus from daemon")
+	case "control":
+		f.StringVar(&value, "owner", "", "target owner")
+		f.StringVar(&holder, "holder", "", "control holder")
+	}
+	pos, err := c.parse()
+	if err != nil {
+		return nil, err
+	}
+	n := 0
+	if name == "reset" && value == "" && len(pos) == 0 {
+		value = string(p.ResetDevice)
+	}
+	if (name == "deploy" || name == "reset" || name == "control") && value == "" {
+		n = 1
+	}
+	sid, pos, err := c.operands(pos, n)
+	if err != nil {
+		return nil, err
+	}
+	if n == 1 {
+		value = pos[0]
+	}
+	switch name {
+	case "capabilities":
+		return d.Capabilities(ctx, sid)
+	case "ui":
+		return d.UI(ctx, sid, ui)
+	case "events":
+		return d.Events(ctx, sid, since)
+	case "proc":
+		return d.Proc(ctx, sid)
+	case "deploy":
+		if !slices.Contains([]string{"upgrade", "reinstall", "clean", "hot"}, mode) {
+			return nil, errors.New("invalid deploy mode")
+		}
+		return d.Deploy(ctx, sid, p.DeployRequest{ArtifactPath: value, Mode: p.DeployMode(mode), AppID: app})
+	case "reset":
+		if !slices.Contains([]string{"process", "app-data", "device", "scenario"}, value) {
+			return nil, errors.New("invalid reset scope")
+		}
+		return d.Reset(ctx, sid, p.ResetRequest{Scope: p.ResetScope(value)})
+	case "share":
+		if stop && (clearRepro || repro != "") || clearRepro && repro != "" {
+			return nil, errors.New("choose one share operation")
+		}
+		if clearRepro {
+			return d.ClearShareRepro(ctx, sid)
+		}
+		if repro != "" {
+			r, err := d.ExportShareRepro(ctx, sid)
+			if err != nil {
+				return nil, err
+			}
+			r.SavedPath = repro
+			return r, saveEvidence(repro, []byte(r.YAML))
+		}
+		if stop {
+			return d.StopShare(ctx, sid)
+		}
+		if (mode != "view-only" && mode != "interactive") || ttl < time.Second || viewers < 1 {
+			return nil, errors.New("invalid share mode, ttl or viewer count")
+		}
+		return d.Share(ctx, sid, p.ShareRequest{Mode: p.ShareMode(mode), TTLSeconds: int(ttl / time.Second), MaxViewers: viewers, RelayURL: relay})
+	case "preview":
+		if focus {
+			return d.PreviewFocus(ctx, sid)
+		}
+		sessions, err := d.Sessions(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, s := range sessions {
+			if s.Identity.SessionID == sid && s.PreviewURL != "" {
+				return map[string]string{"preview_url": s.PreviewURL}, nil
+			}
+		}
+		return nil, fmt.Errorf("preview unavailable for %s", sid)
+	case "control":
+		owners := map[string]p.ControlOwner{"agent": p.OwnerAgentControl, "human": p.OwnerHumanControl, "view": p.OwnerHumanViewOnly, "resync": p.OwnerResyncUI}
+		owner := owners[value]
+		for _, v := range owners {
+			if value == string(v) {
+				owner = v
+			}
+		}
+		if owner == "" {
+			return nil, errors.New("invalid control owner")
+		}
+		return d.Control(ctx, sid, p.ControlRequest{TargetOwner: owner, Holder: holder})
+	case "down":
+		v, err := d.Down(ctx, sid)
+		if err != nil {
+			return nil, err
+		}
+		return v, client.ForgetSession(sid)
+	}
+	return nil, errors.New("unhandled command")
+}
+
+func list(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' })
+}
+
+func (c *command) up() (any, error) {
+	var req p.UpRequest
+	f := c.flags
+	target := f.String("target", "", "guest OS")
+	recipe := f.String("recipe", "", "recipe file (defaults to clivm.yaml if present)")
+	require := f.String("require", "", "required capabilities, comma separated")
+	ttl := f.Duration("ttl", 0, "session lease duration")
+	req.Headless = f.Bool("headless", true, "start in background")
+	f.StringVar(&req.Name, "name", "", "environment name")
+	f.StringVar(&req.Provider, "provider", "", "runtime provider")
+	f.StringVar(&req.AppID, "app-id", "", "app identifier")
+	f.StringVar(&req.ArtifactPath, "artifact", "", "artifact path")
+	pos, err := c.parse()
+	if err != nil {
+		return nil, err
+	}
+	if len(pos) > 1 || len(pos) == 1 && *recipe != "" {
+		return nil, errors.New("expected one recipe path")
+	}
+	if len(pos) == 1 {
+		*recipe = pos[0]
+	}
+	if *recipe == "" {
+		if _, err := os.Stat("clivm.yaml"); err == nil {
+			*recipe = "clivm.yaml"
+		} else if !os.IsNotExist(err) {
+			return nil, err
+		}
+	}
+	if *recipe != "" {
+		data, err := os.ReadFile(*recipe)
+		if err != nil {
+			return nil, err
+		}
+		r, err := client.ParseRecipe(data)
+		if err != nil {
+			return nil, err
+		}
+		req.Recipe = &r
+		req.RecipePath = *recipe
+	}
+	req.Target = p.TargetOS(*target)
+	req.RequireCapabilities = list(*require)
+	if *ttl != 0 && *ttl < time.Second {
+		return nil, errors.New("session ttl must be at least 1s")
+	}
+	req.LeaseTTLSeconds = int(*ttl / time.Second)
+	s, err := c.daemon.Up(c.ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if err := client.SaveSession(s.Identity.SessionID); err != nil {
+		return nil, fmt.Errorf("session %q created but binding failed: %w", s.Identity.SessionID, err)
+	}
+	return s, nil
+}

@@ -1,0 +1,359 @@
+// Package harmony manages private, headless DevEco Emulator clones.
+package harmony
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"clivm/internal/protocol"
+	"clivm/internal/providers"
+)
+
+func targetPort(target string) (string, error) {
+	port, ok := strings.CutPrefix(target, "127.0.0.1:")
+	if !ok {
+		port, ok = strings.CutPrefix(target, "emulator-")
+	}
+	n, err := strconv.ParseUint(port, 10, 16)
+	if !ok || err != nil || n == 0 || strconv.FormatUint(n, 10) != port {
+		return "", fmt.Errorf("refusing non-emulator hdc target %q", target)
+	}
+	return port, nil
+}
+
+func ValidateTarget(target string) error { _, err := targetPort(target); return err }
+
+// HDC never falls back to the default (possibly USB-connected) device.
+type HDC struct {
+	Path, Target string
+	// Server optionally selects an instance-owned loopback HDC server.
+	Server string
+}
+
+func (h HDC) Run(ctx context.Context, args ...string) ([]byte, error) {
+	if err := ValidateTarget(h.Target); err != nil {
+		return nil, err
+	}
+	if h.Path == "" {
+		h.Path = "hdc"
+	}
+	prefix := []string{"-t", h.Target}
+	if h.Server != "" {
+		if !strings.HasPrefix(h.Server, "127.0.0.1:") || ValidateTarget(h.Server) != nil {
+			return nil, errors.New("expected loopback HDC server")
+		}
+		prefix = append(prefix, "-s", h.Server)
+	}
+	out, err := exec.CommandContext(ctx, h.Path, append(prefix, args...)...).CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("hdc: %w: %.500s", err, out)
+	}
+	if strings.HasPrefix(strings.TrimSpace(string(out)), "[Fail]") {
+		return nil, fmt.Errorf("hdc: %.500s", out)
+	}
+	return out, nil
+}
+
+type Tools struct{ Emulator, HDC string }
+
+func DiscoverTools(t Tools) (Tools, error) {
+	find := func(explicit, name string, paths ...string) (string, error) {
+		if explicit != "" {
+			return exec.LookPath(explicit)
+		}
+		for _, path := range append(paths, name) {
+			if bin, err := exec.LookPath(path); err == nil {
+				return bin, nil
+			}
+		}
+		return "", fmt.Errorf("cannot locate DevEco %s", name)
+	}
+	home := os.Getenv("DEVECO_HOME")
+	if home == "" {
+		home = "/Applications/DevEco-Studio.app/Contents"
+	}
+	sdk := os.Getenv("DEVECO_SDK_HOME")
+	if sdk == "" {
+		sdk = filepath.Join(home, "sdk")
+	}
+	var err error
+	t.Emulator, err = find(t.Emulator, "Emulator", filepath.Join(home, "tools/emulator/Emulator"), filepath.Join(home, "emulator/Emulator"))
+	if err != nil {
+		return t, err
+	}
+	t.HDC, err = find(t.HDC, "hdc", filepath.Join(sdk, "default/openharmony/toolchains/hdc"), filepath.Join(sdk, "openharmony/toolchains/hdc"), filepath.Join(sdk, "toolchains/hdc"))
+	return t, err
+}
+
+type Config struct {
+	Tools                   Tools
+	Name, Target, ImageRoot string
+	// A guest-specific implementation must reset stale connections and
+	// check a changing frame. A static screenshot is insufficient.
+	VerifyGuest func(context.Context, HDC) (network, graphics bool, err error)
+}
+
+type HarmonyProvider struct {
+	cfg       Config
+	mu        sync.Mutex
+	instances map[string]*instance
+}
+
+type instance struct {
+	dir      string
+	hdc      HDC
+	emulator string
+	cmd      *exec.Cmd
+	done     chan struct{}
+}
+
+var _ providers.RuntimeProvider = (*HarmonyProvider)(nil)
+
+func NewHarmonyProvider(c Config) *HarmonyProvider {
+	return &HarmonyProvider{cfg: c, instances: map[string]*instance{}}
+}
+
+func (*HarmonyProvider) Name() string { return "deveco-emu" }
+func (*HarmonyProvider) SupportedTargets() []protocol.TargetOS {
+	return []protocol.TargetOS{protocol.TargetHarmonyOS}
+}
+
+func (*HarmonyProvider) ExecutionKind() protocol.ExecutionKind { return protocol.ExecEmulator }
+func (*HarmonyProvider) LifecycleCapabilities() protocol.LifecycleCapabilities {
+	return protocol.LifecycleCapabilities{
+		ColdBoot:             protocol.CapConditional,
+		DiskClone:            protocol.CapConditional,
+		PauseResume:          protocol.CapUnsupported,
+		SaveRestore:          protocol.CapUnsupported,
+		ConcurrentMemoryFork: protocol.CapUnsupported,
+	}
+}
+
+func (p *HarmonyProvider) Create(ctx context.Context, s providers.InstanceSpec) (*providers.InstanceHandle, error) {
+	if s.Recipe.Target != protocol.TargetHarmonyOS || s.TemplateDir == "" || s.WorkDir == "" || s.InstanceID == "" || p.cfg.Name == "" {
+		return nil, errors.New("missing HarmonyOS template, working directory, instance or emulator name")
+	}
+	if s.CheckpointPath != "" {
+		return nil, errors.ErrUnsupported
+	}
+	target := p.cfg.Target
+	if target == "" {
+		l, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			return nil, err
+		}
+		target = l.Addr().String()
+		l.Close()
+	}
+	if err := ValidateTarget(target); err != nil {
+		return nil, err
+	}
+	tools, err := DiscoverTools(p.cfg.Tools)
+	if err != nil {
+		return nil, err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.instances[s.InstanceID] != nil {
+		return nil, errors.New("duplicate instance ID")
+	}
+	for _, i := range p.instances {
+		if i.hdc.Target == target {
+			return nil, errors.New("duplicate emulator target")
+		}
+	}
+	template, err := filepath.Abs(s.TemplateDir)
+	if err != nil {
+		return nil, err
+	}
+	st, err := os.Lstat(template)
+	if err != nil {
+		return nil, err
+	}
+	if !st.IsDir() {
+		return nil, errors.New("expected a template directory")
+	}
+	work, err := filepath.Abs(s.WorkDir)
+	if err != nil {
+		return nil, err
+	}
+	if rel, e := filepath.Rel(template, work); e == nil && filepath.IsLocal(rel) {
+		return nil, errors.New("instance directory inside template")
+	}
+	if err = os.MkdirAll(work, 0700); err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp(work, "harmony-")
+	if err != nil {
+		return nil, err
+	}
+	instancePath := filepath.Join(dir, "instance")
+	// Darwin cp -c uses clonefile on APFS. Preserve links instead of following
+	// them into the shared SDK images.
+	out, err := exec.CommandContext(ctx, "/bin/cp", "-cR", template, instancePath).CombinedOutput()
+	if err != nil {
+		os.RemoveAll(dir)
+		return nil, fmt.Errorf("clone instancePath: %w: %s", err, out)
+	}
+	p.instances[s.InstanceID] = &instance{dir: dir, hdc: HDC{Path: tools.HDC, Target: target}, emulator: tools.Emulator}
+	return &providers.InstanceHandle{
+		InstanceID:      s.InstanceID,
+		ProviderName:    p.Name(),
+		Target:          s.Recipe.Target,
+		Execution:       p.ExecutionKind(),
+		ControlEndpoint: target,
+		WorkDir:         dir,
+		Metadata:        map[string]string{"instancePath": instancePath, "hdc": tools.HDC},
+	}, nil
+}
+
+func (p *HarmonyProvider) args(i *instance) []string {
+	port, _ := targetPort(i.hdc.Target)
+	args := []string{"-start", p.cfg.Name, "-instancePath", filepath.Join(i.dir, "instance"), "-hdcport", port, "-noWindow"}
+	if p.cfg.ImageRoot != "" {
+		args = append(args, "-imageRoot", p.cfg.ImageRoot)
+	}
+	return args
+}
+
+func (p *HarmonyProvider) Start(ctx context.Context, id string) error {
+	p.mu.Lock()
+	i := p.instances[id]
+	if i != nil && i.cmd != nil {
+		select {
+		case <-i.done:
+			i.cmd = nil
+		default:
+		}
+	}
+	if i == nil || i.cmd != nil {
+		p.mu.Unlock()
+		return errors.New("unknown or already started emulator")
+	}
+	cmd := exec.Command(i.emulator, p.args(i)...)
+	if err := cmd.Start(); err != nil {
+		p.mu.Unlock()
+		return err
+	}
+	done := make(chan struct{})
+	i.cmd = cmd
+	i.done = done
+	p.mu.Unlock()
+	go func() { cmd.Wait(); close(done) }()
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	for {
+		select {
+		case <-done:
+			return errors.New("Emulator exited before ready")
+		case <-ctx.Done():
+			cmd.Process.Kill()
+			<-done
+			return ctx.Err()
+		case <-time.After(300 * time.Millisecond):
+			if b, err := i.hdc.Run(ctx, "shell", "param", "get", "bootevent.boot.completed"); err == nil && (strings.TrimSpace(string(b)) == "true" || strings.TrimSpace(string(b)) == "1") {
+				return nil
+			}
+		}
+	}
+}
+
+func (*HarmonyProvider) Pause(context.Context, string) error  { return errors.ErrUnsupported }
+func (*HarmonyProvider) Resume(context.Context, string) error { return errors.ErrUnsupported }
+func (*HarmonyProvider) FocusNativeWindow(context.Context, string) error {
+	return errors.ErrUnsupported
+}
+
+func (p *HarmonyProvider) live(id string) (HDC, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	i := p.instances[id]
+	if i == nil || i.cmd == nil {
+		return HDC{}, errors.New("emulator not started")
+	}
+	select {
+	case <-i.done:
+		return HDC{}, errors.New("emulator exited")
+	default:
+		return i.hdc, nil
+	}
+}
+
+func (p *HarmonyProvider) Reset(ctx context.Context, id string, scope protocol.ResetScope) error {
+	if scope != protocol.ResetDevice {
+		return errors.ErrUnsupported
+	}
+	h, err := p.live(id)
+	if err != nil {
+		return err
+	}
+	_, err = h.Run(ctx, "shell", "reboot")
+	return err
+}
+
+func (p *HarmonyProvider) VerifyRestoreBarrier(ctx context.Context, id string) (r providers.BarrierReport, err error) {
+	defer func() {
+		if err != nil {
+			r.FailureReason = err.Error()
+		}
+	}()
+	h, err := p.live(id)
+	if err != nil {
+		return r, err
+	}
+	b, err := h.Run(ctx, "shell", "date", "+%s")
+	if err != nil {
+		return r, err
+	}
+	sec, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	if err != nil {
+		return r, err
+	}
+	r.ChannelOK = true
+	r.ClockSkewMS = time.Unix(sec, 0).UnixMilli() - time.Now().UnixMilli()
+	if r.ClockSkewMS < -5000 || r.ClockSkewMS > 5000 {
+		return r, errors.New("emulator clock skew exceeds five seconds")
+	}
+	if p.cfg.VerifyGuest == nil {
+		return r, errors.New("network and graphics probes required")
+	}
+	r.NetworkResetOK, r.GraphicsCanaryOK, err = p.cfg.VerifyGuest(ctx, h)
+	if err == nil && (!r.NetworkResetOK || !r.GraphicsCanaryOK) {
+		err = errors.New("HarmonyOS guest verification failed")
+	}
+	return
+}
+
+func (p *HarmonyProvider) Destroy(ctx context.Context, id string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	i := p.instances[id]
+	if i == nil {
+		return errors.New("unknown emulator")
+	}
+	if i.cmd != nil {
+		_ = i.cmd.Process.Signal(os.Interrupt)
+		select {
+		case <-i.done:
+		case <-time.After(5 * time.Second):
+			i.cmd.Process.Kill()
+			<-i.done
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if err := os.RemoveAll(i.dir); err != nil {
+		return err
+	}
+	delete(p.instances, id)
+	return nil
+}

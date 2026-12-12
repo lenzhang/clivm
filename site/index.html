@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#07090e">
+  <title data-en="CLIVM · Test cross-platform apps locally">CLIVM · 在本地测试跨平台应用</title>
+  <link rel="icon" href="./assets/mark.svg?v=20261213b">
+  <link rel="stylesheet" href="./assets/styles.css?v=20261213b">
+  <style>
+    .run-state, #architecture h3 { text-wrap: balance }
+    #architecture h3:lang(zh) { word-break: keep-all; overflow-wrap: anywhere }
+  </style>
+  <script defer src="./assets/app.js?v=20261213b"></script>
+</head>
+<body>
+<header>
+  <div class="wrap bar">
+    <a class="brand" href="./index.html"><img src="./assets/mark.svg?v=20261213b" alt="" width="36" height="36">CLIVM</a>
+    <nav id="nav">
+      <a href="./index.html#demos" data-en="Demos">演示</a>
+      <a href="./index.html#architecture" data-en="Why CLIVM">产品特点</a>
+      <a href="./index.html#platforms" data-en="Platforms">支持平台</a>
+      <a href="./index.html#skills" data-en="Skills">接入 Agent</a>
+      <a href="./docs.html" data-en="Docs">文档</a>
+    </nav>
+    <button id="language" aria-label="切换到英文"><span>中文</span> / <span>EN</span></button>
+    <a class="github" href="https://github.com/lenzhang/clivm" aria-label="GitHub"><svg><use href="./assets/icons.svg?v=20261213b#github"/></svg><span>GitHub</span><svg><use href="./assets/icons.svg?v=20261213b#out"/></svg></a>
+    <button id="menu" aria-expanded="false" aria-controls="nav" aria-label="导航菜单"><svg><use href="./assets/icons.svg?v=20261213b#menu"/></svg></button>
+  </div>
+</header>
+<main>
+  <div class="hero">
+    <div class="wrap hero-grid">
+      <div class="intro">
+        <div class="release"><i></i> v0.3 <b>•</b> <span data-en="Agent-friendly cross-platform app verification">Agent 友好的跨平台应用验证环境</span></div>
+        <h1><span data-en="An agent-friendly test environment">Agent 友好的多端验证环境，</span><br><em data-en="that boots, installs and verifies your app.">自动拉起系统、安装应用并完成验证。</em></h1>
+        <p data-en="Hand environment startup, app installation and UI regression directly to your coding agent. CLIVM runs macOS, Windows, iOS, Android and HarmonyOS NEXT environments headlessly in the background: your agent boots the target OS, installs the fresh build, drives the UI, mocks weak networks and checks sandbox SQLite data while leaving your mouse, keyboard and screen untouched. Need a human look? Run clivm share to open or take over the live session in a browser.">写完代码后，启动环境、安装测试包和界面回归都可以直接交给 Agent。CLIVM 在本机后台提供面向 Agent 的 macOS、Windows、iOS、Android 与 HarmonyOS NEXT 验证环境：Agent 自动拉起目标系统并安装新构建的应用，完成界面操作、弱网模拟与沙盒 SQLite 数据校验，全程不占用你的鼠标、键盘和屏幕。需要人工体验或团队协作时，通过 clivm share 生成浏览器链接即可随时查看画面或接管操作。</p>
+        <div class="actions">
+          <a class="primary" href="./index.html#demos"><svg><use href="./assets/icons.svg?v=20261213b#play"/></svg><span data-en="Watch demos">查看演示录屏</span></a>
+          <a class="secondary" href="./docs.html"><svg><use href="./assets/icons.svg?v=20261213b#book"/></svg><span data-en="Documentation">阅读文档</span></a>
+        </div>
+        <div class="install">
+          <div id="tabs">
+            <button aria-pressed="true" data-en="Install CLIVM">安装 CLIVM</button>
+            <button aria-pressed="false" data-en="Install skill">安装 Skill</button>
+            <button aria-pressed="false" data-en="Build from source">从源码编译</button>
+          </div>
+          <pre><code id="command">curl -fsSL https://raw.githubusercontent.com/lenzhang/clivm/main/site/install.sh | sh</code></pre>
+          <div id="hint" data-en="Downloads a prebuilt binary or builds from source with Git and Go 1.25+">优先下载预编译版本，若无可用版本则用 Git 和 Go 1.25+ 从源码构建</div>
+        </div>
+      </div>
+      <div class="visual">
+        <div class="titlebar">
+          <div class="run-state"><i></i><span data-en="Testing in background">后台自动测试中</span><span data-en="Mouse, keyboard &amp; screen stay free">不占用键鼠与屏幕</span></div>
+          <button id="pause" aria-label="暂停自动验证演示"><svg><use href="./assets/icons.svg?v=20261213b#pause"/></svg></button>
+          <button id="replay" aria-label="重播自动验证演示"><svg><use href="./assets/icons.svg?v=20261213b#replay"/></svg></button>
+        </div>
+        <video id="hero-video" width="1280" height="800" autoplay loop muted playsinline webkit-playsinline preload="auto" poster="./assets/demos/hero-dual-poster.png?v=20261213b" src="./assets/demos/hero-dual-verify.mp4?v=20261213b" aria-label="macOS 与 Android 同步验证演示"></video>
+        <div class="run-progress">
+          <div class="caption">
+            <span class="step-number"></span>
+            <span class="step-text"></span>
+          </div>
+          <div class="tracks" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <section id="demos" class="wrap">
+    <div class="kicker" data-en="Demos">演示</div>
+    <h2 data-en="One verification workflow across all five platforms">同一套验证流程，覆盖五大系统平台</h2>
+    <p data-en="Your agent uses the same commands on Android, iOS, macOS, Windows and HarmonyOS. It starts the environment, installs the app and reads the UI tree to tap controls, enter text, switch to dark mode and scroll long lists. It then checks the sandbox SQLite database. The HarmonyOS demo was recorded on an OpenHarmony QEMU phone VM. Select a platform to watch the recording or jump to any of the nine steps.">Android、iOS、macOS、Windows 与 HarmonyOS 共用同一套 Agent 验证指令。Agent 自动拉起环境并安装应用，读取控件树完成点击、输入、深色模式切换与长列表滚动，最后核验沙盒 SQLite 数据。HarmonyOS 演示录制于 OpenHarmony QEMU 手机虚拟机。选择平台即可观看实录，也可直接跳转到任一步骤。</p>
+    <div id="picker">
+      <button aria-pressed="true">
+        <svg viewBox="0 0 24 24" class="os-logo" aria-hidden="true">
+          <path stroke="#3ddc84" stroke-width="1.35" d="m6.5 9.4-2.4-4.2m13.4 4.2 2.4-4.2"/>
+          <path fill="#3ddc84" fill-rule="evenodd" d="M.5 18.5a11.5 11 0 0 1 23 0H.5Zm6.4-6.2a1.15 1.15 0 1 0 0 2.3 1.15 1.15 0 1 0 0-2.3Zm10.2 0a1.15 1.15 0 1 0 0 2.3 1.15 1.15 0 1 0 0-2.3Z"/>
+        </svg>
+        Android
+      </button>
+      <button aria-pressed="false">
+        <svg viewBox="0 0 24 24" class="os-logo" aria-hidden="true">
+          <path fill="#f1f5f9" d="M16.9.7c.2 2.8-2.2 5.6-4.9 5.4C11.8 3.6 14.2 1 16.9.7ZM20.9 8.3a5.1 5.1 0 0 0 .6 9.1c-.9 2.3-3 5.9-5 5.9-1.6 0-2.2-1-4.2-1s-2.8 1-4.2 1c-2.6 0-5.9-6.2-5.9-10.4 0-4 2.5-6.6 5.7-6.6 1.7 0 3.1 1.1 4.2 1.1 1 0 2.8-1.2 4.6-1.2 1.8 0 3.2.7 4.2 2.1Z"/>
+        </svg>
+        iOS
+      </button>
+      <button aria-pressed="false">
+        <svg viewBox="0 0 24 24" class="os-logo" aria-hidden="true">
+          <rect x="1" y="1" width="22" height="22" rx="5" fill="#38a2ff"/>
+          <path fill="#deefff" d="M14 1h4a5 5 0 0 1 5 5v12a5 5 0 0 1-5 5h-4.5a29 29 0 0 1-1-10H9.4C10 8.4 11.7 4.3 14 1Z"/>
+          <path stroke="#092448" stroke-width="1.55" d="M6.5 7v2.4M17.5 7v2.4M5 15.4q7 5.6 14 0"/>
+        </svg>
+        macOS
+      </button>
+      <button aria-pressed="false">
+        <svg viewBox="0 0 24 24" class="os-logo" aria-hidden="true">
+          <path fill="#38bdf8" d="M2 2h9v9H2zm11 0h9v9h-9zM2 13h9v9H2zm11 0h9v9h-9z"/>
+        </svg>
+        Windows
+      </button>
+      <button aria-pressed="false">
+        <svg viewBox="0 0 24 24" class="os-logo" aria-hidden="true">
+          <path fill="#f1f5f9" d="M3 9.5a9.02 9.02 0 0 1 18 0h-2.8a6.23 6.23 0 0 0-12.4 0Zm0 1.5a9.02 9.02 0 0 0 18 0h-2.8a6.23 6.23 0 0 1-12.4 0Z"/>
+          <path fill="#38bdf8" d="M6 21h12v2.5H6z"/>
+        </svg>
+        HarmonyOS
+      </button>
+    </div>
+    <div class="showcase panel">
+      <div class="stage">
+        <div class="device">
+          <video width="720" height="1440" playsinline webkit-playsinline muted loop autoplay controls preload="metadata" poster="./assets/demos/android-emulator-poster.png?v=20261213b" data-src="./assets/demos/android-emulator-verify.mp4?v=20261213b" aria-label="Android · Verify Lab"></video>
+        </div>
+        <div class="playback" hidden>
+          <button id="demo-play"><svg><use href="./assets/icons.svg?v=20261213b#play"/></svg></button>
+          <input id="seek" type="range" min="0" step="0.1" value="0" disabled>
+          <span id="elapsed"></span>
+          <button id="expand"><svg><use href="./assets/icons.svg?v=20261213b#expand"/></svg></button>
+        </div>
+      </div>
+      <div class="steps">
+        <h3 id="demo-title">Android</h3>
+        <p id="details"></p>
+        <div id="chapters">
+          <button data-en="Check the initial state">查看初始状态</button>
+          <button data-en="Tap +1, then +5">依次点击 +1 和 +5</button>
+          <button data-en="Add the first task">填写并提交第一条任务</button>
+          <button data-en="Press Enter to add the second task">按回车键提交第二条任务</button>
+          <button data-en="Turn on dark mode and auto-sync">开启深色模式和自动同步</button>
+          <button data-en="Scroll to item 12 and select it">滚动列表，选中第 12 项</button>
+          <button data-en="Open the inspector">打开详情弹窗</button>
+          <button data-en="Close the inspector">关闭详情弹窗</button>
+          <button data-en="Check both tasks in SQLite">在 SQLite 中核验两条任务</button>
+        </div>
+        <small data-en="In step 9, CLIVM checks the sandbox SQLite database in the background to verify that both tasks were saved in submission order. Selecting this step pauses the recording.">第 9 步中，CLIVM 在后台查询沙盒 SQLite，核验两条任务记录是否按提交顺序写入数据库。选择这一步时，录屏会暂停。</small>
+      </div>
+    </div>
+    <details class="panel">
+      <summary><svg><use href="./assets/icons.svg?v=20261213b#film"/></svg><span data-en="View 8 key frames">查看 8 帧关键画面</span><svg><use href="./assets/icons.svg?v=20261213b#down"/></svg></summary>
+      <div class="scroll strip" tabindex="0"><img alt="Verify Lab" loading="lazy"></div>
+      <a id="original" href="./assets/demos/android-emulator-strip.png?v=20261213b" target="_blank" rel="noopener" data-en="Open full image ↗">打开原图 ↗</a>
+    </details>
+  </section>
+  <section class="wrap" id="architecture">
+    <div class="kicker">Why CLIVM</div>
+    <h2 data-en="Why verify apps with CLIVM">为什么选择 CLIVM</h2>
+    <div class="cards">
+      <article class="panel">
+        <svg><use href="./assets/icons.svg?v=20261213b#speed"/></svg>
+        <h3 data-en="2.66 ms UI tree reads without screenshot vision loops">毫秒级读取控件树，无需依赖截图识图</h3>
+        <strong class="stat">715×</strong>
+        <div class="metric">FastUI <b>2.66 ms</b></div><div class="meter"><i></i></div>
+        <div class="metric">uiautomator dump <b>1,904 ms</b></div><div class="meter legacy"><i></i></div>
+        <p data-en="Android’s uiautomator dump starts a process and exports XML for each read. On an Android 15 ARM64 emulator, a single read took 1,904 ms. CLIVM’s FastUI service stays active in the emulator, reducing that time to 2.66 ms. Agents can locate and operate controls directly from the UI tree without sending each frame to a vision model.">Android 原生 uiautomator dump 每次读取都需重新拉起进程并导出 XML，在 Android 15 ARM64 模拟器上单次耗时近 1.9 秒。CLIVM 通过模拟器内常驻的 FastUI 服务将读取耗时降至 2.66 ms，Agent 可直接基于结构化控件树快速定位与连续操作，无需每一步截图调用视觉模型。</p>
+      </article>
+      <article class="panel">
+        <svg><use href="./assets/icons.svg?v=20261213b#branch"/></svg>
+        <h3 data-en="Hybrid UI control, sandbox SQLite checks and network mocking">打通混合界面交互、沙盒数据校验与网络模拟</h3>
+        <h4 data-en="Inspect native, WebView and Flutter controls in one tree">统一读取原生、WebView 与 Flutter 控件</h4>
+        <p data-en="clivm ui reads the UI tree through the system accessibility API. With debug endpoints configured, the tree also includes WebView DOM and Flutter Semantics nodes. CLIVM checks the UI version before each tap to avoid acting on stale references after scrolling or navigation.">clivm ui 基于系统无障碍接口获取界面结构；接入调试端点后，WebView DOM 与 Flutter Semantics 节点可合并至同一棵控件树中。执行点击前会自动校验界面版本，避免列表滚动或页面跳转后误触旧节点。</p>
+        <h4 data-en="Query the sandbox database and simulate network failures">直查沙盒数据库与模拟网络异常</h4>
+        <p data-en="After the app confirms a save, use clivm state sql to verify the stored data in the sandbox SQLite database. Test error handling with clivm net mock for HTTP 500 responses and clivm net throttle for slow or offline connections.">界面提示保存成功后，可通过 clivm state sql 直接查询沙盒 SQLite 核验落盘数据。使用 clivm net mock 模拟接口返回 HTTP 500，配合 clivm net throttle 模拟弱网与断网，快速覆盖异常分支。</p>
+        <h4 data-en="Capture screenshots with numbered bounding boxes">按需生成带编号框的视觉截图</h4>
+        <p data-en="Run clivm screenshot screen.png --som to outline and number controls in a screenshot. Use the image to check for clipped text, misaligned elements or rendering issues on a custom canvas.">针对文字截断、排版错位或 Canvas 自绘画面，可使用 clivm screenshot screen.png --som 输出带控件边界与编号标注的截图辅助视觉核对。</p>
+      </article>
+      <article class="panel">
+        <svg><use href="./assets/icons.svg?v=20261213b#layers"/></svg>
+        <h3 data-en="UI automation never takes over your mouse, keyboard or screen">UI 自动化测试不抢鼠标、键盘和屏幕</h3>
+        <p data-en="CLIVM captures frames from a virtual framebuffer and sends clicks and keystrokes through virtual input devices. Tests run in the background without opening windows, moving the host pointer or taking keyboard focus from your editor.">画面采集与点击、按键注入全部在后台虚拟帧缓冲和虚拟输入设备中完成，不弹出前台窗口，也不占用宿主机的鼠标光标与键盘焦点，测试运行期间不影响本机正常编码。</p>
+        <p data-en="The native apple-vz provider supports up to two concurrent macOS VMs per host. UniXNU-Virt can run more instances in parallel and share a read-only system image across VMs.">针对 macOS 虚拟机的并行测试，除系统原生的 apple-vz（单机上限两台）外，还可通过 UniXNU-Virt 突破双实例限制，并支持多台虚拟机共用只读系统镜像。</p>
+        <div class="diagram"><span data-en="Read-only base image on NAS">NAS 只读系统镜像</span><div>↓</div><span data-en="Local NVMe qcow2 overlay">本地 NVMe qcow2 增量盘</span></div>
+        <small data-en="Each VM writes only its changes to a local overlay, eliminating the need for a full image copy per instance.">每台虚拟机仅将变更数据写入本地增量盘，无需为每个实例复制完整系统镜像。</small>
+      </article>
+      <article class="panel">
+        <svg><use href="./assets/icons.svg?v=20261213b#share"/></svg>
+        <h3 data-en="Instant browser previews for fast team collaboration">方便团队协作与快速体验应用</h3>
+        <p data-en="Run clivm share --mode interactive to generate a browser link. Developers, product managers and testers can view the live session and interact with the app without configuring an environment or installing a build.">无需为团队成员单独配置运行环境或分发安装包，执行 clivm share --mode interactive 即可生成浏览器访问链接，研发、产品与测试成员打开网页就能实时查看画面并上手体验应用交互。</p>
+        <div class="diagram">AGENT_CONTROL ↔ HUMAN_CONTROL<br>↓<br>RESYNC_UI</div>
+        <p data-en="Selecting Take Over in the browser pauses agent input. After Release, CLIVM refreshes the UI state before the agent resumes. Export the steps that reproduced the bug as bug-repro.yaml and replay them with clivm do bug-repro.yaml for regression testing.">人工在网页端点击 Take Over 接管操作时，Agent 会自动暂停输入；点击 Release 释放后先重新同步界面状态再恢复执行。网页端复现问题的操作步骤可一键导出为 bug-repro.yaml，供后续使用 clivm do bug-repro.yaml 直接回放回归。</p>
+      </article>
+    </div>
+  </section>
+  <section id="platforms" class="wrap">
+    <div class="kicker" data-en="Platforms">平台</div>
+    <h2 data-en="Supported platforms">支持哪些平台</h2>
+    <p data-en="Desktop and mobile apps share the same CLI commands and interaction model. Your agent starts the target system, installs the build, reads the UI tree, verifies sandbox data and shares a live browser preview. You can stay in one workflow across all five platforms.">桌面端与移动端共用同一套 CLI 命令与交互模型。Agent 自动完成对应平台的环境启动、构建产物安装、控件树读取、沙盒数据校验与浏览器实时预览分享，无需在多套平台工具链之间来回切换。</p>
+    <div class="platform-grid">
+      <article class="panel">
+        <svg viewBox="0 0 24 24" class="os-logo" aria-hidden="true">
+          <rect x="1" y="1" width="22" height="22" rx="5" fill="#38a2ff"/>
+          <path fill="#deefff" d="M14 1h4a5 5 0 0 1 5 5v12a5 5 0 0 1-5 5h-4.5a29 29 0 0 1-1-10H9.4C10 8.4 11.7 4.3 14 1Z"/>
+          <path stroke="#092448" stroke-width="1.55" d="M6.5 7v2.4M17.5 7v2.4M5 15.4q7 5.6 14 0"/>
+        </svg>
+        <h3>macOS</h3>
+        <span data-en="Desktop">桌面端</span>
+        <p data-en="Deploy a .app build, interact with windows and verify local data.">部署 .app，操作窗口并核验本地数据。</p>
+      </article>
+      <article class="panel">
+        <svg viewBox="0 0 24 24" class="os-logo" aria-hidden="true">
+          <path fill="#38bdf8" d="M2 2h9v9H2zm11 0h9v9h-9zM2 13h9v9H2zm11 0h9v9h-9z"/>
+        </svg>
+        <h3>Windows</h3>
+        <span data-en="Desktop">桌面端</span>
+        <p data-en="Deploy the build, interact with desktop controls and check state changes.">部署应用，点击控件并检查窗口状态。</p>
+      </article>
+      <article class="panel">
+        <svg viewBox="0 0 24 24" class="os-logo" aria-hidden="true">
+          <path fill="#f1f5f9" d="M16.9.7c.2 2.8-2.2 5.6-4.9 5.4C11.8 3.6 14.2 1 16.9.7ZM20.9 8.3a5.1 5.1 0 0 0 .6 9.1c-.9 2.3-3 5.9-5 5.9-1.6 0-2.2-1-4.2-1s-2.8 1-4.2 1c-2.6 0-5.9-6.2-5.9-10.4 0-4 2.5-6.6 5.7-6.6 1.7 0 3.1 1.1 4.2 1.1 1 0 2.8-1.2 4.6-1.2 1.8 0 3.2.7 4.2 2.1Z"/>
+        </svg>
+        <h3>iOS</h3>
+        <span data-en="Mobile">移动端</span>
+        <p data-en="Install a .app build, perform touch gestures and check SQLite data in the sandbox.">安装 .app，模拟手势并核验 SQLite。</p>
+      </article>
+      <article class="panel">
+        <svg viewBox="0 0 24 24" class="os-logo" aria-hidden="true">
+          <path stroke="#3ddc84" stroke-width="1.35" d="m6.5 9.4-2.4-4.2m13.4 4.2 2.4-4.2"/>
+          <path fill="#3ddc84" fill-rule="evenodd" d="M.5 18.5a11.5 11 0 0 1 23 0H.5Zm6.4-6.2a1.15 1.15 0 1 0 0 2.3 1.15 1.15 0 1 0 0-2.3Zm10.2 0a1.15 1.15 0 1 0 0 2.3 1.15 1.15 0 1 0 0-2.3Z"/>
+        </svg>
+        <h3>Android</h3>
+        <span data-en="Mobile">移动端</span>
+        <p data-en="Install an APK, read the UI tree and verify sandbox data.">安装 .apk，读取控件树并核验数据。</p>
+      </article>
+      <article class="panel">
+        <svg viewBox="0 0 24 24" class="os-logo" aria-hidden="true">
+          <path fill="#f1f5f9" d="M3 9.5a9.02 9.02 0 0 1 18 0h-2.8a6.23 6.23 0 0 0-12.4 0Zm0 1.5a9.02 9.02 0 0 0 18 0h-2.8a6.23 6.23 0 0 1-12.4 0Z"/>
+          <path fill="#38bdf8" d="M6 21h12v2.5H6z"/>
+        </svg>
+        <h3>HarmonyOS / OpenHarmony</h3>
+        <span data-en="Mobile">移动端</span>
+        <p data-en="Run clivm setup --target harmonyos to configure OpenHarmony QEMU locally without DevEco. Install .hap apps, inspect the UI tree and check RDB data in SQLite. You can switch to DevEco Emulator if installed.">运行 clivm setup --target harmonyos 配置本地 OpenHarmony QEMU 环境，无需 DevEco 即可安装标准 .hap、读取控件树并核验 RDB 的 SQLite 数据。若已安装 DevEco，也可切换至商业版模拟器。</p>
+      </article>
+    </div>
+  </section>
+  <section id="skills" class="wrap">
+    <div class="kicker" data-en="Agent Skills">接入 Agent</div>
+    <h2 data-en="Connect your coding agents for automated post-change verification">接入常用编程 Agent，修改代码后自动完成验证</h2>
+    <p data-en="Run clivm init and clivm skill install --all in your project to integrate CLIVM with your coding agents. After a code change, agents can automatically start the target environment, verify the feature and export an MP4 recording and a strip of key frames.">在项目中执行 clivm init 与 clivm skill install --all 即可将验证能力接入日常使用的编程 Agent，在代码修改完成后自动拉起目标环境验证功能，并输出 .mp4 操作录屏与关键帧长图。</p>
+    <div class="agents"><span>Claude Code</span><span>Codex</span><span>Antigravity · agy</span><span>Cursor</span><span>ZCode</span></div>
+    <div class="cards">
+      <article class="panel">
+        <h3 data-en="Initialize the project and install the agent skill">初始化项目配置与 Agent Skill</h3>
+        <p data-en="Run clivm init in the app’s root directory to detect the project and generate clivm.yaml. Verify the app ID and build path, then install the CLIVM skill for all five agents with one command.">在应用根目录运行 clivm init 自动识别工程并生成 clivm.yaml，核对包名与构建产物路径后，一条命令即可为上述五类 Agent 安装 CLIVM Skill。</p>
+        <pre><code>clivm init
+clivm skill install --all</code></pre>
+      </article>
+      <article class="panel">
+        <h3 data-en="Record and archive bug reproductions">录制并归档问题复现过程</h3>
+        <p data-en="Replay bug-repro.yaml in the current session and record the run. Export the full video as run.mp4 and the key frames as strip.png for code reviews and bug reports. MP4 encoding requires FFmpeg with libx264.">在当前会话中回放 bug-repro.yaml 并录制执行过程，一次性导出完整交互视频 run.mp4 与关键节点拼图 strip.png（视频编码需带 libx264 的 FFmpeg），便于代码评审与问题归档。</p>
+        <pre><code>clivm record start --fps 15
+clivm do bug-repro.yaml
+clivm record stop run.mp4 --strip strip.png</code></pre>
+      </article>
+    </div>
+    <a class="primary" href="./docs.html#install"><span data-en="Installation guide">安装指南</span><svg><use href="./assets/icons.svg?v=20261213b#arrow"/></svg></a>
+  </section>
+</main>
+<footer class="wrap"><a class="brand" href="./index.html"><img src="./assets/mark.svg?v=20261213b" width="28" height="28" alt="">CLIVM</a><a href="./docs.html" data-en="Documentation →">使用文档 →</a></footer>
+<div id="toast" role="status"></div>
+</body>
+</html>

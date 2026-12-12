@@ -1,0 +1,82 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [darwin, linux, windows]
+        arch: [arm64, amd64]
+    runs-on: ${{ matrix.os == 'darwin' && matrix.arch == 'arm64' && 'macos-latest' || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.mod
+      - name: Build CLI, daemon and relay
+        env:
+          GOOS: ${{ matrix.os }}
+          GOARCH: ${{ matrix.arch }}
+          CGO_ENABLED: '0'
+        run: |
+          mkdir bundle
+          go build -trimpath -ldflags="-s -w" -o bundle/ ./cmd/clivm ./cmd/clivmd ./cmd/clivm-relay
+          cp LICENSE bundle/
+          echo "Source: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$GITHUB_SHA" > bundle/SOURCE.txt
+      - name: Build Apple silicon guest helper and sign the host runner
+        if: matrix.os == 'darwin' && matrix.arch == 'arm64'
+        run: |
+          swift build -c release --package-path native/macos-helper
+          swift build -c release --package-path native/macos-vz-runner
+          cp native/macos-helper/.build/release/clivm-macos-helper bundle/
+          cp native/macos-vz-runner/.build/release/clivm-vz-runner native/macos-vz-runner/clivm-vz.entitlements bundle/
+          codesign --force --sign - --entitlements bundle/clivm-vz.entitlements bundle/clivm-vz-runner
+          codesign --verify bundle/clivm-vz-runner
+      - name: Package files at archive root
+        working-directory: bundle
+        run: |
+          name=clivm_${{ matrix.os }}_${{ matrix.arch }}
+          if [[ "${{ matrix.os }}" == windows ]]; then
+            zip "../$name.zip" ./*
+          else
+            COPYFILE_DISABLE=1 tar -czf "../$name.tar.gz" ./*
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clivm_${{ matrix.os }}_${{ matrix.arch }}
+          path: clivm_*.*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: clivm_*
+          merge-multiple: true
+      - run: sha256sum clivm_* > checksums.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: checksums
+          path: checksums.txt
+      - uses: softprops/action-gh-release@v2
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        with:
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            clivm_*.tar.gz
+            clivm_*.zip
+            checksums.txt

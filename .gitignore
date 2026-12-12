@@ -1,0 +1,26 @@
+# Local private docs & host-specific inventory (never committed to public remotes)
+private/
+
+# Binaries & build outputs
+bin/
+dist/
+*.exe
+*.dylib
+*.so
+*.a
+native/**/.build/
+apps/verify-lab/android/build/
+
+# Runtime state & ephemeral artifacts
+.clivm/
+*.sock
+*.pid
+*.qcow2
+*.img
+*.log
+recordings/
+
+# OS / Editor
+.DS_Store
+.idea/
+.vscode/

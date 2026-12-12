@@ -1,0 +1,169 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+)
+
+func TestCLI(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("CLIVM_SESSION", "")
+	t.Setenv("CLIVM_SOCKET", "")
+	if err := os.WriteFile("clivm.yaml", []byte("name: demo\ntarget: ios\napp_id: example"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const session = `{"identity":{"session_id":"s1","epoch":5},"preview_url":"http://test/preview","phase":"LEASED"}`
+	const action = `{"identity":{"action_id":"save"},"execution":{"status":"applied"},"assertion":{"status":"passed"}}`
+	const path = "/v1/sessions/s1/"
+	for _, tc := range []struct {
+		args                       []string
+		route, body, reply, output string
+		code                       int
+	}{
+		{[]string{"up", "--ttl", "1m"}, "POST /v1/sessions", `"recipe":{"name":"demo","target":"ios","app_id":"example"}`, session, "s1", 0},
+		{[]string{"ps"}, "GET /v1/sessions", "", "[" + session + "]", "LEASED", 0},
+		{[]string{"capabilities", "s2"}, "GET /v1/sessions/s2/capabilities", "", `{"capabilities":{"net":{"status":"partial"}}}`, "net partial", 0},
+		{[]string{"ui", "--interactive", "--find", "OK"}, "POST " + path + "ui", `"find_text":"OK"`, `{"revision":4,"system_modal":{"status":"BLOCKING_INTERACTABLE"}}`, "[BLOCKING_INTERACTABLE", 0},
+		{[]string{"act", "s1", "tap", "@e1", "--action-id", "save", "--until", "visible:OK", "--timeout", "2s"}, "POST " + path + "act", `"condition":{"kind":"visible","expr":"OK","timeout_ms":2000}`, action, "ASSERT passed", 0},
+		{[]string{"act", "tap", "@e1", "--until", "OK"}, "POST " + path + "act", `"expr":"OK"`, strings.Replace(action, "passed", "not_requested", 1), "ASSERT not_requested", 2},
+		{[]string{"act", "type", "@e3", "--wait", "ack", "--", "--json"}, "POST " + path + "act", `"text":"--json"`, action, "RESULT applied", 0},
+		{[]string{"act", "key", "enter", "--json"}, "POST " + path + "act", `"key":"enter"`, `{"execution":{"status":"blocked"}}`, `"status":"blocked"`, 2},
+		{[]string{"act", "back"}, "POST " + path + "act", `"kind":"key","target":{},"key":"Back"`, action, "RESULT applied", 0},
+		{[]string{"act", "s2", "back", "--wait", "ack"}, "POST /v1/sessions/s2/act", `"key":"Back","wait":{"mode":"ack"}`, action, "RESULT applied", 0},
+		{[]string{"act", "swipe", "--ref", "@e1", "--to", "200,100"}, "POST " + path + "act", `"kind":"swipe","target":{"ref":"@e1"},"to":{"x":200,"y":100`, action, "RESULT applied", 0},
+		{[]string{"act", "scroll", "--name", "List", "--to", "5,10"}, "POST " + path + "act", `"kind":"scroll","target":{"name":"List"},"to":{"x":5,"y":10`, action, "RESULT applied", 0},
+		{[]string{"act", "scroll", "--test-id", "list", "--to", "5,10"}, "POST " + path + "act", `"target":{"test_id":"list"},"to":{"x":5,"y":10`, action, "RESULT applied", 0},
+		{[]string{"act", "scroll", "--from", "1,2", "--to", "3,4"}, "POST " + path + "act", `"from":{"x":1,"y":2,"w":0,"h":0},"to":{"x":3,"y":4`, action, "RESULT applied", 0},
+		{[]string{"act", "swipe", "1,2", "3,4"}, "POST " + path + "act", `"to":{"x":3,"y":4`, action, "ACTION save", 0},
+		{[]string{"act", "launch", "demo"}, "POST " + path + "act", `"text":"demo"`, strings.Replace(action, "passed", "inconclusive", 1), "ASSERT inconclusive", 2},
+		{[]string{"do", "-", "--fail-fast=false"}, "POST " + path + "do", `"fail_fast":false`, `{"completed":1,"total":1,"step_results":[` + action + `]}`, "BATCH 1/1", 0},
+		{[]string{"events", "--since", "3"}, "GET " + path + "events?since=3", "", `{"cursor":5}`, "cursor=5", 0},
+		{[]string{"deploy", "--mode", "clean", "s1", "app.apk"}, "POST " + path + "deploy", `"artifact_path":"app.apk"`, `{"pid":22,"build_id":"b2"}`, "build=b2 pid=22", 0},
+		{[]string{"reset", "app-data"}, "POST " + path + "reset", `"scope":"app-data"`, session, "epoch=5", 0},
+		{[]string{"state", "s1", "roots"}, "GET " + path + "state/roots", "", `{"roots":[{"alias":"@db","access":"ro"}]}`, "@db", 0},
+		{[]string{"state", "sql", "s1", "--db", "main", "select 1"}, "POST " + path + "state/sql", `"db_path":"main","query":"select 1"`, `{"rows":[{"id":9007199254740993}]}`, "9007199254740993", 0},
+		{[]string{"fixture", "apply", "empty", "--params", `{"n":1}`}, "POST " + path + "fixture", `"params":{"n":1}`, `{"applied":true}`, "applied", 0},
+		{[]string{"fixture", "verify", "empty"}, "POST " + path + "fixture", `"operation":"verify"`, `{"applied":true,"verified":false}`, "verified", 2},
+		{[]string{"clock", "freeze", "2026-01-01T00:00:00Z"}, "POST " + path + "clock", `"scope":"application"`, `{"current_time":"2026-01-01T00:00:00Z"}`, "2026", 0},
+		{[]string{"clock", "advance", "1h"}, "POST " + path + "clock", `"advance_ms":3600000`, `{"current_time":"2026-01-01T01:00:00Z"}`, "01:00", 0},
+		{[]string{"--json", "proc"}, "GET " + path + "proc", "", `{"app_id":"demo","members":[]}`, `{"app_id":"demo","members":[]}`, 0},
+		{[]string{"share", "s1", "--mode", "interactive", "--ttl", "2h"}, "POST " + path + "share", `"mode":"interactive","ttl_seconds":7200`, `{"lan_url":"http://test/share"}`, "http://test/share", 0},
+		{[]string{"share", "--stop"}, "DELETE " + path + "share", "", "", "OK", 0},
+		{[]string{"preview"}, "GET /v1/sessions", "", "[" + session + "]", "http://test/preview", 0},
+		{[]string{"preview", "--focus"}, "POST " + path + "preview/focus", "", "", "OK", 0},
+		{[]string{"control", "resync"}, "POST " + path + "control", `"target_owner":"RESYNC_UI"`, session, "s1", 0},
+		{[]string{"down"}, "POST " + path + "down", "", "", "OK", 0},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				data, _ := io.ReadAll(r.Body)
+				if got := r.Method + " " + r.RequestURI; got != tc.route || !strings.Contains(string(data), tc.body) {
+					t.Errorf("unexpected request %s %s", got, data)
+				}
+				if r.URL.Path == path+"do" && (!bytes.Contains(data, []byte(`"action_id":"`)) || !bytes.Contains(data, []byte(`"session_id":"s1"`))) {
+					t.Errorf("batch %s", data)
+				}
+				if tc.reply == "" {
+					w.WriteHeader(204)
+					return
+				}
+				fmt.Fprint(w, tc.reply)
+			}))
+			defer srv.Close()
+			t.Setenv("CLIVM_HOST", srv.URL)
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), tc.args, strings.NewReader("steps:\n  - action:\n      kind: tap\n      target: {ref: '@e1'}"), &stdout, &stderr)
+			if code != tc.code || !strings.Contains(stdout.String(), tc.output) || stderr.Len() != 0 {
+				t.Errorf("code %d stdout=%s stderr=%s", code, &stdout, &stderr)
+			}
+		})
+	}
+	if _, err := os.Stat(".clivm/current_session"); !os.IsNotExist(err) {
+		t.Fatal("binding not cleared")
+	}
+}
+
+func TestInvalidCommands(t *testing.T) {
+	t.Setenv("CLIVM_SESSION", "s")
+	t.Setenv("CLIVM_SOCKET", "")
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("unexpected RPC") }))
+	defer server.Close()
+	t.Setenv("CLIVM_HOST", server.URL)
+	for _, args := range []string{"act type @e1", "act tap", "act key enter --wait until", "act back --key Enter", "act swipe a b", "act swipe --to 1,2", "act scroll --ref @e1", "clock advance today", "clock freeze now", "state sql", "fixture apply abc --params bad", "share --mode typo", "reset bad", "do -", "deploy --bad"} {
+		var stderr bytes.Buffer
+		if code := run(t.Context(), append([]string{"--json"}, strings.Fields(args)...), strings.NewReader(""), io.Discard, &stderr); code != 1 || !json.Valid(stderr.Bytes()) {
+			t.Errorf("%q: %d %s", args, code, &stderr)
+		}
+	}
+}
+
+func TestOfflineCommands(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	t.Setenv("HOME", root)
+	t.Setenv("CLIVM_HOST_CONFIG", root+"/host.json")
+	t.Setenv("CLIVM_OPENHARMONY_DIR", root+"/ohos")
+	t.Setenv("PATH", root)
+	t.Setenv("ANDROID_HOME", root)
+	t.Setenv("ANDROID_SDK_ROOT", root)
+	t.Setenv("CLIVM_SOCKET", root+"/missing.sock")
+	t.Setenv("CLIVM_SESSION", "stale")
+	for _, tc := range []struct {
+		args string
+		want string
+		code int
+	}{
+		{"doctor --target harmonyos", "clivm setup --target harmonyos", 0},
+		{"doctor --json --target harmonyos", `"status":"missing"`, 0},
+		{"--json setup --dry-run --target harmonyos", `"dry_run":true`, 0},
+		{"setup --target harmonyos --dir here --dry-run --from-emulator-zip img --from-sdk-archive sdk --force", "Use img", 0},
+		{"doctor --session stale", "", 1},
+		{"setup --dry-run", "Setup all (dry run)", 0},
+		{"setup --target all --dry-run --download", "oniro_emulator", 0},
+		{"setup --target android --avd Phone --dry-run", "Phone", 0},
+		{"doctor --target bad", "", 1},
+	} {
+		var out, stderr bytes.Buffer
+		code := run(t.Context(), strings.Fields(tc.args), strings.NewReader(""), &out, &stderr)
+		if code != tc.code || !strings.Contains(out.String(), tc.want) {
+			t.Errorf("%s = %d, %s %s", tc.args, code, &out, &stderr)
+		}
+	}
+	if entries, err := os.ReadDir(root); err != nil || len(entries) > 0 {
+		t.Fatal("offline command wrote files", entries, err)
+	}
+}
+
+func TestTemplateMediaCommands(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	t.Setenv("HOME", root)
+	t.Setenv("CLIVM_HOST_CONFIG", root+"/host.json")
+	t.Setenv("PATH", root)
+	for _, tc := range []struct{ target, kind string }{{"windows", "iso"}, {"macos", "ipsw"}} {
+		empty := []string{"template", "build", "--name", "empty", "--target", tc.target, "--from-" + tc.kind, "", "--out", root}
+		if run(t.Context(), empty, nil, io.Discard, io.Discard) != 1 {
+			t.Fatal("accepted empty media path")
+		}
+		path := "input." + tc.kind
+		if err := os.WriteFile(path, []byte("media"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{
+			{"template", "build", "--name", tc.target, "--target", tc.target, "--from-" + tc.kind, path, "--out", root},
+			{"template", "inspect", tc.target, "--dir", root, "--json"},
+		} {
+			var out, stderr bytes.Buffer
+			if code := run(t.Context(), args, nil, &out, &stderr); code != 0 || !strings.Contains(out.String(), tc.kind) || !strings.Contains(out.String(), "Boot") && !strings.Contains(out.String(), "Restore") {
+				t.Fatalf("%v = %d %s %s", args, code, &out, &stderr)
+			}
+		}
+	}
+}

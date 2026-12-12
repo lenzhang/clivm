@@ -1,0 +1,262 @@
+// Package client implements the clivmd HTTP API over Unix sockets and TCP.
+package client
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"clivm/internal/adapters"
+	p "clivm/internal/protocol"
+)
+
+type Client struct {
+	base string
+	http *http.Client
+}
+
+// New uses an explicit socket first, then an explicit host, then the
+// default user socket. Start only during dialing, before any request bytes are sent.
+func New() *Client {
+	socket, host := os.Getenv(p.EnvSocketPath), os.Getenv(p.EnvDaemonURL)
+	if home, err := os.UserHomeDir(); err == nil {
+		if strings.HasPrefix(socket, "~/") {
+			socket = filepath.Join(home, socket[2:])
+		}
+		if socket == "" && host == "" {
+			socket = filepath.Join(home, ".clivm", "clivmd.sock")
+		}
+	}
+	if host == "" {
+		host = fmt.Sprintf("http://127.0.0.1:%d", p.DefaultHTTPPort)
+	}
+	tr := &http.Transport{}
+	if socket != "" {
+		host = "http://unix"
+		tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			conn, err := dialSocket(ctx, socket)
+			if !missingSocket(err) || !mayStart(socket) {
+				return conn, err
+			}
+			if err := EnsureDaemon(ctx, socket); err != nil {
+				return nil, err
+			}
+			return dialSocket(ctx, socket)
+		}
+	}
+	return &Client{strings.TrimRight(host, "/"), &http.Client{Transport: tr, Timeout: 2 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+}
+
+type HTTPError struct {
+	Status int
+	p.APIError
+}
+
+func (e *HTTPError) Error() string {
+	return fmt.Sprintf("daemon HTTP %d %s: %s", e.Status, e.Code, e.Message)
+}
+
+func call[T any](ctx context.Context, c *Client, method, sid, route string, in any) (T, error) {
+	var out T
+	path := route
+	if !strings.HasPrefix(route, "/") {
+		if err := validateSession(sid); err != nil {
+			return out, err
+		}
+		path = p.RouteSessionByID + url.PathEscape(sid)
+		if route != "" {
+			path += "/" + route
+		}
+	}
+	var body io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return out, err
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
+	if err != nil {
+		return out, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return out, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		e := &HTTPError{Status: resp.StatusCode}
+		_ = json.Unmarshal(data, &e.APIError)
+		if e.Message == "" {
+			e.Message = strings.TrimSpace(string(data))
+		}
+		return out, e
+	}
+	dec := json.NewDecoder(resp.Body)
+	dec.UseNumber()
+	if err := dec.Decode(&out); err != nil {
+		if err == io.EOF && (route == p.SubDown || route == p.SubPreviewFocus || method == "DELETE") {
+			return out, nil
+		}
+		return out, fmt.Errorf("%s response: %w", path, err)
+	}
+	return out, nil
+}
+
+type StateRootsResponse struct {
+	SessionID string                   `json:"session_id,omitempty"`
+	Roots     []adapters.StateRootInfo `json:"roots"`
+}
+
+func (c *Client) Health(ctx context.Context) (json.RawMessage, error) {
+	return call[json.RawMessage](ctx, c, "GET", "", p.RouteHealth, nil)
+}
+
+func (c *Client) Sessions(ctx context.Context) ([]p.SessionInfo, error) {
+	return call[[]p.SessionInfo](ctx, c, "GET", "", p.RouteSessions, nil)
+}
+
+func (c *Client) Up(ctx context.Context, in p.UpRequest) (p.SessionInfo, error) {
+	return call[p.SessionInfo](ctx, c, "POST", "", p.RouteSessions, in)
+}
+
+func (c *Client) Session(ctx context.Context, sid string) (p.SessionInfo, error) {
+	return call[p.SessionInfo](ctx, c, "GET", sid, "", nil)
+}
+
+func (c *Client) Capabilities(ctx context.Context, sid string) (p.CapabilityReport, error) {
+	return call[p.CapabilityReport](ctx, c, "GET", sid, p.SubCapabilities, nil)
+}
+
+func (c *Client) UI(ctx context.Context, sid string, in p.UIQuery) (p.UISnapshot, error) {
+	return call[p.UISnapshot](ctx, c, "POST", sid, p.SubUI, in)
+}
+
+func (c *Client) Act(ctx context.Context, sid string, in p.ActionRequest) (p.ActionResult, error) {
+	in.SessionID = sid
+	return call[p.ActionResult](ctx, c, "POST", sid, p.SubAct, in)
+}
+
+func (c *Client) Do(ctx context.Context, sid string, in p.BatchRequest) (p.BatchResult, error) {
+	in.SessionID = sid
+	return call[p.BatchResult](ctx, c, "POST", sid, p.SubDo, in)
+}
+
+func (c *Client) Events(ctx context.Context, sid string, since uint64) (p.EventsResponse, error) {
+	return call[p.EventsResponse](ctx, c, "GET", sid, p.SubEvents+"?since="+strconv.FormatUint(since, 10), nil)
+}
+
+func (c *Client) Deploy(ctx context.Context, sid string, in p.DeployRequest) (p.DeployResponse, error) {
+	return call[p.DeployResponse](ctx, c, "POST", sid, p.SubDeploy, in)
+}
+
+func (c *Client) Reset(ctx context.Context, sid string, in p.ResetRequest) (p.SessionInfo, error) {
+	return call[p.SessionInfo](ctx, c, "POST", sid, p.SubReset, in)
+}
+
+func (c *Client) StateRoots(ctx context.Context, sid string) (StateRootsResponse, error) {
+	return call[StateRootsResponse](ctx, c, "GET", sid, p.SubStateRoots, nil)
+}
+
+func (c *Client) StateSQL(ctx context.Context, sid string, in p.SQLQueryRequest) (p.SQLQueryResponse, error) {
+	return call[p.SQLQueryResponse](ctx, c, "POST", sid, p.SubStateSQL, in)
+}
+
+func (c *Client) Fixture(ctx context.Context, sid string, in p.FixtureRequest) (p.FixtureResponse, error) {
+	return call[p.FixtureResponse](ctx, c, "POST", sid, p.SubFixture, in)
+}
+
+func (c *Client) Clock(ctx context.Context, sid string, in p.ClockRequest) (p.ClockResponse, error) {
+	return call[p.ClockResponse](ctx, c, "POST", sid, p.SubClock, in)
+}
+
+func (c *Client) Proc(ctx context.Context, sid string) (p.ProcessGroupStatus, error) {
+	return call[p.ProcessGroupStatus](ctx, c, "GET", sid, p.SubProc, nil)
+}
+
+func (c *Client) Share(ctx context.Context, sid string, in p.ShareRequest) (p.ShareLease, error) {
+	return call[p.ShareLease](ctx, c, "POST", sid, p.SubShare, in)
+}
+
+func (c *Client) StopShare(ctx context.Context, sid string) (json.RawMessage, error) {
+	return call[json.RawMessage](ctx, c, "DELETE", sid, p.SubShare, nil)
+}
+
+func (c *Client) Control(ctx context.Context, sid string, in p.ControlRequest) (p.SessionInfo, error) {
+	return call[p.SessionInfo](ctx, c, "POST", sid, p.SubControl, in)
+}
+
+func (c *Client) PreviewFocus(ctx context.Context, sid string) (json.RawMessage, error) {
+	return call[json.RawMessage](ctx, c, "POST", sid, p.SubPreviewFocus, struct{}{})
+}
+
+func (c *Client) Down(ctx context.Context, sid string) (json.RawMessage, error) {
+	return call[json.RawMessage](ctx, c, "POST", sid, p.SubDown, struct{}{})
+}
+
+func (c *Client) Screenshot(ctx context.Context, sid string, som bool) (p.ScreenshotResponse, error) {
+	return call[p.ScreenshotResponse](ctx, c, "GET", sid, p.SubScreenshot+"?som="+strconv.FormatBool(som), nil)
+}
+
+func (c *Client) RecordStart(ctx context.Context, sid string, in p.RecordStartRequest) (p.RecordStartResponse, error) {
+	return call[p.RecordStartResponse](ctx, c, "POST", sid, p.SubRecordStart, in)
+}
+
+func (c *Client) RecordStop(ctx context.Context, sid string, in p.RecordStopRequest) (p.RecordStopResponse, error) {
+	return call[p.RecordStopResponse](ctx, c, "POST", sid, p.SubRecordStop, in)
+}
+
+func (c *Client) NetStatus(ctx context.Context, sid string) (p.NetStatusResponse, error) {
+	return call[p.NetStatusResponse](ctx, c, "GET", sid, p.SubNetStatus, nil)
+}
+
+func (c *Client) NetMock(ctx context.Context, sid string, in p.NetMockRequest) (p.NetStatusResponse, error) {
+	return call[p.NetStatusResponse](ctx, c, "POST", sid, p.SubNetMock, in)
+}
+
+func (c *Client) NetClear(ctx context.Context, sid string) (p.NetStatusResponse, error) {
+	return call[p.NetStatusResponse](ctx, c, "POST", sid, p.SubNetClear, struct{}{})
+}
+
+func (c *Client) NetThrottle(ctx context.Context, sid string, in p.NetThrottleRequest) (p.NetStatusResponse, error) {
+	return call[p.NetStatusResponse](ctx, c, "POST", sid, p.SubNetThrottle, in)
+}
+
+func (c *Client) NetRecord(ctx context.Context, sid string, in p.NetCassetteRequest) (p.NetStatusResponse, error) {
+	return call[p.NetStatusResponse](ctx, c, "POST", sid, p.SubNetRecord, in)
+}
+
+func (c *Client) NetReplay(ctx context.Context, sid string, in p.NetCassetteRequest) (p.NetStatusResponse, error) {
+	return call[p.NetStatusResponse](ctx, c, "POST", sid, p.SubNetReplay, in)
+}
+
+func (c *Client) NetTraces(ctx context.Context, sid string, since uint64) (p.NetTracesResponse, error) {
+	return call[p.NetTracesResponse](ctx, c, "GET", sid, p.SubNetTraces+"?since="+strconv.FormatUint(since, 10), nil)
+}
+
+func (c *Client) ExportShareRepro(ctx context.Context, sid string) (p.ShareReproResponse, error) {
+	return call[p.ShareReproResponse](ctx, c, "GET", sid, p.SubShareRepro, nil)
+}
+
+func (c *Client) ClearShareRepro(ctx context.Context, sid string) (p.ShareReproResponse, error) {
+	return call[p.ShareReproResponse](ctx, c, "POST", sid, p.SubShareReproClear, struct{}{})
+}
+
+func (c *Client) SaveWarmSnapshot(ctx context.Context, sid string, in p.WarmSnapshotRequest) (p.WarmSnapshotResponse, error) {
+	return call[p.WarmSnapshotResponse](ctx, c, "POST", sid, p.SubWarm, in)
+}

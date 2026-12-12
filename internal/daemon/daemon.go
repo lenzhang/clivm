@@ -1,0 +1,362 @@
+// Package daemon owns runtime leases and serializes changes to each session.
+package daemon
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"clivm/internal/adapters"
+	"clivm/internal/engine"
+	p "clivm/internal/protocol"
+	"clivm/internal/providers"
+	"clivm/internal/vision"
+)
+
+type ShareProvider interface {
+	StartShare(ctx context.Context, sess p.SessionInfo, adapter adapters.DeviceAdapter, cfg p.ShareConfig, onControl func(p.ControlOwner) error) (*p.ShareLease, error)
+	StopShare(ctx context.Context, sessionID string) error
+}
+
+type RuntimeFactory func() providers.RuntimeProvider
+type DeviceFactory func(context.Context, *providers.InstanceHandle) (adapters.DeviceAdapter, error)
+type AppFactory func(context.Context, *providers.InstanceHandle) (adapters.AppAdapter, error)
+
+// Registry entries are tried in registration order when no provider is specified.
+type Registry struct {
+	entries []factories
+	Share   ShareProvider
+}
+type factories struct {
+	runtime RuntimeFactory
+	device  DeviceFactory
+	app     AppFactory
+}
+
+func (r *Registry) Register(runtime RuntimeFactory, device DeviceFactory, app AppFactory) {
+	r.entries = append(r.entries, factories{runtime, device, app})
+}
+
+type Daemon struct {
+	registry   Registry
+	mu         sync.Mutex
+	sessions   map[string]*session
+	ctx        context.Context
+	cancel     context.CancelFunc
+	wg         sync.WaitGroup
+	cleanupErr error
+}
+
+type session struct {
+	// ops serializes RPCs. Share callbacks take only mu, so Start/StopShare
+	// can call back synchronously while the RPC retains lifecycle ownership.
+	generation atomic.Uint64
+	ops        sync.Mutex
+	mu         sync.Mutex
+	info       p.SessionInfo
+	provider   providers.RuntimeProvider
+	device     adapters.DeviceAdapter
+	app        adapters.AppAdapter
+	exec       *engine.Executor
+	share      ShareProvider
+	stream     *sharedDevice
+	recorder   *vision.SessionRecorder
+	network    sessionNetwork
+	ctx        context.Context
+	cancel     context.CancelFunc
+	done       chan struct{}
+	err        error
+}
+
+func New(registry Registry) *Daemon {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Daemon{registry: registry, sessions: make(map[string]*session), ctx: ctx, cancel: cancel}
+}
+
+func (d *Daemon) Close() error {
+	d.mu.Lock()
+	d.cancel()
+	d.mu.Unlock()
+	d.wg.Wait()
+	return d.cleanupErr
+}
+
+func recipeFor(req p.UpRequest) (p.EnvironmentRecipe, error) {
+	var r p.EnvironmentRecipe
+	if req.Recipe != nil {
+		r = *req.Recipe
+	} else if req.RecipePath != "" {
+		f, err := os.Open(req.RecipePath)
+		if err != nil {
+			return r, err
+		}
+		defer f.Close()
+		if err = json.NewDecoder(f).Decode(&r); err != nil {
+			return r, fmt.Errorf("provide a decoded recipe or JSON recipe path: %w", err)
+		}
+	}
+	if req.Name != "" {
+		r.Name = req.Name
+	}
+	if req.Target != "" {
+		r.Target = req.Target
+	}
+	if req.AppID != "" {
+		r.AppID = req.AppID
+	}
+	if req.ArtifactPath != "" {
+		r.ArtifactPath = req.ArtifactPath
+	}
+	if req.LeaseTTLSeconds != 0 {
+		r.LeaseTTLSeconds = req.LeaseTTLSeconds
+	}
+	r.RequireCapabilities = slices.Concat(r.RequireCapabilities, req.RequireCapabilities)
+	return r, nil
+}
+
+func ttl(seconds int) (time.Duration, error) {
+	if seconds == 0 {
+		return 2 * time.Hour, nil
+	}
+	if seconds < 0 || int64(seconds) > int64((1<<63-1)/time.Second) {
+		return 0, invalid("invalid TTL")
+	}
+	return time.Duration(seconds) * time.Second, nil
+}
+
+func (d *Daemon) Up(parent context.Context, req p.UpRequest) (p.SessionInfo, error) {
+	d.mu.Lock()
+	if err := d.ctx.Err(); err != nil {
+		d.mu.Unlock()
+		return p.SessionInfo{}, err
+	}
+	d.wg.Add(1)
+	d.mu.Unlock()
+	defer d.wg.Done()
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	stop := context.AfterFunc(d.ctx, cancel)
+	defer stop()
+	recipe, err := recipeFor(req)
+	if err != nil {
+		return p.SessionInfo{}, err
+	}
+	duration, err := ttl(recipe.LeaseTTLSeconds)
+	if err != nil {
+		return p.SessionInfo{}, err
+	}
+	for _, f := range d.registry.entries {
+		provider := f.runtime()
+		if req.Provider != "" && req.Provider != provider.Name() {
+			continue
+		}
+		targets := provider.SupportedTargets()
+		if recipe.Target == "" && len(targets) > 0 {
+			recipe.Target = targets[0]
+		}
+		if !slices.Contains(targets, recipe.Target) {
+			continue
+		}
+		spec := providers.InstanceSpec{InstanceID: rand.Text(), Recipe: recipe, Headless: req.Headless == nil || *req.Headless}
+		s := &session{provider: provider, share: d.registry.Share, done: make(chan struct{})}
+		identity := p.IdentityTuple{SessionID: rand.Text(), InstanceID: spec.InstanceID, EnvironmentID: recipe.Name}
+		if identity.EnvironmentID == "" {
+			identity.EnvironmentID = rand.Text()
+		}
+		s.info = p.SessionInfo{Identity: identity, Phase: p.PhaseAllocating, Target: recipe.Target, Provider: provider.Name(), Execution: provider.ExecutionKind(), AppID: recipe.AppID, ControlOwner: p.OwnerAgentControl, CreatedAt: time.Now()}
+		if err = s.allocate(ctx, spec, f); err != nil {
+			return p.SessionInfo{}, errors.Join(err, s.destroy())
+		}
+		d.mu.Lock()
+		if ctx.Err() != nil || d.ctx.Err() != nil {
+			d.mu.Unlock()
+			return p.SessionInfo{}, errors.Join(context.Canceled, s.destroy())
+		}
+		s.info.ExpiresAt = time.Now().Add(duration)
+		s.ctx, s.cancel = context.WithDeadline(d.ctx, s.info.ExpiresAt)
+		d.sessions[identity.SessionID] = s
+		info := s.info
+		d.wg.Add(1)
+		go d.reap(s, identity.SessionID)
+		d.mu.Unlock()
+		return info, nil
+	}
+	return p.SessionInfo{}, unsupported("no registered provider for requested target")
+}
+
+func (s *session) allocate(ctx context.Context, spec providers.InstanceSpec, f factories) error {
+	handle, err := s.provider.Create(ctx, spec)
+	if handle != nil && handle.InstanceID != "" {
+		s.info.Identity.InstanceID = handle.InstanceID
+	}
+	if err != nil {
+		return err
+	}
+	if handle == nil {
+		return errors.New("provider returned no handle")
+	}
+	if err = s.provider.Start(ctx, s.info.Identity.InstanceID); err != nil {
+		return err
+	}
+	s.device, err = f.device(ctx, handle)
+	if err != nil {
+		return err
+	}
+	if s.device == nil {
+		return errors.New("missing device adapter")
+	}
+	s.device = withHybrid(s.device, spec.Recipe)
+	if f.app != nil {
+		s.app, err = f.app(ctx, handle)
+		if err != nil {
+			return err
+		}
+	}
+	s.newEpoch()
+	if err = s.restoreBarrier(ctx, spec.Recipe.ArtifactPath); err != nil {
+		return err
+	}
+	if len(spec.Recipe.RequireCapabilities) > 0 {
+		caps := s.capabilities(ctx).Capabilities
+		for _, name := range spec.Recipe.RequireCapabilities {
+			if caps[name].Status != p.CapAvailable {
+				return unsupported("required capability unavailable: " + name)
+			}
+		}
+	}
+	if name := spec.Recipe.DefaultFixture; name != "" {
+		if !s.bridge(ctx) {
+			return unsupported("fixture requires app bridge")
+		}
+		return s.app.ApplyFixture(ctx, name, nil)
+	}
+	return nil
+}
+
+func (s *session) newEpoch() {
+	s.info.Identity.Epoch = s.generation.Add(1)
+	s.info.Phase = p.PhaseNewEpoch
+	s.info.UIRevision++
+	s.info.EventCursor = 0
+	s.info.AppPID = 0
+	s.exec = engine.NewExecutor(&s.info, s.device, s.app)
+}
+
+const maxClockSkewMS = 1000
+
+func (s *session) restoreBarrier(ctx context.Context, artifact string) error {
+	r, err := s.provider.VerifyRestoreBarrier(ctx, s.info.Identity.InstanceID)
+	if err != nil {
+		return err
+	}
+	if r.FailureReason != "" {
+		return errors.New(r.FailureReason)
+	}
+	if !r.ChannelOK {
+		return errors.New("control channel disconnected")
+	}
+	s.info.Phase = p.PhaseChannelReconnected
+	if r.ClockSkewMS < -maxClockSkewMS || r.ClockSkewMS > maxClockSkewMS {
+		return fmt.Errorf("clock skew %d ms", r.ClockSkewMS)
+	}
+	s.info.ClockSkewMS = r.ClockSkewMS
+	s.info.Phase = p.PhaseClockSyncVerified
+	if !r.NetworkResetOK {
+		return errors.New("network reset failed")
+	}
+	s.info.Phase = p.PhaseNetworkReset
+	if !r.GraphicsCanaryOK {
+		return errors.New("graphics canary failed")
+	}
+	frame, err := s.device.CaptureFrame(ctx, s.info.Identity.Epoch)
+	if err != nil {
+		return err
+	}
+	if frame == nil || len(frame.Data) == 0 || frame.Epoch != 0 && frame.Epoch != s.info.Identity.Epoch {
+		return errors.New("empty or stale graphics canary")
+	}
+	s.info.Phase = p.PhaseGraphicsCanaryOK
+	if artifact != "" {
+		if _, err = s.deploy(ctx, p.DeployRequest{ArtifactPath: artifact, Mode: p.DeployUpgrade, AppID: s.info.AppID}); err != nil {
+			return err
+		}
+	}
+	if s.info.AppID != "" && s.info.AppPID == 0 {
+		s.info.AppPID, err = s.device.LaunchApp(ctx, s.info.AppID)
+		if err != nil {
+			return err
+		}
+	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	s.info.Phase = p.PhaseAppReady
+	s.info.Phase = p.PhaseLeased
+	return nil
+}
+
+func (s *session) reset(ctx context.Context, req p.ResetRequest) (p.SessionInfo, error) {
+	if err := s.stopShare(ctx); err != nil {
+		return s.info, err
+	}
+	s.discardRecording()
+	s.newEpoch()
+	s.info.ControlOwner = p.OwnerAgentControl
+	if req.Scope == "" {
+		req.Scope = p.ResetDevice
+	}
+	err := s.provider.Reset(ctx, s.info.Identity.InstanceID, req.Scope)
+	if err == nil {
+		err = s.restoreBarrier(ctx, "")
+	}
+	if err != nil {
+		s.info.Phase = p.PhaseFailed
+		s.cancel()
+	}
+	return s.info, err
+}
+
+// A monotonic deadline also interrupts an in-flight wait. Destruction always
+// gets a fresh context, independent of the expired lease or lost HTTP client.
+func (d *Daemon) reap(s *session, id string) {
+	defer d.wg.Done()
+	<-s.ctx.Done()
+	s.ops.Lock()
+	s.mu.Lock()
+	s.info.Phase = p.PhaseReleased
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	err := s.stopShare(ctx)
+	cancel()
+	s.discardRecording()
+	if s.network.gate != nil {
+		err = errors.Join(err, s.network.gate.Close())
+	}
+	s.err = errors.Join(err, s.destroy())
+	s.mu.Unlock()
+	s.ops.Unlock()
+	d.mu.Lock()
+	d.cleanupErr = errors.Join(d.cleanupErr, s.err)
+	delete(d.sessions, id)
+	close(s.done)
+	d.mu.Unlock()
+}
+
+func (s *session) destroy() error {
+	var err error
+	for range 3 {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err = s.provider.Destroy(ctx, s.info.Identity.InstanceID)
+		cancel()
+		if err == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("destroy instance %s: %w", s.info.Identity.InstanceID, err)
+}

@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>CLIVM · Guest preview</title>
+<style>
+  * {box-sizing:border-box}
+  body {margin:0;background:#0d1016;color:#e8eef6;font:14px system-ui,sans-serif;
+    height:100vh;height:100dvh;display:grid;grid-template-rows:auto 1fr auto;color-scheme:dark}
+  header,footer,form {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  header,footer {padding:14px clamp(14px,3vw,36px);background:#141922}
+  header {border-bottom:1px solid #282f3b}
+  strong {letter-spacing:.14em;font-size:16px}
+  strong::before {content:"";display:inline-block;width:10px;height:10px;
+    background:#68e2be;border-radius:3px;transform:rotate(45deg);margin-right:10px}
+  code {color:#acb9cd;font:12px ui-monospace,monospace}
+  #role {border:1px solid #404958;padding:5px 8px;border-radius:6px}
+  #fps {margin-left:auto}
+  button,input {font:inherit;border-radius:8px;padding:9px 15px}
+  button {background:#68e2be;color:#0b231d;font-weight:650;cursor:pointer;border:0}
+  #export:not([hidden]) {display:inline-flex;align-items:center;gap:9px;border:1px solid #387d6b;
+    color:#68e2be;border-radius:8px;padding:7px 12px;text-decoration:none;font-weight:600}
+  #export:hover {background:#1b3637}
+  #export[aria-disabled=true] {pointer-events:none;opacity:.55}
+  #steps {background:#203e40;padding:2px 7px;border-radius:14px;font:12px ui-monospace,monospace}
+  :disabled {opacity:.48;cursor:default}
+  main {display:grid;place-items:center;min-height:0;min-width:0;position:relative;margin:16px}
+  img {position:absolute;max-width:100%;max-height:100%;user-select:none;
+    border-radius:5px;box-shadow:0 6px 32px #0006;outline-offset:4px}
+  img:focus-visible {outline:2px solid #68e2be}
+  body.control img {touch-action:none;cursor:crosshair}
+  body.control #role {color:#68e2be;border-color:#387d6b}
+  footer {border-top:1px solid #282f3b;color:#adbbd1;font-size:13px}
+  form {flex:1;max-width:440px;margin-left:auto;flex-wrap:nowrap}
+  input {background:#0d1016;border:1px solid #394456;min-width:0;flex:1}
+  [hidden] {display:none}
+  @media(max-width:640px) {header,footer {gap:8px;padding:10px 12px} code {font-size:10px}
+    main {margin:8px} form {flex-basis:100%;max-width:none} input {font-size:16px}}
+</style>
+<header>
+  <strong>CLIVM</strong>
+  <code id="owner"></code><code id="role">HUMAN_VIEW_ONLY</code>
+  <code id="fps">0 FPS</code>
+  <a id="export" hidden download="bug-repro.yaml" aria-disabled="true">Export Repro (clivm do)
+    <span id="steps" aria-live="polite">0</span></a>
+  <button id="toggle" disabled>Take Over</button>
+</header>
+<main>
+  <span id="waiting">Waiting for guest screen…</span>
+  <img id="guest" hidden draggable="false" tabindex="0" alt="Live guest screen">
+</main>
+<footer>
+  <span id="status" role="status">Connecting…</span>
+  <form id="typing" hidden>
+    <input aria-label="Guest text" placeholder="Send text to guest" maxlength="2048" autocomplete="off" required>
+    <button>Send</button>
+  </form>
+</footer>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const guest = $('guest'), toggle = $('toggle'), note = $('status'), typing = $('typing');
+const endpoint = path => location.pathname + '/' + path + location.search;
+const stream = new EventSource(endpoint('stream'));
+let viewer, interactive, controlling = false, frames = 0, width, height, pointer;
+let queue = [], sending = false;
+stream.addEventListener('hello', e => {
+  const hello = JSON.parse(e.data);
+  viewer = hello.viewer;
+  interactive = hello.mode === 'interactive';
+  toggle.hidden = $('export').hidden = !interactive;
+});
+stream.addEventListener('state', e => {
+  const {owner, role, steps} = JSON.parse(e.data);
+  $('steps').textContent = steps;
+  $('export').setAttribute('aria-disabled', String(!steps));
+  if (steps) $('export').href = endpoint('repro.yaml');
+  else $('export').removeAttribute('href');
+  const hadControl = controlling;
+  $('owner').textContent = owner;
+  $('role').textContent = role;
+  controlling = role === 'HUMAN_CONTROL';
+  const busy = owner === 'HUMAN_CONTROL' && !controlling;
+  toggle.disabled = !interactive || busy;
+  toggle.textContent = controlling ? 'Release' : 'Take Over';
+  document.body.classList.toggle('control', controlling);
+  typing.hidden = !controlling;
+  if (controlling) {
+    if (!hadControl) guest.focus();
+    note.textContent = 'Inputs are recorded for share viewers. Use test data only.';
+  } else {
+    queue = [];
+    pointer = null;
+    note.textContent = busy ? 'Another viewer has control.' : 'Viewing the guest screen.';
+  }
+});
+const types = {jpeg:'jpeg', png:'png', webp:'webp', svg:'svg+xml'};
+stream.addEventListener('frame', e => {
+  const frame = JSON.parse(e.data);
+  if (!Object.hasOwn(types, frame.format)) return;
+  width = frame.width;
+  height = frame.height;
+  guest.src = 'data:image/' + types[frame.format] + ';base64,' + frame.data;
+});
+guest.onload = () => {
+  guest.hidden = false;
+  $('waiting').hidden = true;
+  frames++;
+};
+setInterval(() => { $('fps').textContent = frames + ' FPS'; frames = 0; }, 1000);
+stream.onerror = () => {
+  controlling = false;
+  queue = [];
+  viewer = pointer = null;
+  toggle.disabled = typing.hidden = guest.hidden = true;
+  document.body.classList.remove('control');
+  $('role').textContent = 'OFFLINE';
+  $('owner').textContent = '';
+  $('waiting').hidden = false;
+  note.textContent = stream.readyState === EventSource.CLOSED ?
+    'Share unavailable or full. Reload to retry.' : 'Reconnecting…';
+};
+window.addEventListener('pagehide', () => stream.close());
+
+// Keep down / move / up and keyboard events ordered even on slow links.
+async function send(path, body) {
+  if (!viewer || (path === 'input' && !controlling)) return;
+  if (body.kind === 'pointer_move' && queue.at(-1)?.body.kind === body.kind) queue.pop();
+  queue.push({path, body});
+  if (sending) return;
+  sending = true;
+  try {
+    while (queue.length) {
+      const next = queue.shift();
+      const response = await fetch(endpoint(next.path), {
+        method:'POST', headers:{'Content-Type':'application/json','X-Clivm-Viewer':viewer},
+        body:JSON.stringify(next.body)
+      });
+      if (!response.ok) throw Error('Guest request declined (' + response.status + ').');
+    }
+  } catch (err) {
+    queue = [];
+    note.textContent = err.message;
+  } finally {
+    sending = false;
+  }
+}
+toggle.onclick = () => send('control', {target_owner:controlling ? 'AGENT_CONTROL' : 'HUMAN_CONTROL'});
+function point(e) {
+  const box = guest.getBoundingClientRect();
+  const pixel = (ratio, size) => Math.max(0, Math.min(size - 1, Math.floor(ratio * size)));
+  return {x:pixel((e.clientX-box.left)/box.width, width || guest.naturalWidth),
+          y:pixel((e.clientY-box.top)/box.height, height || guest.naturalHeight)};
+}
+guest.onpointerdown = e => {
+  if (!controlling || !e.isPrimary) return;
+  guest.focus();
+  pointer = e.pointerId;
+  guest.setPointerCapture(pointer);
+  send('input', {kind:'pointer_down', ...point(e), button:e.button});
+};
+guest.onpointermove = e => {
+  if (pointer === e.pointerId) send('input', {kind:'pointer_move', ...point(e)});
+};
+guest.onpointerup = guest.onpointercancel = e => {
+  if (pointer !== e.pointerId) return;
+  pointer = null;
+  send('input', {kind:'pointer_up', ...point(e), button:e.button});
+};
+guest.oncontextmenu = e => e.preventDefault();
+guest.addEventListener('wheel', e => {
+  if (!controlling) return;
+  e.preventDefault();
+  send('input', {kind:'wheel', ...point(e), delta_x:Math.round(e.deltaX), delta_y:Math.round(e.deltaY)});
+}, {passive:false});
+guest.onkeydown = e => {
+  if (!controlling || e.metaKey || e.ctrlKey || e.altKey || e.isComposing ||
+      ['Tab','Shift','Alt','Control','Meta'].includes(e.key)) return;
+  e.preventDefault();
+  send('input', e.key.length === 1 ? {kind:'text', text:e.key} : {kind:'key', key:e.key});
+};
+typing.onsubmit = e => {
+  e.preventDefault();
+  send('input', {kind:'text', text:typing.elements[0].value});
+  typing.reset();
+  guest.focus();
+};
+</script>
+</html>

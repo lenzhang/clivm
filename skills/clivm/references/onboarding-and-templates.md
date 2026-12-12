@@ -1,0 +1,91 @@
+# Prepare a repeatable guest
+
+## Prepare the daemon host
+
+When `clivm up` reports a missing runtime or template, run `clivm doctor`
+on the machine running `clivmd`. Use `clivm doctor --json` to read each
+target's missing items and suggested command. Preview with
+`clivm setup --dry-run`. Plain `clivm setup` defaults to `--target all`
+and can provision from local files and cached archives. Use a trusted CLIVM
+checkout for source builds. Setup records discoveries in `~/.clivm/host.json`
+or `CLIVM_HOST_CONFIG`. Restart a running daemon to load the new settings.
+
+Use `clivm setup --target <os>` for one platform. Explicit Android and
+HarmonyOS setup can download missing images. To allow large downloads for
+both, run `clivm setup --target all --download`.
+
+- `clivm setup --target harmonyos` installs the `openharmony-qemu` images and
+  `hdc` without DevEco. Put QEMU and `qemu-img` on PATH. For offline setup,
+  supply `--from-emulator-zip PATH --from-sdk-archive PATH`.
+- `clivm setup --target android` uses an existing AVD or `--avd NAME`.
+  With an empty AVD list, it creates `clivm_api35` using a compatible local
+  system image or downloads API 35 via `sdkmanager`. The provider runs the
+  AVD headlessly. FastUI builds require a JDK, Android SDK Platform 35 and
+  build-tools. Set `ANDROID_HOME` for the daemon if needed.
+- `clivm setup --target ios` on macOS reuses a configured simulator or
+  creates an isolated `CLIVM-iPhone` template and saves its UDID. If the
+  runtime is missing, run `xcodebuild -downloadPlatform iOS` and repeat setup.
+- `clivm setup --target macos` builds the guest helper and signs the VZ
+  runner on macOS. It also discovers existing macOS and UniXNU templates.
+- `clivm setup --target windows` finds QEMU, `qemu-img`, `swtpm`, UEFI
+  firmware and an installed Windows template.
+
+## Stage desktop installation media
+
+Replace the example paths with trusted local media for the requested OS.
+
+```sh
+clivm template build --name macos-base --target macos --from-ipsw /path/to/UniversalMac.ipsw --out ~/.clivm/templates
+clivm template build --name win11 --target windows --from-iso /path/to/Win11_Arm64.iso --out ~/.clivm/templates
+```
+
+Run `clivm template inspect ~/.clivm/templates/win11 --json` or substitute
+`macos-base`. Check the media SHA-256, disk plan and `first_boot` instructions.
+The builder stages media and provisioning files. Complete installation on a
+writable disk before using the guest. Windows setup uses the answer file
+and helper instructions under `provisioning/`. macOS requires a compatible
+VZ hardware model, auxiliary storage, guest helper and verified TCC permissions.
+Keep the staged bundle immutable. Run `clivm setup --target <os> --dir PATH`
+with the powered-off guest's directory, then check `clivm doctor` again.
+
+## First checkout
+
+- Where available, run `clivm init` at the app root. Review the detected
+  target, app ID, build suggestion and relative artifact path. Build the
+  debug artifact using the project's documented task. The build command in
+  the generated recipe is a comment. For multiple targets, keep one active
+  recipe per file and use `clivm up path/to/recipe.yaml`.
+- If init is unavailable, create a minimal `clivm.yaml` with `name`, `target`,
+  `app_id` and `artifact_path`. Use the installed guest package ID. Keep the
+  session binding under `.clivm/` local.
+- Install only the agents requested. Use `clivm skill install --all` when
+  available and all five destinations are intended. Review the reported
+  locations and changed files. Zcode uses its home directory even when
+  other agents use project scope.
+
+## Templates and storage
+
+Use `clivm template list` to check the local inventory. Match guest OS,
+architecture and permission policy. Use `clivm template pull` for an approved
+published base, or `clivm template build` for a new base from trusted inputs.
+Check each subcommand's help for the required template arguments.
+Use `clivm template warm` to prepare local capacity before timing a run.
+Choose first_run when permission prompts are part of the test.
+
+Mount a shared NAS backing image read-only and pin its version. Put each
+writable qcow2 overlay on local storage. Keep the base available and immutable
+for the overlay's lifetime. Never share live overlays or memory checkpoints.
+Release disposable leases with `clivm down`.
+
+## Incremental loop
+
+After `clivm up`, check `clivm capabilities` and `clivm proc`. On supported
+builds use `clivm deploy --mode hot ./app.apk` with the actual artifact.
+Treat <3s as a warm-loop goal. Measure through the first verified UI change
+and confirm the running build. Fall back to `clivm deploy ./app.apk --mode upgrade`
+for unsupported changes. Refresh refs if the epoch or process changed.
+
+Use `clivm state roots` to locate app data, then query sandbox SQLite with
+`clivm state sql --db main 'SELECT count(*) FROM items'`. Replace the database
+and table with the app's own names. Queries are read-only on all five
+platforms, including OpenHarmony RDB SQLite with WAL support.

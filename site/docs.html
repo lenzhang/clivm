@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#07090e">
+  <title data-en="CLIVM · Developer guide">CLIVM · 开发者文档</title>
+  <link rel="icon" href="./assets/mark.svg?v=20261213b">
+  <link rel="stylesheet" href="./assets/styles.css?v=20261213b">
+  <script defer src="./assets/app.js?v=20261213b"></script>
+</head>
+<body>
+<header>
+  <div class="wrap bar">
+    <a class="brand" href="./index.html"><img src="./assets/mark.svg?v=20261213b" alt="" width="36" height="36">CLIVM</a>
+    <nav id="nav">
+      <a href="./index.html#demos" data-en="Demos">演示</a>
+      <a href="./index.html#architecture" data-en="Why CLIVM">产品特点</a>
+      <a href="./index.html#platforms" data-en="Platforms">支持平台</a>
+      <a href="./index.html#skills" data-en="Skills">接入 Agent</a>
+      <a href="./docs.html" aria-current="page" data-en="Docs">文档</a>
+    </nav>
+    <button id="language" aria-label="切换到英文"><span>中文</span> / <span>EN</span></button>
+    <a class="github" href="https://github.com/lenzhang/clivm" aria-label="GitHub"><svg><use href="./assets/icons.svg?v=20261213b#github"/></svg><span>GitHub</span><svg><use href="./assets/icons.svg?v=20261213b#out"/></svg></a>
+    <button id="menu" aria-expanded="false" aria-controls="nav" aria-label="导航菜单"><svg><use href="./assets/icons.svg?v=20261213b#menu"/></svg></button>
+  </div>
+</header>
+<div class="docs wrap">
+  <div class="mobile-toc"><select id="toc">
+    <option value="#install" data-en="Installation">安装与初始化</option>
+    <option value="#recipe" data-en="Project configuration">项目配置</option>
+    <option value="#cli" data-en="Sessions and actions">会话与操作</option>
+    <option value="#state" data-en="Data, time and recording">数据、时间和录屏</option>
+    <option value="#net" data-en="Network testing">网络测试</option>
+    <option value="#template" data-en="Images and snapshots">镜像与快照</option>
+    <option value="#share" data-en="Sharing and replay">分享与复现</option>
+    <option value="#safety" data-en="Devices and retries">设备与重试</option>
+    <option value="#publish" data-en="Relay and publishing">中继与网站发布</option>
+  </select></div>
+  <aside class="sidebar">
+    <a href="./docs.html#install" data-en="Installation">安装与初始化</a>
+    <a href="./docs.html#recipe" data-en="Project configuration">项目配置</a>
+    <a href="./docs.html#cli" data-en="Sessions and actions">会话与操作</a>
+    <a href="./docs.html#state" data-en="Data, time and recording">数据、时间和录屏</a>
+    <a href="./docs.html#net" data-en="Network testing">网络测试</a>
+    <a href="./docs.html#template" data-en="Images and snapshots">镜像与快照</a>
+    <a href="./docs.html#share" data-en="Sharing and replay">分享与复现</a>
+    <a href="./docs.html#safety" data-en="Devices and retries">设备与重试</a>
+    <a href="./docs.html#publish" data-en="Relay and publishing">中继与网站发布</a>
+  </aside>
+  <main>
+    <div class="kicker">CLIVM / v0.3</div>
+    <h1 data-en="Developer guide">开发者文档</h1>
+    <p data-en="This guide uses a Mac with Apple silicon and a debug build of your app. Install CLIVM, then configure the test environment in your app repository. The example shows how to fill in a form from the command line and verify the saved data in SQLite.">准备一台搭载 Apple 芯片的 Mac 和应用调试包。先安装 CLIVM，再到应用仓库配置测试环境。本指南以填写并保存表单为例，介绍如何通过命令行操作应用并核验数据库记录。</p>
+    <section id="install">
+      <h2 data-en="Install CLIVM">安装 CLIVM</h2>
+      <p data-en="On macOS or Linux, the installer downloads the latest release, checks its SHA-256 digest and installs clivm, clivmd and clivm-relay in ~/.local/bin. Prebuilt binaries need no Go toolchain. If the archive is unavailable, the installer builds from source using Git and Go 1.25+.">在 macOS 或 Linux 上，脚本下载最新发布包，校验 SHA-256 后将 clivm、clivmd 和 clivm-relay 安装到 ~/.local/bin。预编译版本无需 Go。若无可用发布包，脚本会使用 Git 和 Go 1.25+ 从源码构建。</p>
+      <pre><code id="install-command">curl -fsSL https://raw.githubusercontent.com/lenzhang/clivm/main/site/install.sh | sh</code></pre>
+      <pre><code>export PATH="$HOME/.local/bin:$PATH"
+clivm help</code></pre>
+      <p data-en="To change the destination, export CLIVM_BIN_DIR before installing. The installer preserves an existing clivm script unless you pass --force or set CLIVM_FORCE=1.">如需更换安装目录，请先导出 CLIVM_BIN_DIR。若已有同名 clivm 脚本，安装程序会停止，只有传入 --force 或设置 CLIVM_FORCE=1 才会覆盖。</p>
+      <a href="./install.sh" download data-en="Download install.sh ↓">下载安装脚本 ↓</a>
+      <h3 data-en="Build from source">从源码编译</h3>
+      <p data-en="From the root of a CLIVM checkout, the same installer builds the three Go binaries locally with Go 1.25+. Add --release to try the published archive first.">在 CLIVM 仓库根目录运行同一脚本时，默认用 Go 1.25+ 从本地源码编译三个可执行文件。添加 --release 可优先下载发布包。</p>
+      <pre><code>sh ./site/install.sh</code></pre>
+      <p data-en="To keep the binaries in the repository’s bin directory, skip the installer and build them directly.">如需将可执行文件保存在仓库的 bin 目录，可跳过安装脚本，直接使用 go build 编译。</p>
+      <pre><code>mkdir -p bin
+go build -o ./bin/ ./cmd/clivm ./cmd/clivmd ./cmd/clivm-relay
+export PATH="$PWD/bin:$PATH"</code></pre>
+      <p data-en="For a macOS VM on Apple VZ, build the Swift helper for the VM and clivm-vz-runner for the host Mac. Sign the runner with the entitlements file in the repository.">如需通过 Apple VZ 运行 macOS 虚拟机，请编译虚拟机内的 Swift 辅助程序和宿主机上的 clivm-vz-runner，并使用仓库中的授权文件为后者签名。</p>
+      <pre><code>(cd native/macos-helper &amp;&amp; swift build &amp;&amp; cp .build/debug/clivm-macos-helper ../../bin/)
+(cd native/macos-vz-runner &amp;&amp; swift build &amp;&amp; cp .build/debug/clivm-vz-runner ../../bin/ &amp;&amp; codesign --force --sign - --entitlements clivm-vz.entitlements ../../bin/clivm-vz-runner)</code></pre>
+      <h3 data-en="Check your host and set up OpenHarmony">检查本机环境并配置 OpenHarmony</h3>
+      <p data-en="After installation, run clivm doctor to check which tools are available on your host and which dependencies are missing.">安装完成后，运行 clivm doctor 检查本机已有的工具和缺失的依赖。</p>
+      <pre><code>clivm doctor</code></pre>
+      <p data-en="To test standard .hap apps locally, run the following command. You don’t need to install DevEco Studio or sign in with a Huawei ID.">如需在本机测试标准 .hap 应用，运行以下命令即可，无需安装 DevEco Studio 或登录华为账号。</p>
+      <pre><code>clivm setup --target harmonyos</code></pre>
+      <p data-en="CLIVM downloads the prebuilt OpenHarmony QEMU image and the open-source hdc toolchain to ~/.clivm/openharmony and saves the host configuration in ~/.clivm/host.json. Run clivm doctor --target harmonyos to check that QEMU and qemu-img are on PATH.">CLIVM 将预构建的 OpenHarmony QEMU 镜像和开源 hdc 工具链下载到 ~/.clivm/openharmony，并将主机配置写入 ~/.clivm/host.json。再运行 clivm doctor --target harmonyos，确认 PATH 中有 QEMU 和 qemu-img，即可使用 openharmony-qemu。</p>
+      <h3 data-en="Set up your app project">初始化应用项目</h3>
+      <p data-en="Switch to your app’s root directory and run clivm init. It reads the project files and writes a suggested app ID and build path to clivm.yaml. Check app_id and artifact_path against your debug build, especially if it uses a different ID from the release build.">在应用根目录运行 clivm init。该命令根据项目文件推断应用 ID 和安装包路径，写入 clivm.yaml。请对照本地调试包核对 app_id 和 artifact_path，尤其注意调试版与正式版的包名差异。</p>
+      <pre><code>clivm init</code></pre>
+      <p data-en="Leave build_cmd commented out and build the app as you normally would. If the project already has a clivm.yaml, edit it in place. Run clivm init --overwrite only when you want to replace it.">build_cmd 仅供参考，请保留行首的 #，按项目原有流程在终端构建应用。若仓库中已有 clivm.yaml，可直接编辑。仅在需要重新生成并覆盖配置时运行 clivm init --overwrite。</p>
+      <h3 data-en="Install the agent skill">为编程 Agent 安装 Skill</h3>
+      <p data-en="Run clivm skill list to see the supported agents. The --all option installs the skill for Claude Code, Codex, Antigravity (agy), Cursor and ZCode under your home directory.">运行 clivm skill list 查看支持的 Agent。执行 clivm skill install --all 可为当前用户的 Claude Code、Codex、Antigravity（agy）、Cursor 和 ZCode 一键安装 CLIVM Skill。</p>
+      <pre><code>clivm skill list
+clivm skill install --all</code></pre>
+      <p data-en="Use the following command to install the skill for Codex in the current project only. ZCode supports only user-wide installation.">如需仅为当前项目的 Codex 安装 Skill，请使用以下命令。ZCode 仅支持安装到用户主目录。</p>
+      <pre><code>clivm skill install --agent codex --project</code></pre>
+    </section>
+    <section id="recipe">
+      <h2 data-en="Configure clivm.yaml">项目配置 clivm.yaml</h2>
+      <p data-en="Each file describes one target. If clivm init detects both Android and iOS, it enables only the first profile. If iOS is commented out, copy that profile to recipes/ios.yaml and uncomment the settings. Leave build_cmd commented out.">每个配置文件对应一个平台。若 clivm init 同时识别到 Android 和 iOS，生成的 clivm.yaml 默认仅启用第一组配置。若 iOS 配置已注释，可将其单独保存为 recipes/ios.yaml，移除各配置项前的 #，保留 build_cmd 的注释。</p>
+      <p data-en="The example below configures Verify Lab for Android. Use spaces for YAML indentation and keep scalar values on one line. Lists and maps can span lines. CLIVM also accepts JSON. Commit the configuration with your code and keep the session files in .clivm/ local.">以下是 Verify Lab 的 Android 配置示例。YAML 使用空格缩进，标量值须写在同一行，列表和映射可分行。CLIVM 也支持 JSON。配置文件可随代码提交，.clivm/ 中的会话记录保留在本地即可。</p>
+      <pre><code>name: verify-lab
+target: android
+arch: arm64
+os_version: "15"
+app_id: com.clivm.verifylab
+artifact_path: build/verify-lab.apk
+template_policy: preauthorized
+require_capabilities:
+  - ui.tree
+lease_ttl_seconds: 1800</code></pre>
+      <ul>
+        <li data-en="Specify the environment name in name and set target to android, ios, macos, harmonyos or windows. Match arch and os_version to the system image.">使用 name 指定环境名称。target 可选 android、ios、macos、harmonyos 或 windows。arch 和 os_version 须与系统镜像一致。</li>
+        <li data-en="To test permission prompts, start with a fresh template and set template_policy to first_run. For routine runs on a template with permissions already granted, use preauthorized.">测试首次启动时的授权弹窗，请选择未授权的模板，并将 template_policy 设为 first_run。日常回归使用已授权模板时，设为 preauthorized。</li>
+        <li data-en="Listing ui.tree in require_capabilities makes clivm up fail early if UI inspection is unavailable. The lease_ttl_seconds field sets the session lifetime to 1,800 seconds (30 minutes) in this example.">若脚本依赖控件树，请在 require_capabilities 中添加 ui.tree。环境不支持该能力时，clivm up 会直接报错。lease_ttl_seconds 指定会话有效期，示例中为 1800 秒（30 分钟）。</li>
+        <li data-en="Use symbols_path for debug symbols and state_roots to name sandbox directories. With the app’s debug bridge connected, default_fixture selects the test data to load at startup.">排查崩溃时，可通过 symbols_path 指定符号文件。state_roots 用于设置沙盒目录别名。接入应用调试桥后，可通过 default_fixture 指定启动时加载的测试数据。</li>
+      </ul>
+      <h3 data-en="WebView and Flutter screens">WebView 和 Flutter 页面</h3>
+      <p data-en="If clivm ui shows only a WebView container, set cdp_url to the local CDP HTTP endpoint or the page’s WebSocket URL. For Flutter, point flutter_url at the Semantics service root. CLIVM then includes those nodes in the native UI tree.">若 clivm ui 仅显示 WebView 容器，请将 cdp_url 设为本机 CDP 的 HTTP 地址或页面的 WebSocket 地址。对于 Flutter 页面，将 flutter_url 设为 Semantics 服务的根地址。连接成功后，原生控件树将包含相应的页面节点。</p>
+      <p data-en="Android debug builds can opt into launch parameters with auto_inject: true. To load a debug library in iOS Simulator, set CLIVM_DARWIN_INJECT_DYLIB to the path of a compatible dynamic library before starting clivmd.">Android 调试包可通过 auto_inject: true 接收启动参数。在 iOS 模拟器中加载调试库时，请先将 CLIVM_DARWIN_INJECT_DYLIB 设为与应用兼容的动态库路径，再启动 clivmd。</p>
+      <h3 data-en="Configure the local test environment for clivmd">为 clivmd 配置本地测试环境</h3>
+      <p data-en="clivmd reads its environment at startup. Configure the platforms you plan to use and restart the service if it’s already running.">clivmd 在启动时读取环境变量。仅需配置目标平台的变量。若服务已在运行，修改后需重启服务。</p>
+      <ul>
+        <li data-en="For Android (android-avd), set CLIVM_ANDROID_AVD to the name of your test AVD.">Android 使用 android-avd。将 CLIVM_ANDROID_AVD 设为测试用的 AVD 名称。</li>
+        <li data-en="For iOS (apple-simctl), set CLIVM_IOS_TEMPLATE_UDID to the simulator template’s UDID. Set CLIVM_IOS_WDA_URL to your WebDriverAgent endpoint for UI actions.">iOS 使用 apple-simctl。将 CLIVM_IOS_TEMPLATE_UDID 设为模拟器模板的 UDID。使用 WebDriverAgent 操作界面时，通过 CLIVM_IOS_WDA_URL 指定服务地址。</li>
+        <li data-en="macOS defaults to apple-vz. To use UniXNU-Virt, set CLIVM_UNIXNU_TEMPLATE_DIR to its template directory and pass --provider unixnu-virt when starting the session.">macOS 默认使用 apple-vz。如需切换至 UniXNU-Virt，将 CLIVM_UNIXNU_TEMPLATE_DIR 指向模板目录，并在启动会话时添加 --provider unixnu-virt。</li>
+        <li data-en="For standard .hap apps, set target to harmonyos. After clivm setup --target harmonyos, CLIVM uses openharmony-qemu by default. To test commercial HMS Kits with DevEco Studio installed locally, set CLIVM_HARMONY_EMULATOR to the emulator name or pass --provider deveco-emu to clivm up. For a custom DevEco Studio installation, set DEVECO_HOME to its directory.">测试标准 .hap 应用时，将 target 设为 harmonyos。运行 clivm setup --target harmonyos 后，CLIVM 默认使用 openharmony-qemu。如需测试商业版 HMS Kits，请在本机安装 DevEco Studio，将 CLIVM_HARMONY_EMULATOR 设为模拟器名称，或在执行 clivm up 时添加 --provider deveco-emu。若 DevEco Studio 安装在非默认位置，可通过 DEVECO_HOME 指定安装目录。</li>
+        <li data-en="For Windows 11 ARM64 (qemu-hvf-win), install QEMU and swtpm, prepare an image with the Windows helper and point CLIVM_WIN_FIRMWARE at the UEFI firmware file.">Windows 11 ARM64 使用 qemu-hvf-win。准备 QEMU、swtpm 和含 Windows 辅助程序的镜像，并将 CLIVM_WIN_FIRMWARE 指向 UEFI 固件文件。</li>
+      </ul>
+      <p data-en="For frequent UI reads on Android, build FastUI with a JDK that supports Java 11, Android SDK Platform 35 and d8. Use a dedicated test AVD because other apps inside the emulator can query the FastUI service.">频繁读取 Android 控件树时，可启用 FastUI。安装支持 Java 11 的 JDK、Android SDK Platform 35 和 d8 后，运行以下构建脚本。同一模拟器中的其他应用也能读取 FastUI 提供的控件树，建议使用独立的测试 AVD。</p>
+      <pre><code>./native/android-fastui/build.sh
+export CLIVM_ANDROID_FASTUI_JAR=/tmp/clivm-android-fastui/clivm-fastui.jar</code></pre>
+    </section>
+    <section id="cli">
+      <h2 data-en="Start a session and interact with the app">启动会话并操作应用</h2>
+      <p data-en="With clivm and clivmd on PATH, run clivm up from the app directory. It starts the environment described in clivm.yaml, installs the specified build and saves the session ID in .clivm/current_session. Subsequent commands in that directory use the saved ID.">确保 PATH 包含 clivm 和 clivmd 所在的目录，然后在应用根目录运行 clivm up。该命令按 clivm.yaml 启动测试环境，安装指定的应用包，并将会话 ID 写入 .clivm/current_session。在当前目录执行后续命令时，无需重复指定 ID。</p>
+      <pre><code>clivm up
+clivm ps
+clivm capabilities
+clivm proc</code></pre>
+      <p data-en="If you’re testing several builds, use clivm ps to list sessions and clivm proc to check the process and build. Run clivm capabilities to see which operations are available and what dependencies are missing.">测试多个版本时，使用 clivm ps 列出会话，通过 clivm proc 核对应用进程和构建版本。clivm capabilities 列出当前会话支持的操作及缺失的依赖。</p>
+      <p data-en="To test iOS alongside Android, start another session. It becomes the directory default. An explicit ID or --session takes precedence over CLIVM_SESSION, which in turn overrides the saved ID.">如需同时测试 iOS，可启动另一个会话。新会话将成为当前目录的默认会话。命令中直接指定的 ID 或 --session 优先级最高，其次为环境变量 CLIVM_SESSION，最后为当前目录保存的 ID。</p>
+      <pre><code>clivm up recipes/ios.yaml</code></pre>
+      <p data-en="On the default local socket, clivm starts clivmd on first use. Set CLIVM_NO_AUTOSTART=1 to manage the service yourself. If you set a custom CLIVM_SOCKET, enable automatic startup explicitly with CLIVM_AUTOSTART=1.">默认情况下，clivm 首次连接本机套接字时会自动启动 clivmd。若需手动管理后台服务，可设置 CLIVM_NO_AUTOSTART=1。通过 CLIVM_SOCKET 自定义套接字路径后，需显式设置 CLIVM_AUTOSTART=1 才能启用自动启动。</p>
+      <h3 data-en="Find the text field and Save button">定位输入框和保存按钮</h3>
+      <p data-en="This example enters Demo, taps Save and waits for Saved to appear. Run clivm ui --interactive to list actionable controls. If a system dialog blocks the form, dismiss it and read the tree again. Omit --interactive to include static text. You can also search by label or inspect a single container.">本例在表单中输入 Demo，点击 Save 并等待 Saved 提示。先用 clivm ui --interactive 列出可操作控件。若系统弹窗遮挡表单，请先处理弹窗，再读取控件树。查询静态提示文字时，省略 --interactive。也可按文本搜索或限定查询范围为某个容器。</p>
+      <pre><code>clivm ui --interactive
+clivm ui --find Save
+clivm ui --within @e2</code></pre>
+      <p data-en="Replace @e2 with a container from your screen. Each clivm ui call refreshes the available references. Use the field, button and epoch from the latest output in place of the sample values. Read the tree again after typing in case the Save button has just appeared.">@e2 为示例容器编号。每次运行 clivm ui 都会更新控件引用。请根据最新输出替换示例中的输入框和保存按钮编号，以及 --epoch 的值。保存按钮可能在输入文字后才显示，因此点击前需重新读取控件树。</p>
+      <pre><code>clivm ui --interactive
+clivm act type @e1 "Demo" --wait ack
+clivm ui --interactive
+clivm act tap @e3 --epoch 5 --action-id save-1 --until visible:Saved --timeout 3s --observe ui,network
+clivm act back --wait settle --budget 300ms</code></pre>
+      <p data-en="With ack, the script continues as soon as input is acknowledged. After the tap, --until waits up to three seconds for Saved to appear. After Back, settle waits up to 300 ms for the UI to stabilize.">--wait ack 在输入操作收到确认后继续执行。点击保存后，--until 等待 Saved 提示出现，最长等待 3 秒。按返回键后，--wait settle 等待界面稳定，示例中的等待上限为 300 毫秒。</p>
+      <p data-en="clivm act also accepts launch, key, swipe and scroll. Gesture coordinates refer to the emulator or VM screen. Run clivm act --help for selector options and add --json for the full result in scripts.">clivm act 还支持 launch、key、swipe 和 scroll。手势坐标以模拟器或虚拟机的屏幕为准。运行 clivm act --help 查看控件定位选项，在脚本中添加 --json 可读取完整结果。</p>
+      <h3 data-en="Write a regression test for Save">编写保存操作的回归测试</h3>
+      <p data-en="Locate Save by role and name to avoid updating @e3 on every run. This test taps the button and checks for Saved.">将重复执行的步骤写入 YAML，按控件类型和名称定位 Save，无需每次手动更新 @e3。以下测试点击按钮后会检查 Saved 提示是否出现。</p>
+      <pre><code>clivm do - &lt;&lt;'YAML'
+fail_fast: true
+steps:
+  - action:
+      kind: tap
+      target: {role: button, name: Save}
+      wait: {mode: settle, budget_ms: 300}
+  - expect:
+      kind: visible
+      expr: Saved
+      timeout_ms: 3000
+YAML</code></pre>
+      <p data-en="Save the YAML as flow.yaml and replay it with clivm do flow.yaml. On failure, check RESULT for the tap outcome and ASSERT for failed assertions. Exit code 1 indicates a CLI or RPC error. Code 2 indicates a failed or inconclusive action or assertion.">将上述 YAML 内容保存为 flow.yaml，运行 clivm do flow.yaml 即可回放。排查失败时，先检查 RESULT 中的点击结果，再查看 ASSERT 中未通过的断言。退出码 1 表示命令行或 RPC 错误，2 表示操作或断言失败，或结果尚无法确定。</p>
+      <h3 data-en="Update the app, reset data and end the session">更新应用、重置数据与结束会话</h3>
+      <p data-en="After rebuilding, deploy to the same session and check the process and UI again. Use upgrade if hot deployment is unavailable. Choose reinstall or clean when the test calls for a fresh installation or cleared data.">重新构建应用后，可在原会话中部署新版本，再核对应用进程和控件树。若当前平台不支持 hot，请使用 upgrade。需要重装应用或清理数据时，可分别选择 reinstall 或 clean。</p>
+      <pre><code>clivm deploy build/app.apk --mode hot
+clivm proc
+clivm ui --interactive</code></pre>
+      <p data-en="On Android, use clivm reset process to restart the app or app-data to clear its data for a first-login test. Other providers may also support device or scenario. Resetting changes the epoch, so read the UI again before continuing. Run clivm down when you’re done.">在 Android 模拟器中，使用 clivm reset process 重启应用，或用 clivm reset app-data 清除数据以测试首次登录。其他平台可按支持情况选择 device 或 scenario。重置会改变 epoch，继续测试前需重新读取控件树。测试结束后，运行 clivm down 释放会话。</p>
+      <pre><code>clivm reset app-data</code></pre>
+      <pre><code>clivm down</code></pre>
+    </section>
+    <section id="state">
+      <h2 data-en="Inspect SQLite, change app time and record a run">SQLite 查询、应用时钟与录屏</h2>
+      <p data-en="After the app confirms a save, query SQLite to verify the stored data. For Verify Lab on Android, locate @sandbox with clivm state roots, then query the tasks table in verifylab.db. Check that both titles match the submitted tasks in order.">界面显示“已保存”后，可直接查询 SQLite 核验写入结果。以 Android 版 Verify Lab 为例，先用 clivm state roots 定位 @sandbox，再查询 verifylab.db 的 tasks 表，核对两条任务的标题和顺序是否与提交记录一致。</p>
+      <pre><code>clivm state roots
+clivm state sql --source sandbox --root @sandbox --db verifylab.db 'SELECT id, title FROM tasks ORDER BY id'</code></pre>
+      <p data-en="This query reads an online SQLite backup. On Android, use a debuggable build accessible through run-as and install sqlite3 on both the emulator and the Mac. If you omit --source, CLIVM prefers an in-process query through the app bridge. Check consistency in the response to see which method ran.">该查询读取 SQLite 在线备份。Android 调试包须支持通过 run-as 访问，模拟器和 Mac 均需安装 sqlite3。省略 --source 时，CLIVM 优先通过应用调试桥在进程内查询。返回结果中的 consistency 标明实际使用的查询方式。</p>
+      <h3 data-en="Start each run with the same data">复用初始测试数据</h3>
+      <p data-en="With the app bridge enabled, load a known set of test data and verify that it’s in place. Replace empty with a fixture name defined by your app.">调试包接入应用调试桥后，可加载预设的测试数据并验证加载结果。请将示例中的数据集名称 empty 替换为应用定义的名称。</p>
+      <pre><code>clivm fixture apply empty
+clivm fixture verify empty</code></pre>
+      <p data-en="To test a login that expires after an hour, freeze the app clock, sign in and then advance it by one hour. The bridge changes the time seen by the app while the Mac’s clock keeps running normally.">测试登录凭证过期时，可先冻结应用时钟，登录后再将应用时间向前推进一小时。调试桥仅调整应用读取的时间，不影响 Mac 的系统时钟。</p>
+      <pre><code>clivm clock freeze 2026-01-01T00:00:00Z
+clivm clock advance 1h</code></pre>
+      <h3 data-en="Capture a screenshot or video">截图和录屏</h3>
+      <p data-en="Add --som to put numbered boxes around controls. The terminal lists the matching UI references. Leave the flag off to review typography and spacing without the overlay.">截图时添加 --som 可为控件标注编号框，终端输出会列出各编号对应的控件。检查字体与间距时，可省略该参数，避免标注遮挡画面。</p>
+      <pre><code>clivm screenshot screen.png --som</code></pre>
+      <p data-en="Run clivm record start to begin recording. Run clivm record stop even if the test fails to preserve the frames leading up to the failure. MP4 output requires FFmpeg with libx264. Without FFmpeg, --strip still saves a PNG contact sheet.">运行 clivm record start 开始录屏。即使测试中途失败，也需执行 clivm record stop 才能保存失败前的画面。生成 MP4 需要支持 libx264 的 FFmpeg。未安装 FFmpeg 时，仍可通过 --strip 保存 PNG 拼图。</p>
+      <pre><code>clivm record start --fps 15
+clivm do bug-repro.yaml
+clivm record stop run.mp4 --strip strip.png</code></pre>
+    </section>
+    <section id="net">
+      <h2 data-en="Test server errors and poor connections">模拟接口异常与弱网</h2>
+      <p data-en="To test the retry button on an orders screen, make the next request fail with a 500. Run clivm net status and point the test client at the proxy or gateway it reports. The rule below matches the first GET request whose path starts with /orders.">验证订单页的重试逻辑时，可模拟一次 HTTP 500 响应。运行 clivm net status，将测试客户端的代理或网关地址设为命令输出的地址，再添加以下规则。规则仅匹配首个路径以 /orders 开头的 GET 请求。</p>
+      <p data-en="For a reverse gateway, set CLIVM_NET_UPSTREAM to the upstream server URL before starting clivmd. The forward proxy passes HTTPS CONNECT traffic through a tunnel, so path rules can’t match requests inside it.">使用反向网关时，请在启动 clivmd 前通过 CLIVM_NET_UPSTREAM 指定上游服务地址。正向代理直接转发 HTTPS CONNECT 隧道流量，无法按隧道内的请求路径匹配规则。</p>
+      <pre><code>clivm net status
+clivm net mock --path /orders --method GET --status 500 --body '{}' --hits 1</code></pre>
+      <p data-en="Open the orders screen and look for the 500 in the trace. Tap Retry and check whether the list loads. Then clear the rule and try a 3g connection. Substitute weak, flaky or offline to test a slow link, intermittent failures or a complete disconnect.">打开订单页，在 traces 中定位返回 500 的请求。点击重试，检查列表能否恢复加载。清除模拟规则后，切换至 3g 再次测试。将 3g 替换为 weak、flaky 或 offline，可分别模拟弱网、间歇性故障或断网。</p>
+      <pre><code>clivm net traces --since 0
+clivm net clear
+clivm net throttle 3g</code></pre>
+      <h3 data-en="Record and replay network traffic">录制与回放网络请求</h3>
+      <p data-en="If the backend data keeps changing, record a set of responses to reuse. Restore normal connectivity and start recording. Open the orders screen with a test account and wait for the list to load before stopping.">服务端数据频繁变化时，可录制请求和响应供后续测试复用。先恢复正常网络并开始录制，再使用测试账号打开订单页，待列表加载完成后停止录制。</p>
+      <pre><code>clivm net throttle normal
+clivm net record start</code></pre>
+      <pre><code>clivm net record stop orders.json</code></pre>
+      <p data-en="Check orders.json for sensitive query parameters and response bodies. Start replay and open the orders screen again. CLIVM matches recordings by HTTP method, URL and request body.">orders.json 可能包含带查询参数的 URL 和完整响应，请先检查是否含有敏感数据。启动回放后重新打开订单页，CLIVM 会根据请求方法、URL 和请求体匹配已录制的响应。</p>
+      <pre><code>clivm net replay orders.json</code></pre>
+      <p data-en="If the trace shows “unrecorded request”, compare the URL and parameters with the recorded request. Run net clear to stop replay and remove mock rules. Reset throttling separately with net throttle normal.">若回放时出现 unrecorded request，请核对当前请求与录制请求的地址和参数。测试结束后，运行 clivm net clear 停止回放并清除规则。限速需单独执行 clivm net throttle normal 解除。</p>
+      <pre><code>clivm net traces --since 0
+clivm net clear
+clivm net throttle normal</code></pre>
+    </section>
+    <section id="template">
+      <h2 data-en="Share a base image across sessions">多个会话共用系统镜像</h2>
+      <p data-en="Shut down any VM that’s still writing to the image. This example builds a template called demo from Android’s system.img in a writable registry directory. Check the platform, architecture and file list with inspect before pulling it into the local templates directory.">创建模板前，请先关闭仍在写入系统镜像的虚拟机。以下示例使用 Android 的 system.img，在可写的 registry 目录中创建名为 demo 的模板。通过 inspect 核对平台、架构和文件清单后，将模板拉取至本地 templates 目录。</p>
+      <pre><code>clivm template build --name demo --target android --arch arm64 --source system.img --out registry
+clivm template list --dir registry
+clivm template inspect registry/demo
+clivm template pull registry demo --dst templates</code></pre>
+      <h3 data-en="Save a checkpoint before sign-in">保存登录前的系统快照</h3>
+      <p data-en="To skip repeated cold boots, save a snapshot once the system is ready and before signing in. This works with Android Quick Boot and QEMU savevm. Keep the snapshot local. If you add --template-dir, CLIVM checks the template for the snapshot file or disk snapshot tag.">若测试环境支持 Android Quick Boot 或 QEMU savevm，可在系统启动完成后、用户登录前保存本地快照，避免重复冷启动。指定 --template-dir 时，CLIVM 会检查模板中是否存在对应的快照文件或磁盘快照标签。</p>
+      <pre><code>clivm template warm --name ready</code></pre>
+      <h3 data-en="Keep read-only images on a NAS">在 NAS 上共享只读镜像</h3>
+      <p data-en="Give each base image version its own read-only directory on the NAS. Each machine writes its qcow2 overlays to a local SSD. Keep the base mounted and unchanged until all dependent VMs are gone. For an upgrade, create a v2 directory alongside v1.">多台主机共用镜像时，可将各版本存放在独立的只读目录中，qcow2 增量盘写入各主机的本地 SSD。只要仍有虚拟机依赖旧版本，就需保持其挂载路径和文件内容不变。升级时新建 v2 目录，避免修改正在使用的 v1。</p>
+      <p data-en="Before starting clivmd, adapt these paths for your shared templates, local working files and long-term archive.">启动 clivmd 前，请按本机实际路径设置以下目录，分别用于存放共享模板、临时文件和需长期归档的录屏等文件。</p>
+      <pre><code>export CLIVM_TEMPLATE_DIR="$HOME/mounts/nas/templates/v1"
+export CLIVM_EPHEMERAL_DIR="$HOME/.cache/clivm"
+export CLIVM_ARCHIVE_DIR="$HOME/clivm-evidence"</code></pre>
+      <p data-en="Passing --work-dir to clivmd overrides the temporary directory. To use separate template directories for QEMU and UniXNU-Virt, set CLIVM_QEMU_TEMPLATE_DIR and CLIVM_UNIXNU_TEMPLATE_DIR respectively.">若启动 clivmd 时指定了 --work-dir，临时文件将写入该目录。也可通过 CLIVM_QEMU_TEMPLATE_DIR 和 CLIVM_UNIXNU_TEMPLATE_DIR 分别指定 QEMU 和 UniXNU-Virt 的模板目录。</p>
+    </section>
+    <section id="share">
+      <h2 data-en="Reproduce issues together in the browser">通过浏览器协作复现问题</h2>
+      <p data-en="Run clivm share for a view-only link. By default, two viewers can watch for up to two hours. The service listens on loopback. For access from another device, configure a LAN listener or relay as described in the deployment section.">运行 clivm share 生成只读链接，默认最多支持两人同时查看，有效期最长为两小时。clivmd 默认仅监听本机地址。如需从其他设备访问，请先按部署说明配置局域网监听或中继。</p>
+      <pre><code>clivm share</code></pre>
+      <p data-en="For hands-on testing, use an isolated session and send the following 15-minute link privately. Anyone with the link can download the recorded input, including typed text, so use test data.">如需远程操作应用，使用以下命令生成有效期为 15 分钟的交互链接。持有链接的用户可下载操作记录，包括输入的文本。请在独立的测试环境中使用测试数据，并仅向参与排查的成员分享链接。</p>
+      <pre><code>clivm share --mode interactive --ttl 15m</code></pre>
+      <p data-en="When your teammate clicks Take Over, the session enters HUMAN_CONTROL and agent input pauses. Clicking Release triggers a fresh UI read (RESYNC_UI). Once clivm ps shows AGENT_CONTROL, run clivm ui for the new control references.">在浏览器中点击 Take Over 接管操作后，会话切换至 HUMAN_CONTROL，Agent 暂停输入。点击 Release 释放控制权后，CLIVM 重新读取界面（RESYNC_UI）。待 clivm ps 显示 AGENT_CONTROL 后，再运行 clivm ui 获取最新的控件编号。</p>
+      <p data-en="You can also switch control from the terminal. Choose view to let your teammate watch while the agent works. The other options are agent, human and resync.">也可在终端通过 clivm control 切换控制权。若由 Agent 操作、团队成员仅查看画面，请选择 view。其他选项包括 agent、human 和 resync。</p>
+      <pre><code>clivm control view</code></pre>
+      <h3 data-en="Export and replay reproduction steps">导出与回放复现步骤</h3>
+      <p data-en="Before ending the share, click Export Repro in the browser or export the steps from the terminal. To discard the recording and start over, run clivm share --clear-repro.">复现问题后，请在结束分享前点击浏览器中的 Export Repro，或运行以下命令导出操作记录。若需清空记录并重新录制，运行 clivm share --clear-repro。</p>
+      <pre><code>clivm share --export-repro bug-repro.yaml
+clivm share --stop</code></pre>
+      <p data-en="Open bug-repro.yaml and remove any sensitive input. For a bug in a Save button, replace tap coordinates with the button’s name or test ID and add a check for the saved result. Restore the original test data before rerunning the file.">先移除 bug-repro.yaml 中的敏感输入。以保存按钮为例，建议用按钮名称或测试 ID 替代点击坐标，并添加保存结果断言。回放前，将应用数据恢复至问题复现前的状态。</p>
+      <pre><code>clivm do bug-repro.yaml</code></pre>
+    </section>
+    <section id="safety">
+      <h2 data-en="Device isolation and retries">测试设备和重试规则</h2>
+      <p data-en="CLIVM runs in the background by default. Capture the virtual display and send taps and keystrokes through the test environment’s virtual input devices to keep test input isolated from host applications.">CLIVM 默认在后台运行。测试脚本应从模拟器或虚拟机的虚拟屏幕采集画面，通过虚拟输入设备发送点击和按键，避免测试输入干扰宿主机的前台应用。</p>
+      <p data-en="Android targets must use an emulator-&lt;port&gt; serial. Always specify the emulator explicitly for ADB and fastboot, even with only one device connected. Never target a USB device. On HarmonyOS, point hdc only at the emulator.">Android 仅允许连接序列号为 emulator-&lt;port&gt; 的模拟器。即使仅连接一台设备，调用 ADB 或 fastboot 时也必须显式指定目标模拟器，禁止选择 USB 真机。HarmonyOS 的 hdc 同样仅限连接模拟器。</p>
+      <h3 data-en="Verify the outcome before retrying a submission">提交超时后的核验与重试</h3>
+      <p data-en="If a submission times out or returns outcome_unknown, the order may already exist. Replace 42 with your last event cursor, inspect what happened after the tap and check the order list or database.">提交订单时，若命令超时或返回 outcome_unknown，订单可能已创建。请将示例中的 42 替换为上次获取的事件游标，检查点击后的事件记录，再查询订单列表或数据库，确认订单是否已生成。</p>
+      <pre><code>clivm events --since 42
+clivm ui</code></pre>
+      <p data-en="Give each new order a distinct action_id with --action-id. If you retry the same submission in the same session and epoch, reuse its original ID. A new ID can turn a retry into a second order.">每笔新订单应通过 --action-id 指定唯一的 action_id。在同一会话且 epoch 未变的情况下，重试同一次提交应沿用原 ID。新的 ID 会被视为独立操作，可能导致重复下单。</p>
+    </section>
+    <section id="publish">
+      <h2 data-en="Deploy the relay and publish the site">部署中继和发布网站</h2>
+      <p data-en="On a trusted LAN, start clivmd with --share-listen set to an interface and port your teammate can reach, then create the session. Expose only the sharing port and keep the control socket local.">在同一局域网内共享会话，需先启动 clivmd 并通过 --share-listen 指定团队成员可访问的本机网卡地址和端口，再创建会话。仅开放分享端口，控制用的 Unix 套接字保留在本机。</p>
+      <p data-en="If the two devices can’t connect directly, run clivm-relay on a server both can reach. Substitute the paths to its TLS certificate chain and private key.">若两台设备无法直连，请在双方均可访问的服务器上运行 clivm-relay。将示例文件名替换为服务器的 TLS 证书链和私钥路径。</p>
+      <pre><code>clivm-relay --listen :7332 --cert fullchain.pem --key privkey.pem</code></pre>
+      <p data-en="If an HTTP/1.1 reverse proxy sits in front of the relay, forward connection upgrades and disable buffering for SSE so frames arrive promptly. Back on the development Mac, replace the example URL with your relay address.">若中继前部署了 HTTP/1.1 反向代理，请转发连接升级请求并关闭 SSE 缓冲，避免浏览器画面更新延迟。在开发机上，将以下示例地址替换为团队的中继地址后再运行分享命令。</p>
+      <pre><code>clivm share --mode interactive --ttl 15m --relay https://relay.example.org:7332</code></pre>
+      <h3 data-en="Preview the site and videos on a phone">在手机上预览网站和录屏</h3>
+      <p data-en="To preview the static pages, run this command from the CLIVM repository root and open http://localhost:8480.">预览静态页面时，在 CLIVM 仓库根目录运行以下命令，然后访问 http://localhost:8480。</p>
+      <pre><code>python3 -m http.server 8480 --bind 127.0.0.1 --directory site</code></pre>
+      <p data-en="To test MP4 playback and chapter seeking on a phone, stop the Python server and use Caddy. When seeking, iOS Safari sends an HTTP Range request for part of the video and expects a 206 Partial Content response.">在手机上测试 MP4 播放与步骤跳转时，请先停止上述 Python 服务，改用 Caddy。iOS Safari 跳转时通过 HTTP Range 请求部分视频内容，需要服务器返回 206 Partial Content。</p>
+      <pre><code>caddy file-server --listen 0.0.0.0:8480 --root site</code></pre>
+      <p data-en="Connect the phone and Mac to the same trusted network. In the phone’s browser, open http://localhost:8480 with the Mac’s LAN address in place of localhost.">将手机和 Mac 接入同一可信局域网。将 http://localhost:8480 中的 localhost 替换为 Mac 的局域网地址，再用手机浏览器访问。</p>
+      <h3 data-en="Publish to GitHub Pages">发布到 GitHub Pages</h3>
+      <p data-en="In Settings → Pages, choose GitHub Actions as the source. Push to main or run the Pages workflow manually. It fills in the repository link in the published files and deploys only site/. Keep clivm-relay running on its own server.">在仓库的 Settings → Pages 中选择 GitHub Actions 作为发布来源。推送到 main 或手动运行 Pages 工作流时，工作流会将仓库链接写入发布文件，仅部署 site/ 目录。clivm-relay 仍需在自有服务器上运行。</p>
+    </section>
+  </main>
+</div>
+<footer class="wrap"><a class="brand" href="./index.html"><img src="./assets/mark.svg?v=20261213b" width="28" height="28" alt="">CLIVM</a><a href="./index.html#demos" data-en="Watch demos →">查看演示录屏 →</a></footer>
+<div id="toast" role="status"></div>
+</body>
+</html>

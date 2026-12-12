@@ -1,0 +1,172 @@
+package darwin
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"image"
+	"image/png"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"clivm/internal/adapters/apple"
+	"clivm/internal/providers"
+)
+
+func TestSimulator(t *testing.T) {
+	r := NewSimctlProvider("template")
+	var calls []string
+	r.Run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		calls = append(calls, name+" "+strings.Join(args, " "))
+		switch args[1] {
+		case "clone":
+			return []byte("clone-id\n"), nil
+		case "io":
+			var b bytes.Buffer
+			err := png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 8, 8)))
+			return b.Bytes(), err
+		}
+		return nil, nil
+	}
+	ctx := t.Context()
+	if _, err := r.Create(ctx, providers.InstanceSpec{InstanceID: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Start(ctx, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := r.VerifyRestoreBarrier(ctx, "test"); err != nil || !b.GraphicsCanaryOK {
+		t.Fatal(b, err)
+	}
+	if err := r.Destroy(ctx, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(calls, []string{"xcrun simctl clone template clivm-test", "xcrun simctl boot clone-id", "xcrun simctl bootstatus clone-id", "xcrun simctl io clone-id screenshot --type=png -", "xcrun simctl delete clone-id"}) {
+		t.Fatal(calls)
+	}
+}
+
+type fakeRunner struct {
+	addr                string
+	failStart, failStop bool
+}
+
+func (f *fakeRunner) Start(context.Context, string, string) (apple.GuestBridge, error) {
+	if f.failStart {
+		return apple.GuestBridge{}, errors.New("start failed")
+	}
+	return apple.GuestBridge{Dial: func(ctx context.Context) (net.Conn, error) { return (&net.Dialer{}).DialContext(ctx, "tcp", f.addr) }}, nil
+}
+
+func (f *fakeRunner) Stop(context.Context, string) error {
+	if f.failStop {
+		return errors.New("stop failed")
+	}
+	return nil
+}
+
+func TestVMCapacity(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/barrier":
+			fmt.Fprint(w, `{"channel_ok":true,"clock_skew_ms":10,"network_reset_ok":true,"graphics_canary_ok":true}`)
+		case "/tree":
+			fmt.Fprint(w, `{"role":"AXApplication","title":"App"}`)
+		default:
+			t.Error(r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	ctx := t.Context()
+	runner := &fakeRunner{addr: server.Listener.Addr().String()}
+	a, b := NewVZProvider(runner), NewVZProvider(runner)
+	for id, r := range map[string]*VZProvider{"a": a, "b": b, "c": b} {
+		r.Clone = func(ctx context.Context, src, dst string) error { return nil }
+		if _, err := r.Create(ctx, providers.InstanceSpec{InstanceID: id, TemplateDir: "template", WorkDir: t.TempDir()}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { runner.failStop = false; r.Destroy(context.Background(), id) })
+	}
+	runner.failStart = true
+	if err := a.Start(ctx, "a"); err == nil {
+		t.Fatal("failed start reported success")
+	}
+	runner.failStart = false
+	if err := a.Start(ctx, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Start(ctx, "b"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Start(ctx, "c"); !errors.Is(err, ErrVZCapacity) {
+		t.Fatal(err)
+	}
+	runner.failStop = true
+	if err := a.Destroy(ctx, "a"); err == nil {
+		t.Fatal("failed stop reported success")
+	}
+	if err := b.Start(ctx, "c"); !errors.Is(err, ErrVZCapacity) {
+		t.Fatal("slot released on failed stop")
+	}
+	runner.failStop = false
+	if err := a.Destroy(ctx, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Start(ctx, "c"); err != nil {
+		t.Fatal(err)
+	}
+	report, err := b.VerifyRestoreBarrier(ctx, "c")
+	if err != nil || !report.GraphicsCanaryOK || report.ClockSkewMS != 10 {
+		t.Fatal(report, err)
+	}
+	bridge, err := b.Bridge("c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := bridge.Tree(ctx, 123)
+	if err != nil || tree.Title != "App" {
+		t.Fatal(tree, err)
+	}
+}
+
+type restoreRunner struct {
+	fakeRunner
+	id, bundle string
+	args       []string
+}
+
+func (r *restoreRunner) StartWithOptions(ctx context.Context, id, bundle string, options VZStartOptions) (apple.GuestBridge, error) {
+	r.id, r.bundle, r.args = id, bundle, options.Args()
+	return r.Start(ctx, id, bundle)
+}
+
+func TestVZRestore(t *testing.T) {
+	ctx := t.Context()
+	spec := providers.InstanceSpec{InstanceID: "saved", WorkDir: t.TempDir(), TemplateDir: "matching-template", CheckpointPath: filepath.Join(t.TempDir(), "warm state.vzvmsave")}
+	runner := &restoreRunner{}
+	r := NewVZProvider(&runner.fakeRunner)
+	r.Clone = func(context.Context, string, string) error { return nil }
+	if _, err := r.Create(ctx, spec); err == nil {
+		t.Fatal("ignored checkpoint with cold-only runner")
+	}
+	r.Runner = runner
+	h, err := r.Create(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Destroy(ctx, spec.InstanceID)
+	if err := r.Start(ctx, spec.InstanceID); err != nil {
+		t.Fatal(err)
+	}
+	if runner.id != spec.InstanceID || runner.bundle != filepath.Join(h.WorkDir, "bundle") ||
+		!reflect.DeepEqual(runner.args, []string{"--restore-state", spec.CheckpointPath}) {
+		t.Fatal(runner)
+	}
+}
