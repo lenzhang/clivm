@@ -10,7 +10,8 @@ CLIVM 让编程 Agent 在本机验证刚构建的 **macOS、Windows、iOS、Andr
 
 ![macOS 桌面和 Android 手机上并排运行的 Verify Lab](./site/assets/demos/hero-dual-poster.png)
 
-- **按语义定位控件。** Agent 读取控件树，用简短的控件编号执行操作。在 Android 15 ARM64 模拟器上，FastUI 单次读取耗时 **2.66 ms**，同一环境下 `uiautomator dump` 耗时 1,904 ms，速度相差约 **715 倍**。
+- **五端直接读取原生语义控件树。** Agent 用 `clivm ui` 获取控件引用，按引用执行操作，无需每一步都截图交给视觉模型识别。
+- **复用预装应用。** 登录后保存快照，后续可从同一份快照并行启动独立会话，也可通过写时复制在本地克隆快照。
 - **核对实际写入的数据。** 模拟弱网或单次 HTTP 请求失败，再查询应用沙盒内的 SQLite 数据库，确认应用保存了什么。
 - **把现场交给同事。** 测试人员在浏览器中接管操作时，Agent 暂停输入。交还控制权后，Agent 可以重新读取界面，回放导出的复现步骤。
 
@@ -96,6 +97,65 @@ clivm down
 ```
 
 检查 YAML 内容，在新会话中恢复初始数据后，运行 `clivm do repro.yaml` 回放操作。
+
+## 何时需要截图补充控件树
+
+`clivm ui` 在 macOS 上使用 AXUIElement，在 Windows 上使用 UI Automation，在 Android 上使用常驻 FastUI 服务，在 iOS 上复用常驻的 WebDriverAgent / XCUITest 会话，在 HarmonyOS / OpenHarmony 上使用 ArkUI uitest。以 Android 15 ARM64 模拟器为例，FastUI 省去了每次启动进程和导出 XML 的开销，单次读取耗时从 `uiautomator dump` 的 **1,904 ms** 降至 **2.66 ms**，速度提升约 **715 倍**。
+
+以下四种情况可用 `clivm screenshot screen.png` 核对实际画面。
+
+- **自绘界面。** Canvas、WebGL、2D/3D 游戏引擎和 Skia 自绘图表可能没有为画面中的元素提供无障碍节点。
+- **布局与样式异常。** 即使节点显示 `visible=true`，文字也可能被截断或溢出，控件可能被上层元素遮挡，图片可能加载失败，深色模式下也可能出现颜色错误或对比度不足。
+- **控件树受限。** 部分自定义安全键盘和旧版 DirectUI 控件会主动屏蔽无障碍树。
+- **纯图标按钮。** 节点缺少 `accessibilityLabel`、`contentDescription` 或 `testID` 时，运行 `clivm screenshot screen.png --som`，按输出中的映射将编号框与当前控件引用对应起来，例如 `[1] → @e1`、`[2] → @e2`。
+
+## 预装应用快照与零拷贝克隆
+
+从 v0.4.0 起，五个平台都支持用 `clivm snapshot` 保存预装应用及其本地数据。以下以 HarmonyOS 上的 Verify Lab v1.2 为例。
+
+```sh
+clivm up
+# 完成首次引导，按需登录测试账号或导入测试数据。
+clivm snapshot save app-v1.2 --description "Pre-installed v1.2 with onboarding completed"
+clivm snapshot list
+clivm snapshot list --target harmonyos
+clivm snapshot inspect app-v1.2
+```
+
+每次恢复都会创建独立的写时复制（CoW）克隆或 qcow2 增量盘，并通过恢复屏障（Restore Barrier）检查系统和应用是否就绪。第一条命令直接运行预装应用，第二条命令在另一个会话中恢复快照并升级应用。两个会话可并行运行，原快照保持不变。
+
+```sh
+clivm up --snapshot app-v1.2
+clivm up --snapshot app-v1.2 --artifact build/new.hap
+```
+
+在项目配置 `clivm.yaml` 中指定 `snapshot`，以后运行 `clivm up` 即可默认从该快照启动。
+
+```yaml
+name: verify-lab
+target: harmonyos
+app_id: com.clivm.verifylab
+snapshot: app-v1.2
+```
+
+本地执行 `clone` 时，副本与原快照共享未修改的磁盘块，实现零拷贝克隆。如需复制到其他目录、NAS 或同事的电脑，先用 `export` 导出可迁移的归档文件。
+
+```sh
+clivm snapshot clone app-v1.2 app-v1.2-experiment
+clivm snapshot export app-v1.2 ./app-v1.2.tar.gz
+```
+
+将归档文件复制到目标位置后，在目标端运行导入命令。CLIVM 会在导入时校验 SHA-256。
+
+```sh
+clivm snapshot import ./app-v1.2.tar.gz --name app-v1.2
+```
+
+回到原主机，确认没有活跃会话依赖实验快照后，即可删除该副本。
+
+```sh
+clivm snapshot delete app-v1.2-experiment
+```
 
 ## 架构与仓库目录
 

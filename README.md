@@ -10,7 +10,8 @@ CLIVM lets your coding agent verify a fresh app build locally on **macOS, Window
 
 ![Verify Lab running side by side on a macOS desktop and an Android phone](./site/assets/demos/hero-dual-poster.png)
 
-- **Find controls by meaning.** The agent reads a semantic UI tree and acts on short references. On an Android 15 ARM64 emulator, a FastUI read took **2.66 ms** versus 1,904 ms for `uiautomator dump` (about **715×** faster).
+- **Read native UI trees on all five platforms.** `clivm ui` reads each platform’s semantic tree directly. Agents act on short references without sending a screenshot to a vision model at every step.
+- **Reuse a pre-installed app.** Save a snapshot after sign-in, then start isolated sessions in parallel or clone the snapshot locally with copy-on-write.
 - **Check what actually changed.** Simulate a weak network or a one-off HTTP failure, then query SQLite in the app sandbox to see what the app saved.
 - **Hand off a live session.** Browser takeover pauses agent input. After the tester releases control, the agent can read the updated UI and replay the exported steps.
 
@@ -96,6 +97,65 @@ clivm down
 ```
 
 Review the YAML, restore the initial state in a new session and run `clivm do repro.yaml` to replay it.
+
+## When to use a screenshot
+
+Start with `clivm ui`. It uses AXUIElement on macOS, UI Automation on Windows, a resident FastUI service on Android, a persistent WebDriverAgent / XCUITest session on iOS and ArkUI uitest on HarmonyOS / OpenHarmony. On an Android 15 ARM64 emulator, FastUI took **2.66 ms** per read versus **1,904 ms** for `uiautomator dump` (about **715×** faster) by skipping the process launch and XML export on each read.
+
+Use `clivm screenshot screen.png` when the tree leaves a question open.
+
+- **Custom drawing.** Canvas, WebGL, 2D/3D game engines and custom Skia charts may expose no accessibility nodes for the objects they draw.
+- **Layout and styling.** Check for clipped or overflowing text, controls hidden behind other layers, broken images and incorrect colors or poor contrast in dark mode. The tree can still report `visible=true`.
+- **Hidden nodes.** Some custom security keyboards and legacy DirectUI controls deliberately suppress their accessibility trees.
+- **Icon-only buttons.** If a node lacks `accessibilityLabel`, `contentDescription` or `testID`, run `clivm screenshot screen.png --som`. Match the numbered boxes to current refs in the output, for example `[1] → @e1` and `[2] → @e2`.
+
+## Pre-installed app snapshots and zero-copy cloning
+
+In v0.4.0, `clivm snapshot` saves the installed app and its local data on all five platforms. This example starts with Verify Lab v1.2 on HarmonyOS.
+
+```sh
+clivm up
+# Finish onboarding, sign in with a test account or load test data.
+clivm snapshot save app-v1.2 --description "Pre-installed v1.2 with onboarding completed"
+clivm snapshot list
+clivm snapshot list --target harmonyos
+clivm snapshot inspect app-v1.2
+```
+
+Each restore creates a fresh copy-on-write (CoW) clone or qcow2 overlay and runs the Restore Barrier to check guest and app readiness. The first command starts the pre-installed app directly. The second starts another session and upgrades the app there. Both can run concurrently without changing the snapshot.
+
+```sh
+clivm up --snapshot app-v1.2
+clivm up --snapshot app-v1.2 --artifact build/new.hap
+```
+
+To make the snapshot the default for `clivm up`, set `snapshot` in `clivm.yaml`.
+
+```yaml
+name: verify-lab
+target: harmonyos
+app_id: com.clivm.verifylab
+snapshot: app-v1.2
+```
+
+The local `clone` command creates a zero-copy snapshot by sharing unchanged disk blocks. To move the snapshot to another directory, a NAS or a teammate’s machine, export a portable archive.
+
+```sh
+clivm snapshot clone app-v1.2 app-v1.2-experiment
+clivm snapshot export app-v1.2 ./app-v1.2.tar.gz
+```
+
+Copy the archive to its destination and import it there. CLIVM verifies the SHA-256 checksum on import.
+
+```sh
+clivm snapshot import ./app-v1.2.tar.gz --name app-v1.2
+```
+
+Back on the original machine, delete the experimental clone once no active session depends on it.
+
+```sh
+clivm snapshot delete app-v1.2-experiment
+```
 
 ## Architecture and repository layout
 

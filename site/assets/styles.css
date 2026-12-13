@@ -188,11 +188,20 @@ details[open] summary svg:last-child { transform: rotate(180deg) }
 article.panel { padding: 23px }
 article.panel > svg { width: 26px; height: 26px; color: #68baff; margin-bottom: 12px }
 article.panel p { font-size: 14px }
+.tree-sources { margin: 14px 0; display: grid; grid-template-columns: 42% 1fr; font-size: 14px }
+.tree-sources dt, .tree-sources dd { margin: 0; padding: 6px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere }
+.tree-sources dt { color: #c6d7ff; padding-right: 12px }
+.tree-sources dd { color: var(--muted) }
+#architecture ul { padding-left: 18px; margin: 8px 0 0; color: var(--muted); font-size: 14px; overflow-wrap: anywhere }
+#architecture li + li { margin-top: 8px }
+#architecture li::marker, #architecture .guide { color: var(--sky) }
+#architecture .guide { display: flex; width: fit-content; font-size: 14px }
 .stat { display: inline-block; font-size: 64px; line-height: 1.4; font-weight: 700; letter-spacing: -.055em; margin-bottom: 16px }
 .metric { font: 13px var(--mono); justify-content: space-between; color: #b3bed1 }
 .metric b { color: #f1f5f9 }
 .meter { height: 10px; border-radius: 8px; background: #20293c; margin: 11px 0 26px }
 .meter i { display: block; height: 100%; width: .14%; min-width: 3px; background: var(--sky); border-radius: inherit; box-shadow: 0 0 10px #38bdf888 }
+.meter:last-child { margin-bottom: 0 }
 .legacy i { width: 100%; background: #545f91; box-shadow: none }
 .diagram { border-radius: 13px; border: 1px solid #576bea40; background: #131a33; color: #a1b4ff; font: 13px/1.7 var(--mono); text-align: center; padding: 16px 8px; margin: 20px 0 }
 .diagram span { color: #92dbff }

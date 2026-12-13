@@ -5,14 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#07090e">
   <title data-en="CLIVM · Developer guide">CLIVM · 开发者文档</title>
-  <link rel="icon" href="./assets/mark.svg?v=20261213b">
-  <link rel="stylesheet" href="./assets/styles.css?v=20261213b">
-  <script defer src="./assets/app.js?v=20261213b"></script>
+  <link rel="icon" href="./assets/mark.svg?v=20261213c">
+  <link rel="stylesheet" href="./assets/styles.css?v=20261213c">
+  <script defer src="./assets/app.js?v=20261213c"></script>
 </head>
 <body>
 <header>
   <div class="wrap bar">
-    <a class="brand" href="./index.html"><img src="./assets/mark.svg?v=20261213b" alt="" width="36" height="36">CLIVM</a>
+    <a class="brand" href="./index.html"><img src="./assets/mark.svg?v=20261213c" alt="" width="36" height="36">CLIVM</a>
     <nav id="nav">
       <a href="./index.html#demos" data-en="Demos">演示</a>
       <a href="./index.html#architecture" data-en="Why CLIVM">产品特点</a>
@@ -21,8 +21,8 @@
       <a href="./docs.html" aria-current="page" data-en="Docs">文档</a>
     </nav>
     <button id="language" aria-label="切换到英文"><span>中文</span> / <span>EN</span></button>
-    <a class="github" href="https://github.com/lenzhang/clivm" aria-label="GitHub"><svg><use href="./assets/icons.svg?v=20261213b#github"/></svg><span>GitHub</span><svg><use href="./assets/icons.svg?v=20261213b#out"/></svg></a>
-    <button id="menu" aria-expanded="false" aria-controls="nav" aria-label="导航菜单"><svg><use href="./assets/icons.svg?v=20261213b#menu"/></svg></button>
+    <a class="github" href="https://github.com/lenzhang/clivm" aria-label="GitHub"><svg><use href="./assets/icons.svg?v=20261213c#github"/></svg><span>GitHub</span><svg><use href="./assets/icons.svg?v=20261213c#out"/></svg></a>
+    <button id="menu" aria-expanded="false" aria-controls="nav" aria-label="导航菜单"><svg><use href="./assets/icons.svg?v=20261213c#menu"/></svg></button>
   </div>
 </header>
 <div class="docs wrap">
@@ -49,7 +49,7 @@
     <a href="./docs.html#publish" data-en="Relay and publishing">中继与网站发布</a>
   </aside>
   <main>
-    <div class="kicker">CLIVM / v0.3</div>
+    <div class="kicker">CLIVM / v0.4</div>
     <h1 data-en="Developer guide">开发者文档</h1>
     <p data-en="This guide uses a Mac with Apple silicon and a debug build of your app. Install CLIVM, then configure the test environment in your app repository. The example shows how to fill in a form from the command line and verify the saved data in SQLite.">准备一台搭载 Apple 芯片的 Mac 和应用调试包。先安装 CLIVM，再到应用仓库配置测试环境。本指南以填写并保存表单为例，介绍如何通过命令行操作应用并核验数据库记录。</p>
     <section id="install">
@@ -125,7 +125,7 @@ export CLIVM_ANDROID_FASTUI_JAR=/tmp/clivm-android-fastui/clivm-fastui.jar</code
     </section>
     <section id="cli">
       <h2 data-en="Start a session and interact with the app">启动会话并操作应用</h2>
-      <p data-en="With clivm and clivmd on PATH, run clivm up from the app directory. It starts the environment described in clivm.yaml, installs the specified build and saves the session ID in .clivm/current_session. Subsequent commands in that directory use the saved ID.">确保 PATH 包含 clivm 和 clivmd 所在的目录，然后在应用根目录运行 clivm up。该命令按 clivm.yaml 启动测试环境，安装指定的应用包，并将会话 ID 写入 .clivm/current_session。在当前目录执行后续命令时，无需重复指定 ID。</p>
+      <p data-en="With clivm and clivmd on PATH, run clivm up from the app directory. It uses clivm.yaml to install a build or restore an app snapshot and saves the session ID in .clivm/current_session. Subsequent commands in that directory use the saved ID.">确保 PATH 包含 clivm 和 clivmd 所在的目录，然后在应用根目录运行 clivm up。该命令按项目配置 clivm.yaml 安装指定的应用包或恢复应用快照，并将会话 ID 写入 .clivm/current_session。在当前目录执行后续命令时，无需重复指定 ID。</p>
       <pre><code>clivm up
 clivm ps
 clivm capabilities
@@ -184,9 +184,18 @@ clivm fixture verify empty</code></pre>
       <p data-en="To test a login that expires after an hour, freeze the app clock, sign in and then advance it by one hour. The bridge changes the time seen by the app while the Mac’s clock keeps running normally.">测试登录凭证过期时，可先冻结应用时钟，登录后再将应用时间向前推进一小时。调试桥仅调整应用读取的时间，不影响 Mac 的系统时钟。</p>
       <pre><code>clivm clock freeze 2026-01-01T00:00:00Z
 clivm clock advance 1h</code></pre>
-      <h3 data-en="Capture a screenshot or video">截图和录屏</h3>
-      <p data-en="Add --som to put numbered boxes around controls. The terminal lists the matching UI references. Leave the flag off to review typography and spacing without the overlay.">截图时添加 --som 可为控件标注编号框，终端输出会列出各编号对应的控件。检查字体与间距时，可省略该参数，避免标注遮挡画面。</p>
+      <h3 data-en="When to supplement the UI tree with a screenshot">何时需要截图补充控件树</h3>
+      <p data-en="Start with clivm ui. On all five platforms it reads the native semantic UI tree directly. Use an unmarked guest screenshot to check what actually appears on screen.">五个平台均可用 clivm ui 直接读取原生语义控件树。遇到以下情况，可截取虚拟屏幕原图，核对实际显示效果。</p>
+      <pre><code>clivm screenshot screen.png</code></pre>
+      <ul>
+        <li data-en="Custom drawing. Canvas, WebGL, 2D/3D game engines and custom Skia charts may draw an entire scene without exposing individual accessibility nodes.">自绘界面。Canvas、WebGL、2D/3D 游戏引擎和 Skia 自绘图表可能只绘制画面，没有为各个元素提供无障碍节点。</li>
+        <li data-en="Rendering defects. A node can report visible=true even when text is clipped or overflows, a higher layer hides the control, an image fails to load or dark mode introduces the wrong colors or poor contrast.">布局与样式异常。即使节点显示 visible=true，文字也可能被截断或溢出，控件可能被上层元素遮挡，图片可能加载失败，深色模式下也可能出现颜色错误或对比度不足。</li>
+        <li data-en="Hidden controls. Some custom security keyboards and legacy DirectUI controls deliberately suppress their accessibility trees. A screenshot can show keys or controls that have no refs.">控件树受限。部分自定义安全键盘或旧版 DirectUI 控件会主动屏蔽无障碍树，可通过截图查看没有控件引用的按键或按钮。</li>
+        <li data-en="Unlabeled icons. An icon-only button may have bounds but no accessibilityLabel, contentDescription or testID. Add --som to see which button corresponds to each ref.">纯图标按钮。节点有边界，却缺少 accessibilityLabel、contentDescription 或 testID 时，可加上 --som，按图标找到对应的控件引用。</li>
+      </ul>
       <pre><code>clivm screenshot screen.png --som</code></pre>
+      <p data-en="The numbered boxes correspond to nodes in the current tree. Read the #1 and #2 entries in the command output to find the matching refs, for example [1] → @e1 and [2] → @e2. Refresh the tree after navigation.">编号框对应当前控件树中的节点。查看命令输出中 #1、#2 对应的控件引用，例如 [1] → @e1、[2] → @e2。页面跳转后请重新读取控件树。</p>
+      <h3 data-en="Record a run">录制验证过程</h3>
       <p data-en="Run clivm record start to begin recording. Run clivm record stop even if the test fails to preserve the frames leading up to the failure. MP4 output requires FFmpeg with libx264. Without FFmpeg, --strip still saves a PNG contact sheet.">运行 clivm record start 开始录屏。即使测试中途失败，也需执行 clivm record stop 才能保存失败前的画面。生成 MP4 需要支持 libx264 的 FFmpeg。未安装 FFmpeg 时，仍可通过 --strip 保存 PNG 拼图。</p>
       <pre><code>clivm record start --fps 15
 clivm do bug-repro.yaml
@@ -215,14 +224,42 @@ clivm net clear
 clivm net throttle normal</code></pre>
     </section>
     <section id="template">
-      <h2 data-en="Share a base image across sessions">多个会话共用系统镜像</h2>
+      <h2 data-en="Images and snapshots">镜像与快照</h2>
+      <h3 data-en="Save a pre-installed app snapshot">保存预装应用快照</h3>
+      <p data-en="In v0.4.0, clivm snapshot saves the installed app and its local data on macOS, Windows, Android, iOS and HarmonyOS / OpenHarmony. For example, start Verify Lab on HarmonyOS with the v1.2 build.">从 v0.4.0 起，macOS、Windows、Android、iOS 和 HarmonyOS / OpenHarmony 都支持用 clivm snapshot 保存预装应用及其本地数据。以下以 HarmonyOS 上的 Verify Lab v1.2 为例。</p>
+      <pre><code>clivm up</code></pre>
+      <p data-en="Finish onboarding, sign in with a test account or load test data. Save the current session under a name, then list all snapshots or filter by target. Inspect the saved snapshot before restoring it.">完成首次引导，按需登录测试账号或导入测试数据，再为当前会话保存一份命名快照。可列出全部快照或按平台筛选，恢复前用 inspect 核对快照详情。</p>
+      <pre><code>clivm snapshot save app-v1.2 --description "Pre-installed v1.2 with onboarding completed"
+clivm snapshot list
+clivm snapshot list --target harmonyos
+clivm snapshot inspect app-v1.2</code></pre>
+      <h3 data-en="Restore isolated sessions or test an upgrade">并行恢复独立会话或测试升级</h3>
+      <p data-en="Each start creates a fresh copy-on-write (CoW) clone or qcow2 overlay and runs the Restore Barrier to check that the guest and app are ready. Without --artifact, the pre-installed app starts directly. Run the command multiple times for concurrent sessions. Each writes only to its own disk, leaving the snapshot unchanged.">每次启动都会创建独立的写时复制（CoW）克隆或 qcow2 增量盘，并通过恢复屏障（Restore Barrier）检查系统和应用是否就绪。省略 --artifact 时直接运行快照中预装的应用。重复执行即可并行启动多个会话，各自的写入互不影响，原快照保持不变。</p>
+      <pre><code>clivm up --snapshot app-v1.2</code></pre>
+      <p data-en="To test an upgrade with the same starting data, pass the new build with --artifact. CLIVM restores the snapshot first and upgrades the app in that session.">如需用同一份初始数据测试升级，通过 --artifact 指定新构建。CLIVM 会先恢复快照，再在该会话中升级应用。</p>
+      <pre><code>clivm up --snapshot app-v1.2 --artifact build/new.hap</code></pre>
+      <p data-en="To make this snapshot the default for clivm up, set snapshot in the project’s clivm.yaml.">在项目配置 clivm.yaml 中指定 snapshot，以后运行 clivm up 即可默认从该快照启动。</p>
+      <pre><code>name: verify-lab
+target: harmonyos
+app_id: com.clivm.verifylab
+snapshot: app-v1.2</code></pre>
+      <h3 data-en="Clone locally or transfer a snapshot">本地零拷贝克隆与跨主机复制</h3>
+      <p data-en="Use clone to give an experiment its own named snapshot. This local zero-copy operation shares unchanged disk blocks with the original.">用 clone 为实验创建独立命名的快照。本地克隆采用写时复制，共享未变更的磁盘块，无需复制整块磁盘。</p>
+      <pre><code>clivm snapshot clone app-v1.2 app-v1.2-experiment</code></pre>
+      <p data-en="To copy a snapshot to another directory, a NAS or a teammate’s machine, export a portable archive. Use test data suitable for sharing.">如需将快照复制到其他目录、NAS 或同事的电脑，先导出可迁移的归档文件。分享前确认快照中的测试数据可以外发。</p>
+      <pre><code>clivm snapshot export app-v1.2 ./app-v1.2.tar.gz</code></pre>
+      <p data-en="Copy the archive to its destination and run import there. CLIVM verifies the SHA-256 checksum during import.">将归档文件复制到目标位置后，在目标端运行 import。CLIVM 会在导入时校验 SHA-256。</p>
+      <pre><code>clivm snapshot import ./app-v1.2.tar.gz --name app-v1.2</code></pre>
+      <p data-en="Delete the experimental clone only after all sessions that depend on it have ended.">等所有依赖实验快照的会话结束后，即可删除该副本。</p>
+      <pre><code>clivm snapshot delete app-v1.2-experiment</code></pre>
+      <h3 data-en="Build a shared base image">构建共享系统镜像</h3>
       <p data-en="Shut down any VM that’s still writing to the image. This example builds a template called demo from Android’s system.img in a writable registry directory. Check the platform, architecture and file list with inspect before pulling it into the local templates directory.">创建模板前，请先关闭仍在写入系统镜像的虚拟机。以下示例使用 Android 的 system.img，在可写的 registry 目录中创建名为 demo 的模板。通过 inspect 核对平台、架构和文件清单后，将模板拉取至本地 templates 目录。</p>
       <pre><code>clivm template build --name demo --target android --arch arm64 --source system.img --out registry
 clivm template list --dir registry
 clivm template inspect registry/demo
 clivm template pull registry demo --dst templates</code></pre>
-      <h3 data-en="Save a checkpoint before sign-in">保存登录前的系统快照</h3>
-      <p data-en="To skip repeated cold boots, save a snapshot once the system is ready and before signing in. This works with Android Quick Boot and QEMU savevm. Keep the snapshot local. If you add --template-dir, CLIVM checks the template for the snapshot file or disk snapshot tag.">若测试环境支持 Android Quick Boot 或 QEMU savevm，可在系统启动完成后、用户登录前保存本地快照，避免重复冷启动。指定 --template-dir 时，CLIVM 会检查模板中是否存在对应的快照文件或磁盘快照标签。</p>
+      <h3 data-en="Keep runtime checkpoints local">在本机保存运行时检查点</h3>
+      <p data-en="To skip repeated cold boots, save a runtime checkpoint once the system is ready and before signing in. This works with Android Quick Boot and QEMU savevm. Keep this runtime state on the original host. If you add --template-dir, CLIVM checks the template for the snapshot file or disk snapshot tag.">若测试环境支持 Android Quick Boot 或 QEMU savevm，可在系统启动完成后、用户登录前保存本机运行时检查点，避免重复冷启动。指定 --template-dir 时，CLIVM 会检查模板中是否存在对应的快照文件或磁盘快照标签。</p>
       <pre><code>clivm template warm --name ready</code></pre>
       <h3 data-en="Keep read-only images on a NAS">在 NAS 上共享只读镜像</h3>
       <p data-en="Give each base image version its own read-only directory on the NAS. Each machine writes its qcow2 overlays to a local SSD. Keep the base mounted and unchanged until all dependent VMs are gone. For an upgrade, create a v2 directory alongside v1.">多台主机共用镜像时，可将各版本存放在独立的只读目录中，qcow2 增量盘写入各主机的本地 SSD。只要仍有虚拟机依赖旧版本，就需保持其挂载路径和文件内容不变。升级时新建 v2 目录，避免修改正在使用的 v1。</p>
@@ -276,7 +313,7 @@ clivm ui</code></pre>
     </section>
   </main>
 </div>
-<footer class="wrap"><a class="brand" href="./index.html"><img src="./assets/mark.svg?v=20261213b" width="28" height="28" alt="">CLIVM</a><a href="./index.html#demos" data-en="Watch demos →">查看演示录屏 →</a></footer>
+<footer class="wrap"><a class="brand" href="./index.html"><img src="./assets/mark.svg?v=20261213c" width="28" height="28" alt="">CLIVM</a><a href="./index.html#demos" data-en="Watch demos →">查看演示录屏 →</a></footer>
 <div id="toast" role="status"></div>
 </body>
 </html>

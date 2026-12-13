@@ -53,8 +53,8 @@ with the powered-off guest's directory, then check `clivm doctor` again.
 - Where available, run `clivm init` at the app root. Review the detected
   target, app ID, build suggestion and relative artifact path. Build the
   debug artifact using the project's documented task. The build command in
-  the generated recipe is a comment. For multiple targets, keep one active
-  recipe per file and use `clivm up path/to/recipe.yaml`.
+  the generated `clivm.yaml` is a comment. For multiple targets, keep one
+  target per file and use `clivm up path/to/ios.yaml`.
 - If init is unavailable, create a minimal `clivm.yaml` with `name`, `target`,
   `app_id` and `artifact_path`. Use the installed guest package ID. Keep the
   session binding under `.clivm/` local.
@@ -76,6 +76,70 @@ Mount a shared NAS backing image read-only and pin its version. Put each
 writable qcow2 overlay on local storage. Keep the base available and immutable
 for the overlay's lifetime. Never share live overlays or memory checkpoints.
 Release disposable leases with `clivm down`.
+
+## App snapshots
+
+In v0.4.0, `clivm snapshot` saves a pre-installed app and its local data on
+macOS, Windows, Android, iOS and HarmonyOS / OpenHarmony. Prepare a session
+for the intended target. This example uses Verify Lab v1.2 on HarmonyOS.
+Check the active session before saving, especially if `CLIVM_SESSION` is set.
+
+```sh
+clivm up
+# Finish onboarding, sign in with a test account or load test data.
+clivm snapshot save app-v1.2 --description "Pre-installed v1.2 with onboarding completed"
+clivm snapshot list
+clivm snapshot list --target harmonyos
+clivm snapshot inspect app-v1.2
+```
+
+Check the target and app before restoring. Without `--artifact`, the first
+command starts the pre-installed app directly. The second restores the same
+snapshot and upgrades the app in a separate session. Choose the command that
+matches the test.
+
+```sh
+clivm up --snapshot app-v1.2
+clivm up --snapshot app-v1.2 --artifact build/new.hap
+```
+
+Each session writes to its own copy-on-write (CoW) clone or qcow2 overlay.
+Multiple sessions can run concurrently without modifying the saved snapshot.
+After the Restore Barrier completes, check `clivm capabilities` and `clivm proc`,
+then read fresh UI refs. Use explicit session IDs when switching between runs.
+
+To restore the snapshot by default with `clivm up`, use this project
+configuration in `clivm.yaml`.
+
+```yaml
+name: verify-lab
+target: harmonyos
+app_id: com.clivm.verifylab
+snapshot: app-v1.2
+```
+
+For a local zero-copy CoW clone, run `clone`. To transfer a snapshot across
+directories, via a NAS or to a teammate’s machine, use `export` to create a
+portable archive. Check that the saved test data is suitable for sharing.
+
+```sh
+clivm snapshot clone app-v1.2 app-v1.2-experiment
+clivm snapshot export app-v1.2 ./app-v1.2.tar.gz
+```
+
+Copy the archive to the destination. Run `import` there to verify the SHA-256
+checksum and register the snapshot.
+
+```sh
+clivm snapshot import ./app-v1.2.tar.gz --name app-v1.2
+```
+
+On the source machine, remove the experimental clone only after all sessions
+that depend on it have ended.
+
+```sh
+clivm snapshot delete app-v1.2-experiment
+```
 
 ## Incremental loop
 

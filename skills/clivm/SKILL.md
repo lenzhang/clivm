@@ -1,13 +1,13 @@
 ---
 name: clivm
-description: Run headless app verification through clivm. Use for guest UI actions, fixture and database checks, app-clock tests, crash evidence, and authorized preview sharing.
+description: Run headless app verification through clivm. Use for app snapshots, guest UI actions, fixture and database checks, app-clock tests, crash evidence, and authorized preview sharing.
 ---
 
 # Verify an app in a headless guest
 
 Work from the project directory with a running `clivmd`. Use `clivm ps` when
 reusing a lease. Start a new session with `clivm up` using the local
-`clivm.yaml`, or supply a recipe path or `--target ios --app-id com.example.app`.
+`clivm.yaml`, or supply a project configuration path or `--target ios --app-id com.example.app`.
 An explicit ID (`clivm ui s1` or `--session s1`) takes precedence over
 `CLIVM_SESSION`, which overrides the binding saved by up in
 `.clivm/current_session`. Check for a stale environment override when switching.
@@ -24,6 +24,26 @@ local files and caches. Add `--dry-run` to preview changes.
 - `macos` builds the Swift helpers and `windows` locates QEMU and UEFI firmware.
   See [desktop template setup](references/onboarding-and-templates.md) for
   `--from-ipsw` and `--from-iso` builds and first-boot steps.
+
+## Reuse a pre-installed app (v0.4.0)
+
+On all five platforms, save a prepared session with
+`clivm snapshot save app-v1.2 --description "Pre-installed v1.2 with onboarding completed"`.
+Before reuse, run `clivm snapshot list` and `clivm snapshot inspect app-v1.2`.
+Confirm the target and app match the task.
+
+- Run `clivm up --snapshot app-v1.2` or set `snapshot: app-v1.2` in `clivm.yaml`
+  to use the pre-installed app directly. Each session gets a fresh CoW clone
+  or qcow2 overlay and runs the Restore Barrier. Concurrent sessions leave
+  the saved snapshot unchanged.
+- For an upgrade test, run `clivm up --snapshot app-v1.2 --artifact build/new.hap`.
+  Check the running build with `clivm proc` before testing.
+- Use `clivm snapshot clone app-v1.2 app-v1.2-experiment` for a local zero-copy
+  clone. For transfers, follow the [snapshot guide](references/onboarding-and-templates.md#app-snapshots)
+  to export and import a SHA-256 verified archive. Delete a snapshot only
+  when no active session depends on it.
+
+## Verify the session
 
 1. Check `clivm capabilities` once per build or epoch. Respect missing or
    conditional coverage. When deploying, confirm the build and PID with
@@ -82,6 +102,6 @@ once the user no longer needs it.
 Check `clivm help` and command flags before using optional features in these guides.
 
 - [Choose semantic actions or visual checks](references/cognitive-hierarchy.md) for hybrid views, Canvas and layout bugs.
-- [Initialize a project and prepare templates](references/onboarding-and-templates.md) for setup, overlays and hot deploys.
+- [Initialize a project and prepare templates](references/onboarding-and-templates.md) for setup, snapshots, overlays and hot deploys.
 - [Record evidence](references/recording-and-evidence.md) for video, SQL and deterministic network tests.
 - [Hand off control and replay a bug](references/share-and-handoff.md) for interactive shares and regression batches.
