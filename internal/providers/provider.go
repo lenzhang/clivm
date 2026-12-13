@@ -58,3 +58,20 @@ type RuntimeProvider interface {
 type WarmSnapshotSaver interface {
 	SaveWarmSnapshot(ctx context.Context, instanceID, name string) error
 }
+
+type SnapshotSaveOptions struct {
+	Name        string
+	Description string
+}
+
+type SnapshotArtifact struct {
+	Provider string            `json:"provider"`
+	Target   protocol.TargetOS `json:"target"`
+	Arch     string            `json:"arch,omitempty"`
+	Portable bool              `json:"portable"`
+	Metadata map[string]string `json:"metadata,omitempty"`
+}
+
+type SnapshotProvider interface {
+	SaveSnapshot(ctx context.Context, instanceID, dstDir string, opts SnapshotSaveOptions) (SnapshotArtifact, error)
+}

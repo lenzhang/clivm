@@ -13,6 +13,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"time"
+
+	"clivm/internal/providers"
+	"clivm/internal/storage"
 )
 
 const (
@@ -221,4 +224,52 @@ func (p *WindowsHVFProvider) Checkpoint(ctx context.Context, id, dst string) err
 		}
 		return os.Rename(tmp, dst)
 	})
+}
+
+// WriteCheckpointManifest seals the platform files after a disk conversion.
+func WriteCheckpointManifest(dir string) error {
+	m, err := describe(dir)
+	if err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, manifest), b, 0600)
+}
+
+func (p *WindowsHVFProvider) SaveSnapshot(ctx context.Context, id, dir string, _ providers.SnapshotSaveOptions) (providers.SnapshotArtifact, error) {
+	err := p.withInstance(id, func(i *instance) error {
+		capture := func() error {
+			if err := p.copyPlatform(i.dir, dir); err != nil {
+				return err
+			}
+			return storage.CloneSnapshotDisk(ctx, storage.NewDriver(), p.cfg.QEMUImg, filepath.Join(i.dir, disk), filepath.Join(dir, disk))
+		}
+		if i.vm == nil {
+			return capture()
+		}
+		return i.command(ctx, func(c *QMPClient) (err error) {
+			status, err := c.QueryStatus(ctx)
+			if err != nil {
+				return err
+			}
+			if status.Running {
+				if err = c.Stop(ctx); err != nil {
+					return err
+				}
+				defer func() {
+					resume, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					defer cancel()
+					err = errors.Join(err, c.Cont(resume))
+				}()
+			}
+			return capture()
+		})
+	})
+	if err == nil && p.platformCheckpoint() {
+		err = WriteCheckpointManifest(dir)
+	}
+	return providers.SnapshotArtifact{Provider: p.Name(), Target: p.cfg.Target, Portable: true}, err
 }

@@ -31,7 +31,11 @@ Session precedence is explicit ID or --session, CLIVM_SESSION, .clivm/current_se
   template build --name NAME --target OS [--arch ARCH --out DIR]
       [--source PATH | --from-iso PATH | --from-ipsw PATH]
   template warm [SESSION] --name SNAP [--template-dir DIR]
-  up [recipe] [--target OS --provider NAME --app-id ID --artifact PATH]
+  snapshot save [SESSION] NAME [--description TEXT]
+  snapshot list [--target OS] | snapshot inspect NAME | snapshot delete NAME
+  snapshot clone SRC DST [--description TEXT]
+  snapshot export NAME OUT.TAR.GZ|DIR [--standalone] | snapshot import SRC [--name NAME]
+  up [recipe] [--target OS --provider NAME --snapshot NAME --app-id ID --artifact PATH]
   ps | capabilities | proc | down
   ui [--interactive --find TEXT --within REF --since N --budget N]
   act [SESSION] tap REF | type REF TEXT | key KEY | back | launch [APP]
@@ -212,6 +216,8 @@ func (c *command) execute(name string) (any, error) {
 		return c.initProject()
 	case "skill":
 		return c.skill()
+	case "snapshot":
+		return c.snapshot()
 	case "template":
 		return c.template()
 	case "screenshot":
@@ -387,6 +393,7 @@ func (c *command) up() (any, error) {
 	ttl := f.Duration("ttl", 0, "session lease duration")
 	req.Headless = f.Bool("headless", true, "start in background")
 	f.StringVar(&req.Name, "name", "", "environment name")
+	f.StringVar(&req.Snapshot, "snapshot", "", "boot from saved snapshot")
 	f.StringVar(&req.Provider, "provider", "", "runtime provider")
 	f.StringVar(&req.AppID, "app-id", "", "app identifier")
 	f.StringVar(&req.ArtifactPath, "artifact", "", "artifact path")
@@ -415,6 +422,9 @@ func (c *command) up() (any, error) {
 		r, err := client.ParseRecipe(data)
 		if err != nil {
 			return nil, err
+		}
+		if req.Snapshot != "" && req.ArtifactPath == "" {
+			r.ArtifactPath = ""
 		}
 		req.Recipe = &r
 		req.RecipePath = *recipe

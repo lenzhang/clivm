@@ -132,7 +132,7 @@ func route[T any](mux *http.ServeMux, d *Daemon, method, path string, op func(*s
 			}
 			if s.info.ControlOwner == p.OwnerHumanControl || s.info.ControlOwner == p.OwnerResyncUI {
 				switch path {
-				case p.SubDeploy, p.SubFixture, p.SubClock, p.SubWarm, p.SubNetMock, p.SubNetThrottle, p.SubNetReplay, p.SubNetClear:
+				case p.SubSnapshot, p.SubDeploy, p.SubFixture, p.SubClock, p.SubWarm, p.SubNetMock, p.SubNetThrottle, p.SubNetReplay, p.SubNetClear:
 					return nil, &apiError{409, "paused_by_human", "agent does not hold control"}
 				}
 			}
@@ -216,6 +216,7 @@ func (d *Daemon) Handler() http.Handler {
 	route(mux, d, "POST", p.SubPreviewFocus, func(s *session, ctx context.Context, _ struct{}, _ *http.Request) (any, error) {
 		return nil, s.provider.FocusNativeWindow(ctx, s.info.Identity.InstanceID)
 	})
+	d.snapshotRoutes(mux)
 	d.evidenceRoutes(mux)
 	d.networkRoutes(mux)
 	return mux

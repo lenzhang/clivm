@@ -17,6 +17,7 @@ import (
 	"clivm/internal/engine"
 	p "clivm/internal/protocol"
 	"clivm/internal/providers"
+	"clivm/internal/snapshot"
 	"clivm/internal/vision"
 )
 
@@ -31,8 +32,9 @@ type AppFactory func(context.Context, *providers.InstanceHandle) (adapters.AppAd
 
 // Registry entries are tried in registration order when no provider is specified.
 type Registry struct {
-	entries []factories
-	Share   ShareProvider
+	entries          []factories
+	Share            ShareProvider
+	ReleaseSimulator func(string) error
 }
 type factories struct {
 	runtime RuntimeFactory
@@ -46,6 +48,8 @@ func (r *Registry) Register(runtime RuntimeFactory, device DeviceFactory, app Ap
 
 type Daemon struct {
 	registry   Registry
+	snapshots  *snapshot.Store
+	snapshotMu sync.RWMutex // keep a resolved snapshot live through lease publication
 	mu         sync.Mutex
 	sessions   map[string]*session
 	ctx        context.Context
@@ -61,6 +65,7 @@ type session struct {
 	ops        sync.Mutex
 	mu         sync.Mutex
 	info       p.SessionInfo
+	arch       string
 	provider   providers.RuntimeProvider
 	device     adapters.DeviceAdapter
 	app        adapters.AppAdapter
@@ -77,7 +82,9 @@ type session struct {
 
 func New(registry Registry) *Daemon {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Daemon{registry: registry, sessions: make(map[string]*session), ctx: ctx, cancel: cancel}
+	store := snapshot.NewStore(snapshot.ResolveRoot())
+	store.ReleaseSimulator = registry.ReleaseSimulator
+	return &Daemon{registry: registry, snapshots: store, sessions: make(map[string]*session), ctx: ctx, cancel: cancel}
 }
 
 func (d *Daemon) Close() error {
@@ -148,6 +155,29 @@ func (d *Daemon) Up(parent context.Context, req p.UpRequest) (p.SessionInfo, err
 	if err != nil {
 		return p.SessionInfo{}, err
 	}
+	var snap p.SnapshotInfo
+	var checkpoint string
+	if req.Snapshot != "" {
+		recipe.Snapshot = req.Snapshot
+	}
+	if recipe.Snapshot != "" {
+		d.snapshotMu.RLock()
+		defer d.snapshotMu.RUnlock()
+		snap, checkpoint, err = d.snapshots.ResolveContext(ctx, recipe.Snapshot)
+		if err != nil {
+			return p.SessionInfo{}, snapshotError(err)
+		}
+		if recipe.Target != "" && recipe.Target != snap.Target || req.Provider != "" && req.Provider != snap.Provider {
+			return p.SessionInfo{}, invalid("snapshot target/provider mismatch")
+		}
+		recipe.Target, req.Provider = snap.Target, snap.Provider
+		if recipe.AppID == "" {
+			recipe.AppID = snap.AppID
+		}
+		if recipe.Arch == "" {
+			recipe.Arch = snap.Arch
+		}
+	}
 	duration, err := ttl(recipe.LeaseTTLSeconds)
 	if err != nil {
 		return p.SessionInfo{}, err
@@ -164,15 +194,18 @@ func (d *Daemon) Up(parent context.Context, req p.UpRequest) (p.SessionInfo, err
 		if !slices.Contains(targets, recipe.Target) {
 			continue
 		}
-		spec := providers.InstanceSpec{InstanceID: rand.Text(), Recipe: recipe, Headless: req.Headless == nil || *req.Headless}
-		s := &session{provider: provider, share: d.registry.Share, done: make(chan struct{})}
+		spec := providers.InstanceSpec{InstanceID: rand.Text(), CheckpointPath: checkpoint, Recipe: recipe, Headless: req.Headless == nil || *req.Headless}
+		s := &session{arch: recipe.Arch, provider: provider, share: d.registry.Share, done: make(chan struct{})}
 		identity := p.IdentityTuple{SessionID: rand.Text(), InstanceID: spec.InstanceID, EnvironmentID: recipe.Name}
 		if identity.EnvironmentID == "" {
 			identity.EnvironmentID = rand.Text()
 		}
-		s.info = p.SessionInfo{Identity: identity, Phase: p.PhaseAllocating, Target: recipe.Target, Provider: provider.Name(), Execution: provider.ExecutionKind(), AppID: recipe.AppID, ControlOwner: p.OwnerAgentControl, CreatedAt: time.Now()}
+		s.info = p.SessionInfo{Snapshot: snap.Name, Identity: identity, Phase: p.PhaseAllocating, Target: recipe.Target, Provider: provider.Name(), Execution: provider.ExecutionKind(), AppID: recipe.AppID, ControlOwner: p.OwnerAgentControl, CreatedAt: time.Now()}
 		if err = s.allocate(ctx, spec, f); err != nil {
 			return p.SessionInfo{}, errors.Join(err, s.destroy())
+		}
+		if s.info.AppBuildID == "" && recipe.ArtifactPath == "" {
+			s.info.AppBuildID = snap.AppBuildID
 		}
 		d.mu.Lock()
 		if ctx.Err() != nil || d.ctx.Err() != nil {

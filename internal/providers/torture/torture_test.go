@@ -277,3 +277,43 @@ func TestStreaming(t *testing.T) {
 	check(t, <-done)
 	count(t, a, 4)
 }
+
+func TestSnapshotAllTargets(t *testing.T) {
+	r := NewProvider()
+	ctx := t.Context()
+	for _, target := range r.SupportedTargets() {
+		t.Run(string(target), func(t *testing.T) {
+			s := providers.InstanceSpec{InstanceID: "original", WorkDir: t.TempDir(), Recipe: p.EnvironmentRecipe{Target: target, AppID: "demo"}}
+			_, err := r.Create(ctx, s)
+			check(t, err)
+			defer r.Destroy(ctx, "original")
+			check(t, r.Start(ctx, "original"))
+			a, err := r.Instance("original")
+			check(t, err)
+			_, err = a.DeployApp(ctx, "v1", p.DeployUpgrade)
+			check(t, err)
+			action(t, a, "@e_submit", p.ExecApplied)
+			s.CheckpointPath = t.TempDir()
+			artifact, err := r.SaveSnapshot(ctx, "original", s.CheckpointPath, providers.SnapshotSaveOptions{})
+			check(t, err)
+			if artifact.Target != target {
+				t.Fatal(artifact)
+			}
+			check(t, r.Reset(ctx, "original", p.ResetAppData))
+			s.InstanceID = "copy"
+			_, err = r.Create(ctx, s)
+			check(t, err)
+			defer r.Destroy(ctx, "copy")
+			check(t, r.Start(ctx, "copy"))
+			fork, err := r.Instance("copy")
+			check(t, err)
+			rows, err := fork.QueryLiveSQL(ctx, "app", "SELECT COUNT(*) AS n FROM orders")
+			check(t, err)
+			fork.mu.Lock()
+			defer fork.mu.Unlock()
+			if len(rows) != 1 || rows[0]["n"] != float64(1) || fork.orders != 1 || fork.build != "v1" || fork.status != "Submitted" {
+				t.Fatal(rows, fork.orders, fork.build, fork.status)
+			}
+		})
+	}
+}

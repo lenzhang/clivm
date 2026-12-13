@@ -3,6 +3,8 @@ package android
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -67,5 +69,54 @@ func TestWarmSnapshot(t *testing.T) {
 	a.Serial = "invalid"
 	if err := r.SaveWarmSnapshot(ctx, "one", r.Snapshot); !errors.Is(err, ErrNonEmulatorSerialRefused) || saves != 2 {
 		t.Fatal(saves, err)
+	}
+}
+
+func TestAVDSnapshotRestore(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("ANDROID_AVD_HOME", home)
+	t.Setenv("CLIVM_ANDROID_SNAPSHOT", "")
+	ctx := t.Context()
+	r := NewProvider("Pixel", 5554)
+	if _, err := r.Create(ctx, providers.InstanceSpec{InstanceID: "source"}); err != nil {
+		t.Fatal(err)
+	}
+	defer r.Destroy(ctx, "source")
+	tag := "clivm_v1"
+	path, err := r.tagDir(tag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.adapter.Run = func(_ context.Context, bin string, args ...string) ([]byte, error) {
+		if bin != "adb" || strings.Join(args, " ") != "-s emulator-5554 emu avd snapshot save "+tag {
+			t.Fatal(bin, args)
+		}
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		return nil, os.WriteFile(filepath.Join(path, "state"), []byte("saved"), 0600)
+	}
+	dir := t.TempDir()
+	if _, err = r.SaveSnapshot(ctx, "source", dir, providers.SnapshotSaveOptions{Name: "v1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
+	fork := NewProvider("Pixel", 5556)
+	if _, err = fork.Create(ctx, providers.InstanceSpec{InstanceID: "fork", CheckpointPath: dir}); err != nil {
+		t.Fatal(err)
+	}
+	defer fork.Destroy(ctx, "fork")
+	args, err := EmulatorArgsForInstance(fork.name, fork.port, fork.Snapshot, fork.readOnly)
+	if err != nil || !strings.Contains(strings.Join(args, " "), "-read-only -snapshot "+tag) {
+		t.Fatal(args, err)
+	}
+	if err = os.WriteFile(filepath.Join(path, "state"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "avd_snapshot", "state"))
+	if err != nil || string(b) != "saved" {
+		t.Fatal(string(b), err)
 	}
 }

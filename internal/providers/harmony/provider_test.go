@@ -51,8 +51,27 @@ func TestInstanceClone(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(h.Metadata["instancePath"], "data"), []byte("private"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	saved := t.TempDir()
+	if _, err = p.SaveSnapshot(t.Context(), "one", saved, providers.SnapshotSaveOptions{}); err != nil {
+		t.Fatal(err)
+	}
 	if err = p.Destroy(t.Context(), "one"); err != nil {
 		t.Fatal(err)
+	}
+	fork, err := p.Create(t.Context(), providers.InstanceSpec{InstanceID: "copy", CheckpointPath: saved, WorkDir: dir, Recipe: protocol.EnvironmentRecipe{Target: protocol.TargetHarmonyOS}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Destroy(t.Context(), "copy")
+	state := filepath.Join(fork.Metadata["instancePath"], "data")
+	if b, err := os.ReadFile(state); err != nil || string(b) != "private" {
+		t.Fatal(string(b), err)
+	}
+	if err = os.WriteFile(state, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(saved, "instance", "data")); err != nil || string(b) != "private" {
+		t.Fatal(string(b), err)
 	}
 	b, err := os.ReadFile(filepath.Join(src, "data"))
 	if err != nil || string(b) != "original" {

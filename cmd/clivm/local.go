@@ -150,3 +150,49 @@ func (c *command) template() (any, error) {
 	}
 	return nil, errors.New("unknown template command")
 }
+
+func (c *command) snapshot() (any, error) {
+	desc := c.flags.String("description", "", "snapshot description")
+	target := c.flags.String("target", "", "filter by guest OS")
+	standalone := c.flags.Bool("standalone", false, "flatten backing disks")
+	name := c.flags.String("name", "", "import as this name")
+	pos, err := c.parse()
+	if err != nil {
+		return nil, err
+	}
+	if len(pos) == 0 {
+		return nil, errors.New("expected snapshot subcommand")
+	}
+	op, args := pos[0], pos[1:]
+	ctx, d := c.ctx, c.daemon
+	switch {
+	case op == "save":
+		sid, rest, err := c.operands(args, 1)
+		if err != nil {
+			return nil, err
+		}
+		return d.SaveSnapshot(ctx, sid, p.SnapshotSaveRequest{Name: rest[0], Description: *desc})
+	case op == "list" && len(args) == 0:
+		return d.ListSnapshots(ctx, p.TargetOS(*target))
+	case op == "inspect" && len(args) == 1:
+		return d.InspectSnapshot(ctx, args[0])
+	case op == "delete" && len(args) == 1:
+		return map[string]bool{"ok": true}, d.DeleteSnapshot(ctx, args[0])
+	case op == "clone" && len(args) == 2:
+		return d.CloneSnapshot(ctx, args[0], p.SnapshotCloneRequest{TargetName: args[1], Description: *desc})
+	case op == "export" && len(args) == 2:
+		path, err := filepath.Abs(args[1])
+		if err != nil {
+			return nil, err
+		}
+		return d.ExportSnapshot(ctx, args[0], p.SnapshotExportRequest{OutputPath: path, Standalone: *standalone})
+	case op == "import" && len(args) == 1:
+		path, err := filepath.Abs(args[0])
+		if err != nil {
+			return nil, err
+		}
+		return d.ImportSnapshot(ctx, p.SnapshotImportRequest{SourcePath: path, Name: *name})
+	default:
+		return nil, errors.New("invalid snapshot command or operands (see --help)")
+	}
+}

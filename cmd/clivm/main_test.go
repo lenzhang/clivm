@@ -167,3 +167,39 @@ func TestTemplateMediaCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestSnapshotRecipeOverrides(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("CLIVM_SOCKET", "")
+	if err := os.WriteFile("clivm.yaml", []byte("snapshot: base-os\nartifact_path: auto.apk\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ args, recipeArtifact, explicitArtifact, snapshot string }{
+		{"up", "auto.apk", "", ""},
+		{"up --snapshot saved", "", "", "saved"},
+		{"up --snapshot saved --artifact new.apk", "auto.apk", "new.apk", "saved"},
+	} {
+		t.Run(tc.args, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req struct {
+					Snapshot string
+					Artifact string `json:"artifact_path"`
+					Recipe   struct {
+						Snapshot string
+						Artifact string `json:"artifact_path"`
+					}
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Snapshot != tc.snapshot || req.Recipe.Snapshot != "base-os" || req.Recipe.Artifact != tc.recipeArtifact || req.Artifact != tc.explicitArtifact {
+					t.Errorf("%+v %v", req, err)
+				}
+				fmt.Fprint(w, `{"identity":{"session_id":"s"},"snapshot":"saved"}`)
+			}))
+			defer srv.Close()
+			t.Setenv("CLIVM_HOST", srv.URL)
+			var out bytes.Buffer
+			if run(t.Context(), strings.Fields(tc.args), nil, &out, &out) != 0 || !strings.Contains(out.String(), "snapshot=saved") {
+				t.Fatal(out.String())
+			}
+		})
+	}
+}

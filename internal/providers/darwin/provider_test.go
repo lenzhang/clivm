@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -17,6 +18,7 @@ import (
 
 	"clivm/internal/adapters/apple"
 	"clivm/internal/providers"
+	"clivm/internal/storage"
 )
 
 func TestSimulator(t *testing.T) {
@@ -168,5 +170,59 @@ func TestVZRestore(t *testing.T) {
 	if runner.id != spec.InstanceID || runner.bundle != filepath.Join(h.WorkDir, "bundle") ||
 		!reflect.DeepEqual(runner.args, []string{"--restore-state", spec.CheckpointPath}) {
 		t.Fatal(runner)
+	}
+}
+
+type saveRunner struct{ restoreRunner }
+
+func (r *saveRunner) SaveSnapshot(ctx context.Context, id, path string) error {
+	return os.WriteFile(path, []byte(id), 0600)
+}
+
+func TestVZSnapshotBundle(t *testing.T) {
+	ctx := t.Context()
+	runner := &saveRunner{}
+	r := NewVZProvider(runner)
+	r.Clone = func(ctx context.Context, src, dst string) error {
+		_, err := storage.NewDriver().CloneDir(ctx, src, dst)
+		return err
+	}
+	spec := providers.InstanceSpec{InstanceID: "original", WorkDir: t.TempDir(), TemplateDir: t.TempDir()}
+	h, err := r.Create(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Destroy(ctx, h.InstanceID)
+	if err = r.Start(ctx, h.InstanceID); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(h.WorkDir, "bundle", "disk"), []byte("v1"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	spec.CheckpointPath = t.TempDir()
+	if _, err = r.SaveSnapshot(ctx, h.InstanceID, spec.CheckpointPath, providers.SnapshotSaveOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"warm", "cold"} {
+		if id == "cold" {
+			r.Runner = &runner.fakeRunner
+		}
+		spec.InstanceID = id
+		fork, err := r.Create(ctx, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Destroy(ctx, id)
+		if (r.machines[id].options.RestoreStatePath != "") != (id == "warm") {
+			t.Fatal(r.machines[id].options)
+		}
+		path := filepath.Join(fork.WorkDir, "bundle", "disk")
+		b, err := os.ReadFile(path)
+		if err != nil || string(b) != "v1" {
+			t.Fatal(string(b), err)
+		}
+		if err = os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

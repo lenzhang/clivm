@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,6 +16,8 @@ import (
 
 	"clivm/internal/protocol"
 	"clivm/internal/providers"
+	"clivm/internal/snapshot"
+	"clivm/internal/storage"
 )
 
 func TestLocalOpenHarmonyBoot(t *testing.T) {
@@ -184,7 +187,7 @@ func TestOpenHarmonyQEMU(t *testing.T) {
 	cfg, s := ohosFixture(t, "Image")
 	p := NewOpenHarmonyQEMUProvider(cfg)
 	caps := p.LifecycleCapabilities()
-	if caps.PauseResume != protocol.CapAvailable || caps.SaveRestore != protocol.CapUnsupported || caps.ConcurrentMemoryFork != protocol.CapUnsupported {
+	if caps.PauseResume != protocol.CapAvailable || caps.SaveRestore != protocol.CapAvailable || caps.ConcurrentMemoryFork != protocol.CapUnsupported {
 		t.Fatal(caps)
 	}
 	ctx := t.Context()
@@ -366,5 +369,108 @@ func TestDiscoverHDC(t *testing.T) {
 		if err := os.Remove(want); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestOpenHarmonySnapshotFork(t *testing.T) {
+	img, err := exec.LookPath("qemu-img")
+	if err != nil {
+		t.Skip(err)
+	}
+	cfg, spec := ohosFixture(t, "Image")
+	cfg.QEMUImg = img
+	ctx := t.Context()
+	p := NewOpenHarmonyQEMUProvider(cfg)
+	h, err := p.Create(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Destroy(ctx, h.InstanceID)
+	if err = p.Start(ctx, h.InstanceID); err != nil {
+		t.Fatal(err)
+	}
+	store := snapshot.NewStore(t.TempDir())
+	info, err := store.Create(ctx, protocol.SnapshotInfo{Name: "first"}, spec.TemplateDir, func(dir string) (providers.SnapshotArtifact, error) {
+		return p.SaveSnapshot(ctx, h.InstanceID, dir, providers.SnapshotSaveOptions{Name: "first"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(info.Files) != 2 || info.Files[1].BackingRel != "images/userdata.img" {
+		t.Fatal(info)
+	}
+	log, err := os.ReadFile(os.Getenv("OHOS_QMP_LOG"))
+	if err != nil || !strings.Contains(string(log), "stop\ncont") {
+		t.Fatal(string(log), err)
+	}
+	args, err := os.ReadFile(filepath.Join(h.WorkDir, "args"))
+	if err != nil || bytes.Count(args, []byte("backing.read-only=on,backing.file.locking=off")) != 2 {
+		t.Fatal(string(args), err)
+	}
+	_, spec.CheckpointPath, err = store.Resolve("first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		h   *providers.InstanceHandle
+		err error
+	}
+	results := make(chan result, 2)
+	for _, id := range []string{"a", "b"} {
+		s := spec
+		s.InstanceID = id
+		go func() { h, err := p.Create(ctx, s); results <- result{h, err} }()
+	}
+	for range 2 {
+		got := <-results
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
+		defer p.Destroy(ctx, got.h.InstanceID)
+		backing, err := storage.QCOW2Backing(filepath.Join(got.h.WorkDir, "userdata.qcow2"))
+		if err != nil || backing != filepath.Join(spec.CheckpointPath, "userdata.qcow2") {
+			t.Fatal(backing, err)
+		}
+	}
+	bundle := filepath.Join(t.TempDir(), "out.tgz")
+	if _, err = store.Export(ctx, "first", bundle, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.Import(ctx, bundle, "imported"); err != nil {
+		t.Fatal(err)
+	}
+	_, spec.CheckpointPath, err = store.Resolve("imported")
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := spec.TemplateDir + "-moved"
+	if err = os.Rename(spec.TemplateDir, moved); err != nil {
+		t.Fatal(err)
+	}
+	spec.TemplateDir, spec.InstanceID = moved, "other-host"
+	restored, err := p.Create(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Destroy(ctx, restored.InstanceID)
+	for _, name := range []string{"userdata", "updater"} {
+		base, err := storage.QCOW2Backing(filepath.Join(restored.WorkDir, name+".qcow2"))
+		if err != nil || filepath.Dir(base) != restored.WorkDir {
+			t.Fatal(base, err)
+		}
+		raw, err := storage.QCOW2Backing(base)
+		if err != nil || raw != filepath.Join(moved, "images", name+".img") {
+			t.Fatal(raw, err)
+		}
+	}
+	next := t.TempDir()
+	if _, err = p.SaveSnapshot(ctx, restored.InstanceID, next, providers.SnapshotSaveOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if backing, err := storage.QCOW2Backing(filepath.Join(next, "userdata.qcow2")); err != nil || backing != "" {
+		t.Fatal("snapshot refers to a private session disk", backing, err)
+	}
+	if err = snapshot.Verify(spec.CheckpointPath); err != nil {
+		t.Fatal(err)
 	}
 }

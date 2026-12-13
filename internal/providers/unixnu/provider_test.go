@@ -820,3 +820,38 @@ func TestOverlaySelection(t *testing.T) {
 		}
 	}
 }
+
+func TestSnapshotRestore(t *testing.T) {
+	ctx := t.Context()
+	for _, mode := range []string{"clone", "qcow2"} {
+		if _, err := exec.LookPath("qemu-img"); mode == "qcow2" && err != nil {
+			continue
+		}
+		s := template(t)
+		p := NewProvider(Config{Backend: BackendQEMUHVF, OverlayMode: mode, Starter: &mockStarter{}})
+		h, err := p.Create(ctx, s)
+		must(t, err)
+		defer p.Destroy(ctx, h.InstanceID)
+		must(t, p.Start(ctx, h.InstanceID))
+		s.CheckpointPath = t.TempDir()
+		_, err = p.SaveSnapshot(ctx, h.InstanceID, s.CheckpointPath, providers.SnapshotSaveOptions{})
+		must(t, err)
+		if p.instances[h.InstanceID].paused {
+			t.Fatal("guest left paused")
+		}
+		s.InstanceID = "copy"
+		copy, err := p.Create(ctx, s)
+		must(t, err)
+		defer p.Destroy(ctx, copy.InstanceID)
+		if mode == "qcow2" {
+			backing, err := storage.QCOW2Backing(filepath.Join(copy.WorkDir, "boot.qcow2"))
+			must(t, err)
+			if backing != filepath.Join(s.CheckpointPath, "boot.qcow2") {
+				t.Fatal(backing)
+			}
+		} else {
+			must(t, os.WriteFile(filepath.Join(copy.WorkDir, "data-store.img"), []byte("changed"), 0600))
+			contents(t, filepath.Join(s.CheckpointPath, "data-store.img"), "data-store.img")
+		}
+	}
+}

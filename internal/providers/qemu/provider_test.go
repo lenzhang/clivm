@@ -15,6 +15,7 @@ import (
 
 	"clivm/internal/protocol"
 	"clivm/internal/providers"
+	"clivm/internal/storage"
 )
 
 func TestWindowsLifecycle(t *testing.T) {
@@ -192,5 +193,79 @@ func TestDirectKernel(t *testing.T) {
 				t.Fatal("base changed", err)
 			}
 		})
+	}
+}
+
+func TestWindowsSnapshot(t *testing.T) {
+	if _, err := exec.LookPath("qemu-img"); err != nil {
+		t.Skip(err)
+	}
+	for _, direct := range []bool{false, true} {
+		ctx := t.Context()
+		src := t.TempDir()
+		cfg := Config{Firmware: "uefi"}
+		if direct {
+			cfg.KernelPath = "kernel"
+			cfg.DisableTPM = true
+		}
+		if err := os.Mkdir(filepath.Join(src, tpm), 0700); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"disk.img", nvram, tpm + "/chip"} {
+			if err := os.WriteFile(filepath.Join(src, name), make([]byte, 4096), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		p := NewWindowsHVFProvider(cfg)
+		s := providers.InstanceSpec{InstanceID: "a", TemplateDir: src, WorkDir: t.TempDir(), Recipe: protocol.EnvironmentRecipe{Target: protocol.TargetWindows}}
+		if _, err := p.Create(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+		defer p.Destroy(ctx, "a")
+		s.CheckpointPath = t.TempDir()
+		if _, err := p.SaveSnapshot(ctx, "a", s.CheckpointPath, providers.SnapshotSaveOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if !direct {
+			if err := VerifyCheckpoint(s.CheckpointPath); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s.InstanceID = "b"
+		h, err := p.Create(ctx, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer p.Destroy(ctx, "b")
+		backing, err := storage.QCOW2Backing(filepath.Join(h.WorkDir, disk))
+		if err != nil || backing != filepath.Join(s.CheckpointPath, disk) {
+			t.Fatal(backing, err)
+		}
+		if !direct {
+			if err = VerifyCheckpoint(s.CheckpointPath); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+func TestLiveSnapshotResumesOnFailure(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		p := NewWindowsHVFProvider(Config{KernelPath: "kernel", DisableTPM: true})
+		sock := mockQMP(t, []string{"query-status", "stop", "cont"})
+		dir := filepath.Dir(sock)
+		if err := os.Rename(sock, filepath.Join(dir, "qmp.sock")); err != nil {
+			t.Fatal(err)
+		}
+		p.instances["running"] = &instance{dir: dir, vm: &process{}}
+		if !fail {
+			if err := os.WriteFile(filepath.Join(dir, disk), []byte("state"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, err := p.SaveSnapshot(t.Context(), "running", t.TempDir(), providers.SnapshotSaveOptions{})
+		if (err != nil) != fail {
+			t.Fatal(fail, err)
+		}
 	}
 }

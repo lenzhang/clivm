@@ -3,16 +3,19 @@ package torture
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"clivm/internal/adapters"
 	p "clivm/internal/protocol"
 	"clivm/internal/providers"
+	"clivm/internal/storage"
 )
 
 var (
@@ -38,7 +41,7 @@ func (*Provider) SupportedTargets() []p.TargetOS {
 func (*Provider) ExecutionKind() p.ExecutionKind { return p.ExecSimulator }
 
 func (*Provider) LifecycleCapabilities() p.LifecycleCapabilities {
-	return p.LifecycleCapabilities{ColdBoot: p.CapAvailable, PauseResume: p.CapAvailable, DiskClone: p.CapUnsupported, SaveRestore: p.CapUnsupported, ConcurrentMemoryFork: p.CapUnsupported}
+	return p.LifecycleCapabilities{ColdBoot: p.CapAvailable, PauseResume: p.CapAvailable, DiskClone: p.CapAvailable, SaveRestore: p.CapAvailable, ConcurrentMemoryFork: p.CapUnsupported}
 }
 
 type Faults struct {
@@ -60,13 +63,14 @@ type Instance struct {
 	stop, done                    chan struct{}
 
 	rev, inputRev, statusRev, formRev, listRev, modalRev uint64
-	crashed, modal, recycled, deleted, focused bool
-	item, text, status                         string
-	orders                                     int
-	faults                                     Faults
-	frozen, expires                            time.Time
-	events                                     []p.ObservedEvent
-	db                                         database
+	crashed, modal, recycled, deleted, focused           bool
+	item, text, status                                   string
+	orders                                               int
+	faults                                               Faults
+	frozen, expires                                      time.Time
+	events                                               []p.ObservedEvent
+	db                                                   database
+	target                                               p.TargetOS
 }
 
 func (r *Provider) Create(ctx context.Context, s providers.InstanceSpec) (*providers.InstanceHandle, error) {
@@ -88,11 +92,24 @@ func (r *Provider) Create(ctx context.Context, s providers.InstanceSpec) (*provi
 	if a.app == "" {
 		a.app = "dev.clivm.torture"
 	}
+	if s.CheckpointPath != "" {
+		if _, err = storage.NewDriver().CloneFile(ctx, filepath.Join(s.CheckpointPath, "app.db"), filepath.Join(dir, "app.db")); err != nil {
+			os.RemoveAll(dir)
+			return nil, err
+		}
+	}
 	if err = a.db.start(ctx, filepath.Join(dir, "app.db")); err != nil {
 		os.RemoveAll(dir)
 		return nil, err
 	}
 	a.initialize()
+	if s.CheckpointPath != "" {
+		if err = a.restoreState(s.CheckpointPath); err != nil {
+			a.db.close()
+			os.RemoveAll(dir)
+			return nil, err
+		}
+	}
 	if f := s.Recipe.DefaultFixture; f != "" {
 		if err = a.fixture(f); err != nil {
 			a.db.close()
@@ -109,6 +126,7 @@ func (r *Provider) Create(ctx context.Context, s providers.InstanceSpec) (*provi
 	if target == "" {
 		target = p.TargetAndroid
 	}
+	a.target = target
 	return &providers.InstanceHandle{InstanceID: a.id, ProviderName: r.Name(), Target: target, Execution: r.ExecutionKind(), ControlEndpoint: "torture://" + a.id, AppBridgeAddr: "torture://" + a.id, WorkDir: dir}, nil
 }
 
@@ -254,4 +272,48 @@ func (r *Provider) Destroy(ctx context.Context, id string) error {
 	a.mu.Unlock()
 	<-a.done
 	return errors.Join(a.db.close(), os.RemoveAll(a.dir))
+}
+
+type snapshotState struct {
+	App, Build, Item, Text, Status    string
+	Orders                            int
+	Modal, Recycled, Deleted, Focused bool
+}
+
+func (a *Instance) restoreState(dir string) error {
+	b, err := os.ReadFile(filepath.Join(dir, "torture_state.json"))
+	if err != nil {
+		return err
+	}
+	var s snapshotState
+	if err = json.Unmarshal(b, &s); err != nil {
+		return err
+	}
+	a.app, a.build, a.item, a.text, a.status = s.App, s.Build, s.Item, s.Text, s.Status
+	a.orders, a.modal, a.recycled, a.deleted, a.focused = s.Orders, s.Modal, s.Recycled, s.Deleted, s.Focused
+	return nil
+}
+
+func (r *Provider) SaveSnapshot(ctx context.Context, id, dir string, _ providers.SnapshotSaveOptions) (providers.SnapshotArtifact, error) {
+	var out providers.SnapshotArtifact
+	a, err := r.Instance(id)
+	if err != nil {
+		return out, err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed {
+		return out, errOffline
+	}
+	path := strings.ReplaceAll(filepath.Join(dir, "app.db"), "'", "''")
+	if err = a.db.write(ctx, "VACUUM INTO '"+path+"'"); err != nil {
+		return out, err
+	}
+	s := snapshotState{a.app, a.build, a.item, a.text, a.status, a.orders, a.modal, a.recycled, a.deleted, a.focused}
+	b, err := json.Marshal(s)
+	if err != nil {
+		return out, err
+	}
+	out = providers.SnapshotArtifact{Provider: r.Name(), Target: a.target, Portable: true}
+	return out, os.WriteFile(filepath.Join(dir, "torture_state.json"), b, 0600)
 }

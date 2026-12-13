@@ -100,15 +100,11 @@ func (p *WindowsHVFProvider) SupportedTargets() []protocol.TargetOS {
 
 func (*WindowsHVFProvider) ExecutionKind() protocol.ExecutionKind { return protocol.ExecNativeVM }
 func (p *WindowsHVFProvider) LifecycleCapabilities() protocol.LifecycleCapabilities {
-	save := protocol.CapConditional
-	if !p.platformCheckpoint() {
-		save = protocol.CapUnsupported
-	}
 	return protocol.LifecycleCapabilities{
 		ColdBoot:             protocol.CapConditional,
 		DiskClone:            protocol.CapAvailable,
 		PauseResume:          protocol.CapAvailable,
-		SaveRestore:          save,
+		SaveRestore:          protocol.CapConditional,
 		ConcurrentMemoryFork: protocol.CapUnsupported,
 	}
 }
@@ -155,11 +151,12 @@ func (p *WindowsHVFProvider) Create(ctx context.Context, s providers.InstanceSpe
 	}
 	src := s.TemplateDir
 	if s.CheckpointPath != "" {
-		if !p.platformCheckpoint() {
-			return nil, errors.ErrUnsupported
-		}
 		src = s.CheckpointPath
-		if err := VerifyCheckpoint(src); err != nil {
+		if _, err := os.Stat(filepath.Join(src, manifest)); err == nil {
+			if err = VerifyCheckpoint(src); err != nil {
+				return nil, err
+			}
+		} else if !os.IsNotExist(err) {
 			return nil, err
 		}
 	}
@@ -206,6 +203,22 @@ func (p *WindowsHVFProvider) Create(ctx context.Context, s providers.InstanceSpe
 		}
 		if len(i.socket()) >= 104 {
 			return nil, errors.New("temporary directory too long for QMP")
+		}
+	}
+	if s.CheckpointPath != "" && format == "qcow2" {
+		var template string
+		if s.TemplateDir != "" {
+			for _, name := range []string{disk, "disk.raw", "disk.img"} {
+				path := filepath.Join(s.TemplateDir, name)
+				if _, err := os.Stat(path); err == nil {
+					template = path
+					break
+				}
+			}
+		}
+		base, err = storage.SnapshotBase(ctx, p.cfg.QEMUImg, base, template, dir)
+		if err != nil {
+			return nil, err
 		}
 	}
 	if err = p.copyPlatform(src, dir); err != nil {

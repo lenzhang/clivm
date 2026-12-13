@@ -3,10 +3,12 @@ package android
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"sync"
@@ -15,6 +17,7 @@ import (
 	device "clivm/internal/adapters/android"
 	p "clivm/internal/protocol"
 	"clivm/internal/providers"
+	"clivm/internal/storage"
 )
 
 var ErrNonEmulatorSerialRefused = device.ErrNonEmulatorSerialRefused
@@ -28,10 +31,17 @@ func EmulatorArgs(name string, port int) ([]string, error) {
 }
 
 func EmulatorArgsWithSnapshot(name string, port int, snapshot string) ([]string, error) {
+	return EmulatorArgsForInstance(name, port, snapshot, false)
+}
+
+func EmulatorArgsForInstance(name string, port int, snapshot string, readOnly bool) ([]string, error) {
 	if !avdName.MatchString(name) || port < 5554 || port > 5682 || port%2 != 0 {
 		return nil, errors.New("expected AVD name and even console port 5554..5682")
 	}
 	args := []string{"-avd", name, "-no-window", "-no-audio"}
+	if readOnly {
+		args = append(args, "-read-only")
+	}
 	if snapshot == "" {
 		args = append(args, "-no-snapshot")
 	} else {
@@ -46,6 +56,7 @@ func EmulatorArgsWithSnapshot(name string, port int, snapshot string) ([]string,
 type Provider struct {
 	Snapshot string
 	warmBoot bool
+	readOnly bool
 	mu       sync.Mutex
 	name     string
 	port     int
@@ -85,6 +96,13 @@ func (r *Provider) Create(ctx context.Context, s providers.InstanceSpec) (*provi
 	if err != nil {
 		return nil, err
 	}
+	if s.CheckpointPath != "" {
+		tag, err := r.restoreSnapshot(ctx, s.CheckpointPath)
+		if err != nil {
+			return nil, err
+		}
+		r.Snapshot, r.readOnly = tag, true
+	}
 	r.id = s.InstanceID
 	a.AutoInject = s.Recipe.AutoInject
 	r.adapter = a
@@ -117,7 +135,7 @@ func (r *Provider) Start(ctx context.Context, id string) error {
 			return errors.New("AVD already started")
 		}
 	}
-	args, err := EmulatorArgsWithSnapshot(r.name, r.port, r.Snapshot)
+	args, err := EmulatorArgsForInstance(r.name, r.port, r.Snapshot, r.readOnly)
 	if err != nil {
 		return err
 	}
@@ -277,9 +295,100 @@ func (r *Provider) Destroy(ctx context.Context, id string) error {
 			return err
 		}
 	}
+	if r.readOnly {
+		r.Snapshot = os.Getenv("CLIVM_ANDROID_SNAPSHOT")
+		r.readOnly = false
+	}
 	r.id = ""
 	r.cmd = nil
 	r.adapter = nil
 	r.done = nil
 	return nil
+}
+
+type androidSnapshot struct {
+	AVDName     string `json:"avd_name"`
+	SnapshotTag string `json:"snapshot_tag"`
+}
+
+func sanitizeAVDSnapshotTag(name string) string {
+	return "clivm_" + regexp.MustCompile(`[^a-zA-Z0-9_.-]`).ReplaceAllString(name, "_")
+}
+
+func (r *Provider) tagDir(tag string) (string, error) {
+	home := os.Getenv("ANDROID_AVD_HOME")
+	if home == "" {
+		user, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		home = filepath.Join(user, ".android", "avd")
+	}
+	return filepath.Join(home, r.name+".avd", "snapshots", tag), nil
+}
+
+func (r *Provider) SaveSnapshot(ctx context.Context, id, dir string, opts providers.SnapshotSaveOptions) (providers.SnapshotArtifact, error) {
+	out := providers.SnapshotArtifact{Provider: r.Name(), Target: p.TargetAndroid}
+	tag := sanitizeAVDSnapshotTag(opts.Name)
+	if err := r.SaveWarmSnapshot(ctx, id, tag); err != nil {
+		return out, err
+	}
+	path, err := r.tagDir(tag)
+	if err != nil {
+		return out, err
+	}
+	if _, err = os.Stat(path); err == nil {
+		if _, err = storage.NewDriver().CloneDir(ctx, path, filepath.Join(dir, "avd_snapshot")); err != nil {
+			return out, err
+		}
+		out.Portable = true
+	} else if !os.IsNotExist(err) {
+		return out, err
+	}
+	b, err := json.Marshal(androidSnapshot{r.name, tag})
+	if err != nil {
+		return out, err
+	}
+	return out, os.WriteFile(filepath.Join(dir, "android_snapshot.json"), b, 0600)
+}
+
+// Concurrent restores of an imported snapshot must not observe a half-copied tag.
+var tagMu sync.Mutex
+
+func (r *Provider) restoreSnapshot(ctx context.Context, dir string) (string, error) {
+	b, err := os.ReadFile(filepath.Join(dir, "android_snapshot.json"))
+	if err != nil {
+		return "", err
+	}
+	var meta androidSnapshot
+	if err = json.Unmarshal(b, &meta); err != nil {
+		return "", err
+	}
+	tag := meta.SnapshotTag
+	if !avdName.MatchString(tag) || !avdName.MatchString(meta.AVDName) {
+		return "", errors.New("invalid snapshot tag or AVD name")
+	}
+	path, err := r.tagDir(tag)
+	if err != nil {
+		return "", err
+	}
+	tagMu.Lock()
+	defer tagMu.Unlock()
+	if st, err := os.Lstat(path); err == nil {
+		if !st.IsDir() {
+			return "", errors.New("invalid AVD snapshot directory")
+		}
+		return tag, nil
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+	src := filepath.Join(dir, "avd_snapshot")
+	if _, err = os.Stat(src); os.IsNotExist(err) {
+		return tag, nil
+	}
+	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return "", err
+	}
+	_, err = storage.NewDriver().CloneDir(ctx, src, path)
+	return tag, err
 }

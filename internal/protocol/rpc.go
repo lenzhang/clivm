@@ -13,6 +13,11 @@ const (
 
 // Standard HTTP/Unix-socket JSON API routes served by clivmd.
 const (
+	RouteSnapshots      = "/v1/snapshots"
+	RouteSnapshotImport = "/v1/snapshots/import"
+	RouteSnapshotByName = "/v1/snapshots/"
+	SubSnapshot         = "snapshot"
+
 	RouteHealth      = "/v1/health"
 	RouteSessions    = "/v1/sessions"  // POST: UpRequest -> SessionInfo; GET: []SessionInfo
 	RouteSessionByID = "/v1/sessions/" // + {sid}[/{subroute}]
@@ -40,6 +45,7 @@ type APIError struct {
 }
 
 type UpRequest struct {
+	Snapshot            string             `json:"snapshot,omitempty"`
 	Name                string             `json:"name,omitempty"`
 	RecipePath          string             `json:"recipe_path,omitempty"`
 	Recipe              *EnvironmentRecipe `json:"recipe,omitempty"`
@@ -269,4 +275,31 @@ type WarmSnapshotResponse struct {
 	Provider    string    `json:"provider"`
 	TemplateDir string    `json:"template_dir,omitempty"`
 	CapturedAt  time.Time `json:"captured_at"`
+}
+
+type SnapshotSaveRequest struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+type SnapshotCloneRequest struct {
+	TargetName  string `json:"target_name"`
+	Description string `json:"description,omitempty"`
+}
+
+type SnapshotExportRequest struct {
+	OutputPath string `json:"output_path"`
+	Standalone bool   `json:"standalone,omitempty"`
+}
+
+type SnapshotExportResponse struct {
+	Snapshot   SnapshotInfo `json:"snapshot"`
+	OutputPath string       `json:"output_path"`
+	Format     string       `json:"format"`
+	Bytes      int64        `json:"bytes"`
+}
+
+type SnapshotImportRequest struct {
+	SourcePath string `json:"source_path"`
+	Name       string `json:"name,omitempty"`
 }
