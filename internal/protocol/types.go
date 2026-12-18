@@ -121,24 +121,52 @@ type EnvironmentRecipe struct {
 	LeaseTTLSeconds     int               `json:"lease_ttl_seconds,omitempty" yaml:"lease_ttl_seconds,omitempty"`
 }
 
+// AppStatus describes the most recent startup check, independently of the lease.
+type AppStatus string
+
+const (
+	AppStatusNone            AppStatus = "none"
+	AppStatusRunning         AppStatus = "running"
+	AppStatusCrashedOnLaunch AppStatus = "crashed_on_launch"
+	AppStatusExited          AppStatus = "exited"
+	AppStatusUnknown         AppStatus = "unknown"
+)
+
+type AppHealthReport struct {
+	Stage              string    `json:"stage"`
+	Alive              bool      `json:"alive"`
+	StableMS           int64     `json:"stable_ms,omitempty"`
+	ForegroundApp      string    `json:"foreground_app,omitempty"`
+	VisibleText        string    `json:"visible_text,omitempty"`
+	FailureReason      string    `json:"failure_reason,omitempty"`
+	CrashSummary       string    `json:"crash_summary,omitempty"`
+	LastScreenshotPath string    `json:"last_screenshot_path,omitempty"`
+	CheckedAt          time.Time `json:"checked_at,omitempty"`
+}
+
 type SessionInfo struct {
-	Snapshot     string        `json:"snapshot,omitempty"`
-	Identity     IdentityTuple `json:"identity"`
-	Target       TargetOS      `json:"target"`
-	Provider     string        `json:"provider"`
-	Execution    ExecutionKind `json:"execution"`
-	Phase        SessionPhase  `json:"phase"`
-	ControlOwner ControlOwner  `json:"control_owner"`
-	AppID        string        `json:"app_id,omitempty"`
-	AppBuildID   string        `json:"app_build_id,omitempty"`
-	AppPID       int           `json:"app_pid,omitempty"`
-	UIRevision   uint64        `json:"ui_revision"`
-	EventCursor  uint64        `json:"event_cursor"`
-	ClockSkewMS  int64         `json:"clock_skew_ms"`
-	PreviewURL   string        `json:"preview_url,omitempty"`
-	ShareURL     string        `json:"share_url,omitempty"`
-	CreatedAt    time.Time     `json:"created_at"`
-	ExpiresAt    time.Time     `json:"expires_at"`
+	Snapshot       string           `json:"snapshot,omitempty"`
+	Identity       IdentityTuple    `json:"identity"`
+	Target         TargetOS         `json:"target"`
+	Provider       string           `json:"provider"`
+	Execution      ExecutionKind    `json:"execution"`
+	Phase          SessionPhase     `json:"phase"`
+	ControlOwner   ControlOwner     `json:"control_owner"`
+	AppID          string           `json:"app_id,omitempty"`
+	AppBuildID     string           `json:"app_build_id,omitempty"`
+	AppPID         int              `json:"app_pid,omitempty"`
+	AppStatus      AppStatus        `json:"app_status,omitempty"`
+	AppCheck       *AppHealthReport `json:"app_check,omitempty"`
+	ArtifactSHA256 string           `json:"artifact_sha256,omitempty"`
+	ArtifactSource string           `json:"artifact_source,omitempty"`
+	WorkspaceDir   string           `json:"workspace_dir,omitempty"`
+	UIRevision     uint64           `json:"ui_revision"`
+	EventCursor    uint64           `json:"event_cursor"`
+	ClockSkewMS    int64            `json:"clock_skew_ms"`
+	PreviewURL     string           `json:"preview_url,omitempty"`
+	ShareURL       string           `json:"share_url,omitempty"`
+	CreatedAt      time.Time        `json:"created_at"`
+	ExpiresAt      time.Time        `json:"expires_at"`
 }
 
 // OverlayStatus highlights system-level dialogs or focus blockers at the top of UI inspection.

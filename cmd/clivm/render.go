@@ -14,14 +14,6 @@ import (
 	"clivm/internal/template"
 )
 
-func sessionLine(s p.SessionInfo) string {
-	line := fmt.Sprintf("%s %s %s %s epoch=%d owner=%s rev=%d cursor=%d", s.Identity.SessionID, s.Target, s.Provider, s.Phase, s.Identity.Epoch, s.ControlOwner, s.UIRevision, s.EventCursor)
-	if s.Snapshot != "" {
-		line += " snapshot=" + s.Snapshot
-	}
-	return line
-}
-
 func snapshotLine(s p.SnapshotInfo) string {
 	line := fmt.Sprintf("%s %s %s %d bytes %s", s.Name, s.Target, s.Provider, s.SizeBytes, s.CreatedAt.Format("2006-01-02T15:04:05Z07:00"))
 	if s.AppID != "" {
@@ -82,12 +74,6 @@ func render(v any, asJSON bool) (string, error) {
 		}
 	case p.SnapshotExportResponse:
 		return fmt.Sprintf("Exported %s to %s (%s, %d bytes)", x.Snapshot.Name, x.OutputPath, x.Format, x.Bytes), nil
-	case p.SessionInfo:
-		return sessionLine(x), nil
-	case []p.SessionInfo:
-		for _, s := range x {
-			lines = append(lines, sessionLine(s))
-		}
 	case p.CapabilityReport:
 		lines = append(lines, fmt.Sprintf("%s %s %s %s", x.SessionID, x.Platform, x.Provider, x.Execution))
 		for _, k := range slices.Sorted(maps.Keys(x.Capabilities)) {
@@ -106,8 +92,6 @@ func render(v any, asJSON bool) (string, error) {
 		for _, e := range x.Events {
 			lines = append(lines, fmt.Sprintf("%d %s %s %s %q %s", e.Seq, e.Category, e.Attribution, e.ActionID, e.Summary, e.EvidenceRef))
 		}
-	case p.DeployResponse:
-		return fmt.Sprintf("%s build=%s pid=%d replaced=%t %dms", x.AppID, x.BuildID, x.PID, x.Replaced, x.DurationMS), nil
 	case client.StateRootsResponse:
 		for _, r := range x.Roots {
 			lines = append(lines, fmt.Sprintf("%s %s %s %s %s", r.Alias, r.Status, r.Access, r.RealPath, r.Reason))

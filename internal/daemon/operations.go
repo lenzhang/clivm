@@ -2,11 +2,16 @@ package daemon
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"maps"
+	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"clivm/internal/adapters"
+	"clivm/internal/hotdeploy"
 	p "clivm/internal/protocol"
 )
 
@@ -27,6 +32,9 @@ func (s *session) capabilities(ctx context.Context) p.CapabilityReport {
 }
 
 func (s *session) deploy(ctx context.Context, req p.DeployRequest) (p.DeployResponse, error) {
+	if err := validateStability(req.WaitStableMS); err != nil {
+		return p.DeployResponse{}, err
+	}
 	if req.Mode == "" {
 		req.Mode = p.DeployUpgrade
 	}
@@ -41,7 +49,56 @@ func (s *session) deploy(ctx context.Context, req p.DeployRequest) (p.DeployResp
 		s.info.AppID = req.AppID
 	}
 	s.info.AppBuildID, s.info.AppPID = report.BuildID, report.PID
-	return p.DeployResponse{Session: s.info, AppID: s.info.AppID, BuildID: report.BuildID, PID: report.PID, Replaced: report.Replaced, DurationMS: report.DurationMS}, nil
+	s.info.ArtifactSHA256 = artifactDigest(req.ArtifactPath, report.BuildID)
+	s.info.ArtifactSource = req.ArtifactSource
+	if req.ArtifactPath != "" && req.ArtifactSource == "" {
+		s.info.ArtifactSource = filepath.Clean(req.ArtifactPath)
+	}
+	if err := s.launchAndVerify(ctx, req); err != nil {
+		return p.DeployResponse{}, err
+	}
+	return p.DeployResponse{
+		Session: s.info, AppID: s.info.AppID, BuildID: report.BuildID, PID: s.info.AppPID,
+		Replaced: report.Replaced, DurationMS: report.DurationMS,
+		AppStatus: s.info.AppStatus, AppCheck: s.info.AppCheck,
+		ArtifactSHA256: s.info.ArtifactSHA256, ArtifactSource: s.info.ArtifactSource,
+	}, nil
+}
+
+// Simulator deployments already report the main executable's SHA-256.
+// Other adapters may only provide a build label, or use a synthetic path.
+func artifactDigest(path, build string) string {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return build
+	}
+	st, err := os.Stat(resolved)
+	if err != nil {
+		return build
+	}
+	files := []string{resolved}
+	if st.IsDir() && strings.EqualFold(filepath.Ext(filepath.Clean(path)), ".app") {
+		if len(build) == 64 {
+			if _, err := hex.DecodeString(build); err == nil {
+				return strings.ToLower(build)
+			}
+		}
+		name := strings.TrimSuffix(filepath.Base(resolved), filepath.Ext(resolved))
+		files = []string{
+			filepath.Join(resolved, name), filepath.Join(resolved, "Contents", "MacOS", name),
+			filepath.Join(resolved, "Info.plist"), filepath.Join(resolved, "Contents", "Info.plist"),
+		}
+	}
+	for _, file := range files {
+		fi, err := os.Lstat(file)
+		if err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		if digest, _, err := hotdeploy.ComputeArtifactHash(file); err == nil {
+			return digest
+		}
+	}
+	return build
 }
 
 // The protocol declares this response by name without a Go definition.

@@ -62,6 +62,23 @@ func Compact(lines ...string) string {
 func Render(v any, asJSON bool) (string, error) {
 	if !asJSON {
 		switch x := v.(type) {
+		case p.SessionInfo:
+			return sessionDetail(x), nil
+		case []p.SessionInfo:
+			if len(x) == 0 {
+				return "(none)", nil
+			}
+			var lines []string
+			for _, s := range x {
+				lines = append(lines, sessionDetail(s))
+			}
+			return strings.Join(lines, "\n"), nil
+		case p.DeployResponse:
+			line := fmt.Sprintf("%s build=%s pid=%d replaced=%t %dms", x.AppID, x.BuildID, x.PID, x.Replaced, x.DurationMS)
+			s := x.Session
+			s.AppStatus, s.AppCheck = x.AppStatus, x.AppCheck
+			s.ArtifactSHA256, s.ArtifactSource = x.ArtifactSHA256, x.ArtifactSource
+			return clean(line) + "\n" + sessionDetail(s), nil
 		case p.ActionResult:
 			return Action(x), nil
 		case p.UISnapshot:

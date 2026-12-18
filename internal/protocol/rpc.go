@@ -53,6 +53,11 @@ type UpRequest struct {
 	Provider            string             `json:"provider,omitempty"`
 	AppID               string             `json:"app_id,omitempty"`
 	ArtifactPath        string             `json:"artifact_path,omitempty"`
+	WaitStableMS        int                `json:"wait_stable_ms,omitempty"`
+	WaitForeground      string             `json:"wait_foreground,omitempty"`
+	WaitVisible         string             `json:"wait_visible,omitempty"`
+	ArtifactSource      string             `json:"artifact_source,omitempty"`
+	WorkspaceDir        string             `json:"workspace_dir,omitempty"`
 	RequireCapabilities []string           `json:"require_capabilities,omitempty"`
 	Headless            *bool              `json:"headless,omitempty"`
 	LeaseTTLSeconds     int                `json:"lease_ttl_seconds,omitempty"`
@@ -86,18 +91,26 @@ type EventsResponse struct {
 }
 
 type DeployRequest struct {
-	ArtifactPath string     `json:"artifact_path"`
-	AppID        string     `json:"app_id,omitempty"`
-	Mode         DeployMode `json:"mode"`
+	ArtifactPath   string     `json:"artifact_path"`
+	AppID          string     `json:"app_id,omitempty"`
+	WaitStableMS   int        `json:"wait_stable_ms,omitempty"`
+	WaitForeground string     `json:"wait_foreground,omitempty"`
+	WaitVisible    string     `json:"wait_visible,omitempty"`
+	ArtifactSource string     `json:"artifact_source,omitempty"`
+	Mode           DeployMode `json:"mode"`
 }
 
 type DeployResponse struct {
-	Session    SessionInfo `json:"session"`
-	AppID      string      `json:"app_id"`
-	BuildID    string      `json:"build_id"`
-	PID        int         `json:"pid"`
-	Replaced   bool        `json:"replaced"`
-	DurationMS int64       `json:"duration_ms"`
+	AppStatus      AppStatus        `json:"app_status,omitempty"`
+	AppCheck       *AppHealthReport `json:"app_check,omitempty"`
+	ArtifactSHA256 string           `json:"artifact_sha256,omitempty"`
+	ArtifactSource string           `json:"artifact_source,omitempty"`
+	Session        SessionInfo      `json:"session"`
+	AppID          string           `json:"app_id"`
+	BuildID        string           `json:"build_id"`
+	PID            int              `json:"pid"`
+	Replaced       bool             `json:"replaced"`
+	DurationMS     int64            `json:"duration_ms"`
 }
 
 type ResetRequest struct {
