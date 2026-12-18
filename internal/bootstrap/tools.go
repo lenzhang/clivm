@@ -10,13 +10,26 @@ import (
 	"clivm/internal/providers/harmony"
 )
 
+func configureCommand(cmd *exec.Cmd) {
+	// Bound the wait for inherited pipes even if a descendant survives cancellation.
+	cmd.WaitDelay = time.Second
+	configureProcessGroup(cmd)
+}
+
+func runCommandOutput(ctx context.Context, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	configureCommand(cmd)
+	return cmd.Output()
+}
+
 func verifyToolVersion(ctx context.Context, bin string, args ...string) bool {
 	if bin == "" {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	return exec.CommandContext(ctx, bin, args...).Run() == nil
+	_, err := runCommandOutput(ctx, bin, args...)
+	return err == nil
 }
 
 // Version commands are local to the client. Pin a validated virtual target
