@@ -117,15 +117,43 @@ Share URL:  https://share.example.org/s/k9x2m?t=eyJ...  (via clivm-relay)
 
 ---
 
-## 5. 环境制品、快照边界与恢复安全（防幽灵故障）
+## 5. 系统镜像、应用快照与恢复屏障
 
-1. **三级制品职责分离（确保新同学拉起即用）**：
-   - **`EnvironmentRecipe` (`clivm.yaml`)**：随项目 Git 仓库分发，定义五端构建产物路径、依赖的底座版本、数据映射与预设 Fixture——任何开发同学 `git pull` 后一条 `clivm up` 即可按配方装配。
-   - **`DiskTemplate`**：团队内部镜像源分发的标准化黄金 OS 磁盘底座（已跳过首次引导、配置好自动登录桌面与端侧 Helper；下载一次后在开发机本地缓存，每次用 CoW 0 秒克隆分支）。同时提供 `preauthorized`（免权限弹窗直奔业务）和 `first_run`（专测首次授权交互）两类模板策略。
-   - **`RuntimeCheckpoint`**：含 RAM/设备/NVRAM/`swtpm` 的检查点，**仅作为开发机本地加速缓存**（不跨机器拷贝，默认停在“App 已装好、尚未建立外部服务端登录连接”的状态；若宿主机系统升级或 GPU 状态不兼容，自动无感降级回 CoW 磁盘启动）。
-2. **强制恢复屏障（`Restore Barrier`）与五元组身份**：
-   - 任何休眠/快照/热池实例交付前必须通过：`递增 epoch → 控制重连 → 时钟偏差校验 → 网络/半死连接重置 → 动态测试帧图形健康检查 → App 就绪 → LEASED`。
-   - 所有请求、事件与证据携带 `(environment_id, instance_id, session_id, epoch, action_id)`，杜绝旧代数异步回调污染当前会话。
+### 5.1 存储边界
+
+| 对象 | 用途 | 共享方式 |
+| --- | --- | --- |
+| 项目配置 `clivm.yaml` | 声明目标平台、应用 ID、构建产物路径或快照名称 | 随项目提交，`snapshot` 字段只引用快照名称 |
+| 系统镜像模板（`DiskTemplate`） | 提供只读系统盘和端侧辅助程序。日常回归可用 `preauthorized`，首次授权测试用 `first_run` | 按版本分发或从 NAS 只读挂载 |
+| 预装应用快照（v0.4.0） | 保存指定平台上已安装的应用及其本地数据，作为多个会话共同的初始状态 | 本地零拷贝克隆，跨目录或主机用归档复制 |
+| 运行时检查点（`RuntimeCheckpoint`） | 缓存内存、设备、NVRAM 或 `swtpm` 状态，加快本机启动 | 仅限原主机使用，运行环境不兼容时从磁盘启动 |
+
+### 5.2 五端预装应用快照与零拷贝克隆（v0.4.0）
+
+macOS、Windows、Android、iOS 和 HarmonyOS / OpenHarmony 共用 `clivm snapshot` 接口。以 HarmonyOS 为例，先运行 `clivm up` 安装应用。完成首次引导、登录测试账号或导入测试数据后，保存当前会话的快照。
+
+```sh
+clivm snapshot save app-v1.2 --description "Pre-installed v1.2 with onboarding completed"
+clivm snapshot list
+clivm snapshot list --target harmonyos
+clivm snapshot inspect app-v1.2
+```
+
+- **恢复与隔离**。运行 `clivm up --snapshot app-v1.2`，或在项目配置 `clivm.yaml` 中设置 `snapshot: app-v1.2` 后运行 `clivm up`。存储层为每个会话创建独立的写时复制（CoW）克隆或 `qcow2` 增量盘。并行会话共享只读快照，写入仅对当前会话可见。
+- **应用版本**。省略 `--artifact` 时直接启动预装应用。执行 `clivm up --snapshot app-v1.2 --artifact build/new.hap` 时，先恢复快照，再在该会话中升级应用。两种启动方式都要经过恢复屏障。
+- **本地克隆**。`clivm snapshot clone app-v1.2 app-v1.2-experiment` 创建独立命名的快照副本。CoW 共享未修改的磁盘块，实现零拷贝克隆。
+- **归档迁移**。用 `clivm snapshot export app-v1.2 ./app-v1.2.tar.gz` 导出可迁移的归档。复制到其他目录、NAS 或同事的电脑后，在目标端执行 `clivm snapshot import ./app-v1.2.tar.gz --name app-v1.2`，导入时校验 SHA-256。
+- **删除**。只有当所有依赖实验快照的会话都已结束，才能执行 `clivm snapshot delete app-v1.2-experiment`。
+
+### 5.3 恢复屏障（Restore Barrier）与会话身份
+
+从应用快照、运行时检查点或热池恢复的实例，交付前都要完成以下步骤。
+
+```text
+递增 epoch → 控制重连 → 校验时钟偏差 → 重置网络和失效连接 → 检查图形测试帧 → 确认应用就绪 → LEASED
+```
+
+请求、事件与证据均携带 `(environment_id, instance_id, session_id, epoch, action_id)`，避免恢复前发出的异步回调影响当前会话。
 
 ---
 

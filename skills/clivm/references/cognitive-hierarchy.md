@@ -1,7 +1,7 @@
 # Choose the cheapest reliable observation
 
-Use the 95% semantic / 5% visual split as a planning heuristic. Choose the
-observation that can actually distinguish success from failure.
+Start with the native semantic UI tree on all five platforms. Use a guest
+screenshot when the result depends on what was drawn or a node is missing.
 
 ## Semantic checks
 
@@ -21,12 +21,17 @@ observation that can actually distinguish success from failure.
 
 ## Visual checks
 
-Use vision for Canvas or WebGL surfaces with no useful nodes, or to judge
-clipping, alignment, color and overlap. On builds offering `clivm screenshot --som`,
-use its Set-of-Marks overlay to associate a visible control with a current
-node. Recheck the tree after scrolling or rotating. Never reuse a mark as a
-persistent selector. For appearance checks, inspect the unmarked guest image
-as well because labels can cover the defect.
+Run `clivm screenshot screen.png` for custom Canvas, WebGL, 2D/3D game or Skia
+surfaces with no accessibility nodes. Custom security keyboards and legacy
+DirectUI controls may also suppress the tree. Inspect the unmarked image for
+clipping, overflow, occlusion, broken images or dark-mode color and contrast
+issues even when the tree reports `visible=true`.
+
+If an icon-only button has bounds but lacks `accessibilityLabel`,
+`contentDescription` or `testID`, run `clivm screenshot screen.png --som`.
+Match a numbered box to the current ref using the command output, for example
+`[1] → @e1`. Marks require exposed nodes. Recheck the tree after scrolling or
+rotating and never reuse a mark as a persistent selector.
 
 If capture or semantics are unavailable, report exactly which checks remain
 unverified. Keep all capture and input inside the guest.
