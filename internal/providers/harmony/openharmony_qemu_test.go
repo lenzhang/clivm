@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -472,5 +473,48 @@ func TestOpenHarmonySnapshotFork(t *testing.T) {
 	}
 	if err = snapshot.Verify(spec.CheckpointPath); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestQEMUClockSyncAndRemeasure(t *testing.T) {
+	for _, mode := range []string{"epoch", "fallback", "persistent"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("SYNC_MODE", mode)
+			h, calls := clockHDC(t, `
+case "$*" in
+"+%s%3N")
+  if [ ! -f "$0.synced" ]; then
+    echo "$(( $(date +%s) - 3 ))000"
+  elif [ "$SYNC_MODE" = persistent ]; then
+    echo "$(( $(date +%s) + 3 ))000"
+  else
+    echo "$(date +%s)500"
+  fi ;;
+"-u -s @"*)
+  if [ "$SYNC_MODE" = fallback ]; then echo 'date: invalid date'; exit 0; fi
+  touch "$0.synced" ;;
+"-u "*) touch "$0.synced" ;;
+*) exit 2 ;;
+esac`)
+			p := NewOpenHarmonyQEMUProvider(OpenHarmonyQEMUConfig{VerifyGuest: func(context.Context, HDC) (bool, bool, error) {
+				return true, true, nil
+			}})
+			p.instances["guest"] = &ohosInstance{hdc: h, cmd: &exec.Cmd{}}
+			r, err := p.VerifyRestoreBarrier(t.Context(), "guest")
+			pattern := `^\+%s%3N\n-u -s @[0-9]{10}\n`
+			if mode == "fallback" {
+				pattern += `-u [0-9]{12}\.[0-9]{2}\n`
+			}
+			if !regexp.MustCompile(pattern + `\+%s%3N\n$`).MatchString(calls()) {
+				t.Fatalf("unexpected guest commands %q", calls())
+			}
+			if mode == "persistent" {
+				if err == nil || !strings.Contains(r.FailureReason, "1000 ms") || r.ClockSkewMS <= 1000 || r.ClockSkewMS >= 5000 || r.NetworkResetOK {
+					t.Fatal(r, err)
+				}
+			} else if err != nil || !r.GraphicsCanaryOK || r.ClockSkewMS < -1000 || r.ClockSkewMS > 1000 {
+				t.Fatal(r, err)
+			}
+		})
 	}
 }

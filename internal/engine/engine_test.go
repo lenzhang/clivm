@@ -13,16 +13,19 @@ import (
 
 type device struct {
 	adapters.DeviceAdapter
-	reads, clicks int
-	ui            p.UISnapshot
-	animate, hang bool
-	last          p.ActionRequest
-	failure       error
+	reads, clicks       int
+	ui                  p.UISnapshot
+	animate, hang       bool
+	last                p.ActionRequest
+	failure, inspectErr error
 }
 
 func (d *device) Capabilities(context.Context) map[string]p.CapabilityDescriptor { return nil }
 func (d *device) InspectUI(ctx context.Context, epoch uint64, _ p.UIQuery) (*p.UISnapshot, error) {
 	d.reads++
+	if d.inspectErr != nil {
+		return nil, d.inspectErr
+	}
 	if d.hang && d.clicks > 0 {
 		<-ctx.Done()
 		return nil, ctx.Err()
@@ -206,5 +209,53 @@ func TestUntil(t *testing.T) {
 	e.app = nil
 	if r := e.Expect(t.Context(), p.AssertionCondition{Kind: "app_event"}, 0); r.Assertion.Status != p.AssertInconclusive {
 		t.Fatal(r)
+	}
+}
+
+func TestLaunchWithoutUI(t *testing.T) {
+	noWDA := errors.New("WebDriverAgent session required")
+	e, d := setup()
+	d.inspectErr = noWDA
+	req := p.ActionRequest{Kind: p.ActionLaunch, Text: "org.example", ActionID: "launch", Wait: p.WaitSpec{Mode: p.WaitAck}}
+	r := e.Execute(t.Context(), req)
+	if r.Execution.Status != p.ExecApplied || r.Observation.Coverage["ui"] != "unavailable" ||
+		d.reads != 0 || d.clicks != 1 || d.last.Text != req.Text || d.last.Epoch != 1 {
+		t.Fatal(r, d)
+	}
+	if r := e.Execute(t.Context(), req); !r.Execution.Deduplicated || d.clicks != 1 {
+		t.Fatal(r, d)
+	}
+	for _, kind := range []p.ActionKind{p.ActionTap, p.ActionLaunch} {
+		r := e.Execute(t.Context(), p.ActionRequest{Kind: kind, Target: p.Selector{TestID: "buy"}})
+		if r.Execution.Status != p.ExecFailed || r.Execution.Error != noWDA.Error() || d.clicks != 1 {
+			t.Fatal(r, d)
+		}
+	}
+}
+
+func TestLaunchWaitWithoutUI(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		wait      p.WaitSpec
+		assertion p.AssertionStatus
+		reads     int
+	}{
+		{"settle", p.WaitSpec{Mode: p.WaitSettle}, p.AssertNotRequested, 2},
+		{"visible", p.WaitSpec{Mode: p.WaitUntil, Condition: &p.AssertionCondition{Kind: "visible", Expr: "Buy"}}, p.AssertInconclusive, 2},
+		{"not visible", p.WaitSpec{Mode: p.WaitUntil, Condition: &p.AssertionCondition{Kind: "not_visible", Expr: "Gone"}}, p.AssertInconclusive, 2},
+		{"event", p.WaitSpec{Mode: p.WaitUntil, Condition: &p.AssertionCondition{Kind: "app_event", Expr: "purchased", TimeoutMS: 100}}, p.AssertPassed, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, d := setup()
+			d.inspectErr = errors.New("WebDriverAgent session required")
+			r := e.Execute(t.Context(), p.ActionRequest{Kind: p.ActionLaunch, Wait: tc.wait})
+			if r.Execution.Status != p.ExecApplied || d.clicks != 1 || d.reads != tc.reads ||
+				r.Observation.Coverage["ui"] != "unavailable" || r.Assertion.Status != tc.assertion {
+				t.Fatal(r, d)
+			}
+			if tc.wait.Mode == p.WaitSettle && (r.Settle.Status == "settled" || len(r.Settle.Pending) != 1 || r.Settle.Pending[0] != "ui") {
+				t.Fatal(r.Settle)
+			}
+		})
 	}
 }

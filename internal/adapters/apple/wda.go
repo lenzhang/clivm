@@ -2,6 +2,7 @@ package apple
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"encoding/xml"
@@ -399,7 +400,7 @@ func (s *Simulator) PerformAction(ctx context.Context, epoch uint64, r p.ActionR
 	var err error
 	switch r.Kind {
 	case p.ActionLaunch:
-		_, err = s.LaunchApp(ctx, s.AppID)
+		_, err = s.LaunchApp(ctx, cmp.Or(r.Text, r.Target.Name, s.AppID))
 	case p.ActionSwipe, p.ActionScroll:
 		if r.From == nil || r.To == nil {
 			return report, errors.New("missing drag endpoints")

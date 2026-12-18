@@ -4,14 +4,17 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"image"
 	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"clivm/internal/protocol"
 	provider "clivm/internal/providers/harmony"
@@ -255,5 +258,59 @@ func TestReadOnlySQLite(t *testing.T) {
 	}
 	if _, err := a.QuerySQLiteReadOnly(ctx, "", "app.db", "WITH q AS (SELECT 1) DELETE FROM items"); err == nil {
 		t.Fatal("write succeeded")
+	}
+}
+
+func TestDeployInstallDiagnostics(t *testing.T) {
+	const perm = "ohos.permission.READ_IMAGEVIDEO"
+	const rejection = "[Info]App install path:...\nerror: failed to install bundle.\ncode:9568289\nerror: install parse profile prop check error: " + perm + "\n"
+	exit := errors.New("exit status 1")
+	for _, tc := range []struct {
+		name, output string
+		exit         error
+		code         string
+		perms        []string
+		reason       string
+	}{
+		{"rejected", rejection, nil, "9568289", []string{perm}, "install parse profile prop check error"},
+		{"nonzero", "\x1b[31merror:\x1b[0m bad\t\tprofile\x00code = 1234\n" + perm + " ohos.permission.CAMERA " + perm, exit, "1234", []string{perm, "ohos.permission.CAMERA"}, "error: bad profile"},
+		{"nonzero overrides success", "install bundle successfully.", exit, "", nil, "install bundle successfully."},
+		{"long output", strings.Repeat("progress ", 120) + rejection + strings.Repeat("后", 610), nil, "9568289", []string{perm}, "install parse profile prop check error"},
+		{"mixed", "msg:install bundle successfully.\n[Fail] rejected", nil, "", nil, "[Fail] rejected"},
+		{"error", "transfer success\nERROR: invalid package", nil, "", nil, "invalid package"},
+		{"failure", "success\nFailed to install bundle", nil, "", nil, "Failed to install bundle"},
+		{"no confirmation", "unsuccessful", nil, "", nil, "unsuccessful"},
+		{"empty", "", nil, "", nil, "did not confirm"},
+		{"installed", "msg:install bundle successfully.", nil, "", nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := HarmonyAdapter{run: func(_ context.Context, args ...string) ([]byte, error) {
+				if strings.Join(args, " ") != "install -r old.hap" {
+					t.Fatal(args)
+				}
+				return []byte(tc.output), tc.exit
+			}}
+			report, err := a.DeployApp(t.Context(), "old.hap", protocol.DeployUpgrade)
+			if tc.reason == "" {
+				if err != nil || !report.Replaced {
+					t.Fatal(report, err)
+				}
+				return
+			}
+			var failure *InstallError
+			if report.Replaced || !errors.As(err, &failure) || failure.Code != tc.code ||
+				!slices.Equal(failure.Permissions, tc.perms) || failure.ExitError != tc.exit || tc.exit != nil && !errors.Is(err, tc.exit) {
+				t.Fatal(report, err)
+			}
+			if !strings.Contains(failure.Summary, tc.reason) || utf8.RuneCountInString(failure.Summary) > 600 ||
+				!utf8.ValidString(failure.Summary) || strings.ContainsAny(err.Error(), "\x1b\x00\r\n\t") {
+				t.Fatal(err)
+			}
+			for _, part := range append(tc.perms, tc.reason, tc.code) {
+				if !strings.Contains(err.Error(), part) {
+					t.Fatalf("missing %q in %v", part, err)
+				}
+			}
+		})
 	}
 }

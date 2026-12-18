@@ -222,7 +222,11 @@ func (s *Simulator) LaunchApp(ctx context.Context, app string) (int, error) {
 	if !ok || id != app || err != nil || pid <= 0 {
 		return 0, fmt.Errorf("invalid simctl launch response %q", data)
 	}
-	s.pid.Store(int64(pid))
+	// ProcessGroup tracks only the configured app, even after an explicit
+	// launch of a different bundle.
+	if app == s.AppID {
+		s.pid.Store(int64(pid))
+	}
 	return pid, nil
 }
 
@@ -263,13 +267,29 @@ func (s *Simulator) ProcessGroup(ctx context.Context, app string) (*p.ProcessGro
 }
 
 func (s *Simulator) CaptureFrame(ctx context.Context, epoch uint64) (*p.FramePacket, error) {
-	data, err := s.Run.Simctl(ctx, "io", s.UDID, "screenshot", "--type=png", "-")
+	// Recent simctl versions treat "-" as a literal filename.
+	dir, err := os.MkdirTemp("", "clivm-simshot-")
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := png.DecodeConfig(bytes.NewReader(data))
+	defer os.RemoveAll(dir)
+	outPath := filepath.Join(dir, "frame.png")
+	if _, err := s.Run.Simctl(ctx, "io", s.UDID, "screenshot", "--type=png", outPath); err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(outPath)
 	if err != nil {
 		return nil, err
+	}
+	if len(data) == 0 {
+		return nil, errors.New("empty simctl screenshot")
+	}
+	cfg, err := png.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("invalid simctl screenshot: %w", err)
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 {
+		return nil, errors.New("invalid simctl screenshot dimensions")
 	}
 	scale := 1.0
 	if s.WDA != nil && s.WDA.Scale > 0 {

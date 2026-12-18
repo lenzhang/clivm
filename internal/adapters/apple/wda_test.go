@@ -221,3 +221,26 @@ func TestWDAExpiredSessionDoesNotReplayTap(t *testing.T) {
 		t.Fatal(err, requests.Load())
 	}
 }
+
+func TestSimulatorLaunchWithoutWDA(t *testing.T) {
+	s := Simulator{UDID: "sim", AppID: "org.default"}
+	for _, tc := range []struct{ text, name, want, pid string }{
+		{"", "", "org.default", "42"},
+		{"org.positional", "", "org.positional", "43"},
+		{"", "org.named", "org.named", "44"},
+		{"org.positional", "org.named", "org.positional", "45"},
+	} {
+		calls := 0
+		s.Run = func(_ context.Context, bin string, args ...string) ([]byte, error) {
+			calls++
+			if bin != "xcrun" || strings.Join(args, " ") != "simctl launch sim "+tc.want {
+				t.Fatal(bin, args)
+			}
+			return []byte(tc.want + ": " + tc.pid), nil
+		}
+		r, err := s.PerformAction(t.Context(), 1, p.ActionRequest{Kind: p.ActionLaunch, Text: tc.text, Target: p.Selector{Name: tc.name}})
+		if err != nil || r.Status != p.ExecApplied || calls != 1 || s.pid.Load() != 42 {
+			t.Fatal(tc, r, err, calls, s.pid.Load())
+		}
+	}
+}
