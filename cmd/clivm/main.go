@@ -37,7 +37,7 @@ Session precedence is explicit ID or --session, CLIVM_SESSION, .clivm/current_se
   snapshot clone SRC DST [--description TEXT]
   snapshot export NAME OUT.TAR.GZ|DIR [--standalone] | snapshot import SRC [--name NAME]
   up [recipe] [--target OS --provider NAME --snapshot NAME --app-id ID --artifact PATH]
-  ps | capabilities | proc | down
+  ps [--all] | capabilities | proc | down
   ui [--interactive --find TEXT --within REF --since N --budget N]
   act [SESSION] tap REF | type REF TEXT | key KEY | back | launch [APP]
   act [SESSION] swipe|scroll X1,Y1 X2,Y2
@@ -240,12 +240,16 @@ func (c *command) execute(name string) (any, error) {
 	case "up":
 		return c.up()
 	case "ps":
+		all := f.Bool("all", false, "list sessions across all live local daemons")
 		pos, err := c.parse()
 		if err != nil {
 			return nil, err
 		}
 		if len(pos) > 0 {
 			return nil, errors.New("ps takes no arguments")
+		}
+		if *all {
+			return client.AllSessions(ctx)
 		}
 		return d.Sessions(ctx)
 	case "act":

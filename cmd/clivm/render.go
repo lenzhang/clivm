@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -74,6 +75,13 @@ func render(v any, asJSON bool) (string, error) {
 		}
 	case p.SnapshotExportResponse:
 		return fmt.Sprintf("Exported %s to %s (%s, %d bytes)", x.Snapshot.Name, x.OutputPath, x.Format, x.Bytes), nil
+	case []client.WorkspaceSession:
+		sessions := make([]p.SessionInfo, len(x))
+		for i, row := range x {
+			sessions[i] = row.Session
+			sessions[i].WorkspaceDir = cmp.Or(row.Session.WorkspaceDir, row.DaemonWorkspace, row.Socket)
+		}
+		return format.SessionTable(sessions), nil
 	case p.CapabilityReport:
 		lines = append(lines, fmt.Sprintf("%s %s %s %s", x.SessionID, x.Platform, x.Provider, x.Execution))
 		for _, k := range slices.Sorted(maps.Keys(x.Capabilities)) {

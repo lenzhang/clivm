@@ -3,11 +3,16 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -84,7 +89,6 @@ func TestLaunchCLI(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	t.Setenv("CLIVM_NO_AUTOSTART", "1")
 	waitForDaemon(t, socket)
 	cli := func(code int, args ...string) string {
 		t.Helper()
@@ -131,11 +135,121 @@ func waitForDaemon(t *testing.T, socket string) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	for {
-		if _, err := client.New().Health(ctx); err == nil {
+		if _, err := client.NewForSocket(socket).Health(ctx); err == nil {
 			return
 		} else if ctx.Err() != nil {
 			t.Fatalf("waiting for %s: %v", socket, err)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestWorkspacePS(t *testing.T) {
+	root := t.TempDir()
+	bin := buildCommand(t, root, "clivm")
+	server := buildCommand(t, root, "clivmd")
+	isolateDaemon(t, root)
+	t.Setenv("HOME", root)
+	t.Setenv("CLIVM_EPHEMERAL_DIR", filepath.Join(root, "instances"))
+	t.Setenv("CLIVM_HOST_CONFIG", filepath.Join(root, "host.json"))
+	t.Setenv("CLIVM_NO_AUTOSTART", "1")
+	t.Setenv("TMPDIR", root)
+
+	type workspace struct {
+		dir, socket string
+		session     p.SessionInfo
+		stop        func()
+	}
+	start := func(target string) workspace {
+		t.Helper()
+		dir := filepath.Join(root, target)
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		socket := filepath.Join(dir, "s")
+		cmd := exec.Command(server, "--socket", socket, "--share-listen=")
+		cmd.Dir = dir
+		cmd.Env = append(cmd.Environ(), p.EnvSocketPath+"="+socket)
+		cmd.Stderr = os.Stderr
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		stop := sync.OnceFunc(func() {
+			if err := cmd.Process.Signal(os.Interrupt); err != nil {
+				t.Error(err)
+			}
+			timer := time.AfterFunc(10*time.Second, func() { _ = cmd.Process.Kill() })
+			defer timer.Stop()
+			if err := cmd.Wait(); err != nil {
+				t.Error(err)
+			}
+		})
+		t.Cleanup(stop)
+		waitForDaemon(t, socket)
+		content := []byte(target + " build")
+		if err := os.WriteFile(filepath.Join(dir, "demo.apk"), content, 0600); err != nil {
+			t.Fatal(err)
+		}
+		var s p.SessionInfo
+		out := workspaceCLI(t, bin, dir, socket, 0, "up", "--target", target, "--provider", "torture",
+			"--app-id", "example.app", "--artifact", "demo.apk", "--artifact-source", target+"-build",
+			"--wait-stable", "0", "--wait-foreground", "main", "--wait-visible", "Submit", "--json")
+		decodeCLI(t, out, &s)
+		if s.ArtifactSHA256 != fmt.Sprintf("%x", sha256.Sum256(content)) || s.WorkspaceDir != dir ||
+			s.Target != p.TargetOS(target) || s.AppStatus != p.AppStatusRunning || s.AppCheck == nil ||
+			s.AppCheck.VisibleText != "Submit" || s.AppCheck.ForegroundApp != "main" || s.ExpiresAt.IsZero() {
+			t.Fatalf("unexpected session %+v", s)
+		}
+		return workspace{dir, socket, s, stop}
+	}
+	a, b := start("ios"), start("android")
+	ps := func(args ...string) string {
+		t.Helper()
+		return workspaceCLI(t, bin, a.dir, a.socket, 0, append([]string{"ps"}, args...)...)
+	}
+	if out := ps(); !strings.Contains(out, a.session.Identity.SessionID) || strings.Contains(out, b.session.Identity.SessionID) || !strings.Contains(out, "APP_CHECK STAGE=ready") {
+		t.Fatal(out)
+	}
+	table := ps("--all")
+	var rows []client.WorkspaceSession
+	decodeCLI(t, ps("--all", "--json"), &rows)
+	if len(rows) != 2 {
+		t.Fatal(rows)
+	}
+	for _, w := range []workspace{a, b} {
+		s := w.session
+		i := slices.IndexFunc(rows, func(r client.WorkspaceSession) bool { return r.Socket == w.socket })
+		if i < 0 || rows[i].DaemonWorkspace != w.dir || !reflect.DeepEqual(rows[i].Session, s) {
+			t.Fatalf("missing workspace %s: %+v", w.dir, rows)
+		}
+		for _, part := range []string{s.Identity.SessionID, string(s.Target), s.Provider, string(s.Phase), "running", "example.app", s.ArtifactSHA256[:12], s.ArtifactSource, w.dir, s.ExpiresAt.Format(time.RFC3339)} {
+			if !strings.Contains(table, part) {
+				t.Fatalf("missing %q in %s", part, table)
+			}
+		}
+	}
+	countRecords := func(want int) {
+		t.Helper()
+		entries, err := os.ReadDir(client.DaemonRegistryDir())
+		if err != nil || len(entries) != want {
+			t.Fatalf("want %d entries, got %v %v", want, entries, err)
+		}
+	}
+	b.stop()
+	countRecords(1)
+	// Simulate a stale entry left by an unclean shutdown.
+	if err := client.RegisterDaemon(client.DaemonRecord{Socket: b.socket, WorkspaceDir: b.dir}); err != nil {
+		t.Fatal(err)
+	}
+	countRecords(2)
+	decodeCLI(t, ps("-all", "--json"), &rows)
+	if len(rows) != 1 || rows[0].Socket != a.socket {
+		t.Fatal(rows)
+	}
+	countRecords(1)
+	a.stop()
+	countRecords(0)
+	if out := strings.TrimSpace(ps("--all", "--json")); out != "[]" {
+		t.Fatal(out)
 	}
 }

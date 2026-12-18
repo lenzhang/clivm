@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,10 +42,7 @@ func daemonBinary() (string, error) {
 func EnsureDaemon(parent context.Context, socket string) error {
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
-	probe := Client{base: "http://unix", http: &http.Client{Transport: &http.Transport{
-		DisableKeepAlives: true,
-		DialContext:       func(ctx context.Context, _, _ string) (net.Conn, error) { return dialSocket(ctx, socket) },
-	}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	probe := NewForSocket(socket)
 	if _, err := probe.Health(ctx); !missingSocket(err) || !mayStart(socket) {
 		return err
 	}

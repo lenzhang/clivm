@@ -3,7 +3,9 @@ package format
 import (
 	"cmp"
 	"fmt"
+	"path/filepath"
 	"strings"
+	"text/tabwriter"
 	"time"
 
 	p "clivm/internal/protocol"
@@ -50,4 +52,36 @@ func expiry(s p.SessionInfo) string {
 		return "-"
 	}
 	return s.ExpiresAt.Format(time.RFC3339)
+}
+
+// SessionTable keeps each workspace lease on one line, including its build.
+func SessionTable(sessions []p.SessionInfo) string {
+	if len(sessions) == 0 {
+		return "(none)"
+	}
+	var b strings.Builder
+	w := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "SESSION\tTARGET\tPROVIDER\tPHASE\tAPP_STATUS\tAPP\tARTIFACT\tWORKSPACE\tEXPIRES")
+	for _, s := range sessions {
+		digest := s.ArtifactSHA256
+		if len(digest) == 64 {
+			digest = digest[:12]
+		}
+		source := s.ArtifactSource
+		if filepath.IsAbs(source) || filepath.Ext(source) != "" {
+			source = filepath.Base(source)
+		}
+		artifact := cmp.Or(strings.TrimSpace(digest+" "+source), "-")
+		row := []string{
+			s.Identity.SessionID, string(s.Target), s.Provider, string(s.Phase),
+			string(cmp.Or(s.AppStatus, p.AppStatusUnknown)), cmp.Or(s.AppID, "-"),
+			artifact, cmp.Or(s.WorkspaceDir, "-"), expiry(s),
+		}
+		for i, cell := range row {
+			row[i] = clean(cell)
+		}
+		fmt.Fprintln(w, strings.Join(row, "\t"))
+	}
+	w.Flush()
+	return strings.TrimSuffix(b.String(), "\n")
 }

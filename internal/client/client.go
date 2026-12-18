@@ -25,27 +25,43 @@ type Client struct {
 	http *http.Client
 }
 
+func localSockets() (current, fallback string) {
+	current = os.Getenv(p.EnvSocketPath)
+	if home, err := os.UserHomeDir(); err == nil {
+		fallback = filepath.Join(home, ".clivm", "clivmd.sock")
+		if strings.HasPrefix(current, "~/") {
+			current = filepath.Join(home, current[2:])
+		}
+	}
+	return current, fallback
+}
+
 // New uses an explicit socket first, then an explicit host, then the
 // default user socket. Start only during dialing, before any request bytes are sent.
 func New() *Client {
-	socket, host := os.Getenv(p.EnvSocketPath), os.Getenv(p.EnvDaemonURL)
-	if home, err := os.UserHomeDir(); err == nil {
-		if strings.HasPrefix(socket, "~/") {
-			socket = filepath.Join(home, socket[2:])
-		}
-		if socket == "" && host == "" {
-			socket = filepath.Join(home, ".clivm", "clivmd.sock")
-		}
+	socket, fallback := localSockets()
+	host := os.Getenv(p.EnvDaemonURL)
+	if socket == "" && host == "" {
+		socket = fallback
 	}
 	if host == "" {
 		host = fmt.Sprintf("http://127.0.0.1:%d", p.DefaultHTTPPort)
 	}
-	tr := &http.Transport{}
-	if socket != "" {
+	return newClient(host, socket, true)
+}
+
+// NewForSocket connects to exactly one Unix socket without daemon autostart.
+func NewForSocket(socket string) *Client {
+	return newClient("http://unix", socket, false)
+}
+
+func newClient(host, socket string, autostart bool) *Client {
+	tr := &http.Transport{DisableKeepAlives: !autostart}
+	if socket != "" || !autostart {
 		host = "http://unix"
 		tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
 			conn, err := dialSocket(ctx, socket)
-			if !missingSocket(err) || !mayStart(socket) {
+			if !autostart || !missingSocket(err) || !mayStart(socket) {
 				return conn, err
 			}
 			if err := EnsureDaemon(ctx, socket); err != nil {
