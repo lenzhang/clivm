@@ -27,7 +27,7 @@ type database struct {
 
 func (d *database) start(ctx context.Context, path string) error {
 	d.path = path
-	if err := d.write(ctx, "PRAGMA journal_mode=WAL; CREATE TABLE orders(id INTEGER PRIMARY KEY, action_id TEXT, status TEXT NOT NULL DEFAULT 'submitted')"); err != nil {
+	if err := d.write(ctx, "PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY, action_id TEXT, status TEXT NOT NULL DEFAULT 'submitted')"); err != nil {
 		return err
 	}
 	d.keeper = exec.Command(sqlite, "-init", os.DevNull, "-batch", "-bail", path)

@@ -145,3 +145,116 @@ func CreateQCOW2Overlay(ctx context.Context, qemuImgBin, backingPath, backingFmt
 	report.Method = MethodQCOW2
 	return report, nil
 }
+
+// QCOW2Backing reads only the local header, without opening or locking the
+// backing image. A relative backing name is relative to the image itself.
+func QCOW2Backing(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	var h [20]byte
+	if _, err = io.ReadFull(f, h[:]); err != nil {
+		return "", err
+	}
+	if string(h[:4]) != "QFI\xfb" {
+		return "", errors.New("invalid qcow2 magic")
+	}
+	off, n := binary.BigEndian.Uint64(h[8:]), binary.BigEndian.Uint32(h[16:])
+	if off == 0 && n == 0 {
+		return "", nil
+	}
+	if off < 20 || off > 2<<20 || n == 0 || n > 1023 {
+		return "", errors.New("invalid qcow2 backing header")
+	}
+	b := make([]byte, n)
+	if _, err = f.ReadAt(b, int64(off)); err != nil {
+		return "", err
+	}
+	name := string(b)
+	if strings.ContainsAny(name, "\x00\r\n") || strings.Contains(name, ":") && filepath.VolumeName(name) == "" {
+		return "", errors.New("expected local qcow2 backing path")
+	}
+	if !filepath.IsAbs(name) {
+		name = filepath.Join(filepath.Dir(path), name)
+	}
+	return filepath.Abs(name)
+}
+
+// SnapshotBase returns the immutable image for a new overlay. When a template
+// moved, only a private copy in the instance directory is ever rebased.
+func SnapshotBase(ctx context.Context, bin, src, template, dir string) (string, error) {
+	backing, err := QCOW2Backing(src)
+	if err != nil || backing == "" {
+		return src, err
+	}
+	if st, err := os.Stat(backing); err == nil && st.Mode().IsRegular() {
+		return src, nil
+	}
+	if template == "" {
+		return "", errors.New("missing local base template")
+	}
+	local, err := filepath.Abs(template)
+	if err != nil {
+		return "", err
+	}
+	format, err := DetectDiskFormat(ctx, bin, local)
+	if err != nil {
+		return "", err
+	}
+	dst := filepath.Join(dir, "base-"+filepath.Base(src))
+	if _, err = NewDriver().CloneFile(ctx, src, dst); err != nil {
+		return "", err
+	}
+	if err = os.Chmod(dst, 0600); err != nil {
+		return "", err
+	}
+	if bin == "" {
+		bin = "qemu-img"
+	}
+	if out, err := exec.CommandContext(ctx, bin, "rebase", "-u", "-f", "qcow2", "-F", format, "-b", local, dst).CombinedOutput(); err != nil {
+		return "", fmt.Errorf("qemu-img rebase: %w: %s", err, out)
+	}
+	return dst, nil
+}
+
+// CloneSnapshotDisk normally needs only a CoW file clone. A privately
+// rebased base is destroyed with its instance, so fold it into the saved
+// image before the new snapshot can outlive that instance.
+func CloneSnapshotDisk(ctx context.Context, driver Driver, bin, src, dst string) error {
+	if filepath.Ext(src) == ".qcow2" {
+		if backing, err := QCOW2Backing(src); err == nil && filepath.Dir(backing) == filepath.Dir(src) {
+			// QEMU still owns the writable drive lock while the VM is paused.
+			tmp := dst + ".delta"
+			if _, err = driver.CloneFile(ctx, src, tmp); err != nil {
+				return err
+			}
+			defer os.Remove(tmp)
+			return ConvertQCOW2(ctx, bin, tmp, dst)
+		}
+	}
+	_, err := driver.CloneFile(ctx, src, dst)
+	return err
+}
+
+func ConvertQCOW2(ctx context.Context, bin, src, dst string) error {
+	if bin == "" {
+		bin = "qemu-img"
+	}
+	// Reserve a new output before invoking a tool that truncates its target.
+	f, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	if err = f.Close(); err != nil {
+		os.Remove(dst)
+		return err
+	}
+	input := "driver=qcow2,file.filename=" + strings.ReplaceAll(src, ",", ",,") + ",backing.read-only=on,backing.file.locking=off"
+	if out, err := exec.CommandContext(ctx, bin, "convert", "--image-opts", "-O", "qcow2", input, dst).CombinedOutput(); err != nil {
+		os.Remove(dst)
+		return fmt.Errorf("qemu-img convert: %w: %s", err, out)
+	}
+	return nil
+}

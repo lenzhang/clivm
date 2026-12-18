@@ -103,6 +103,7 @@ type LifecycleCapabilities struct {
 
 // EnvironmentRecipe represents a git-committable clivm.yaml specification.
 type EnvironmentRecipe struct {
+	Snapshot            string            `json:"snapshot,omitempty" yaml:"snapshot,omitempty"`
 	CDPURL              string            `json:"cdp_url,omitempty" yaml:"cdp_url,omitempty"`
 	FlutterURL          string            `json:"flutter_url,omitempty" yaml:"flutter_url,omitempty"`
 	AutoInject          bool              `json:"auto_inject,omitempty" yaml:"auto_inject,omitempty"`
@@ -121,6 +122,7 @@ type EnvironmentRecipe struct {
 }
 
 type SessionInfo struct {
+	Snapshot     string        `json:"snapshot,omitempty"`
 	Identity     IdentityTuple `json:"identity"`
 	Target       TargetOS      `json:"target"`
 	Provider     string        `json:"provider"`
@@ -464,4 +466,28 @@ type ShareLease struct {
 	ActiveViewers int          `json:"active_viewers"`
 	ControlOwner  ControlOwner `json:"control_owner"`
 	ExpiresAt     time.Time    `json:"expires_at"`
+}
+
+type SnapshotFile struct {
+	Path       string `json:"path"`
+	SizeBytes  int64  `json:"size_bytes"`
+	SHA256     string `json:"sha256"`
+	BackingRel string `json:"backing_rel,omitempty"`
+}
+
+type SnapshotInfo struct {
+	Version        int               `json:"version"`
+	Name           string            `json:"name"`
+	Target         TargetOS          `json:"target"`
+	Provider       string            `json:"provider"`
+	Arch           string            `json:"arch,omitempty"`
+	AppID          string            `json:"app_id,omitempty"`
+	AppBuildID     string            `json:"app_build_id,omitempty"`
+	ParentSnapshot string            `json:"parent_snapshot,omitempty"`
+	Description    string            `json:"description,omitempty"`
+	Portable       bool              `json:"portable"`
+	SizeBytes      int64             `json:"size_bytes"`
+	Files          []SnapshotFile    `json:"files,omitempty"`
+	Metadata       map[string]string `json:"metadata,omitempty"`
+	CreatedAt      time.Time         `json:"created_at"`
 }

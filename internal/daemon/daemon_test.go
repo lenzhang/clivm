@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -380,5 +382,48 @@ func TestResetWhileDecoding(t *testing.T) {
 	<-done
 	if w.Code != 409 || dev.clicks.Load() != 0 {
 		t.Fatal(w.Code, w.Body)
+	}
+}
+
+func TestSnapshotBarrierAndLease(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CLIVM_SNAPSHOT_DIR", root)
+	d, rt, _ := rig(t)
+	ctx := t.Context()
+	_, err := d.snapshots.Create(ctx, p.SnapshotInfo{Name: "installed", AppID: "app", AppBuildID: "old", Target: p.TargetIOS, Provider: rt.Name()}, "", func(dir string) (providers.SnapshotArtifact, error) {
+		return providers.SnapshotArtifact{}, os.WriteFile(filepath.Join(dir, "state"), []byte("saved"), 0600)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := d.Handler()
+	rt.report.GraphicsCanaryOK = false
+	if _, err = d.Up(ctx, p.UpRequest{Snapshot: "installed"}); err == nil || rt.checks.Load() != 1 || rt.destroyed.Load() != 1 || len(d.List()) != 0 {
+		t.Fatal("failed barrier published lease", err)
+	}
+	rt.report.GraphicsCanaryOK = true
+	s, err := d.Up(ctx, p.UpRequest{Recipe: &p.EnvironmentRecipe{Snapshot: "installed", ArtifactPath: "new"}})
+	if err != nil || s.AppBuildID != "v1" || s.Snapshot != "installed" || rt.checks.Load() != 2 {
+		t.Fatal(s, err)
+	}
+	var api p.APIError
+	rpc(t, handler, "DELETE", p.RouteSnapshotByName+"installed", "", 409, &api)
+	if api.Code != "snapshot_in_use" {
+		t.Fatal(api)
+	}
+	if err = d.Down(s.Identity.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(root, "installed", "state"), []byte("other"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rpc(t, handler, "POST", p.RouteSessions, `{"snapshot":"installed"}`, 400, &api)
+	if api.Code != "invalid_request" || rt.checks.Load() != 2 {
+		t.Fatal(api)
+	}
+	rpc(t, handler, "DELETE", p.RouteSnapshotByName+"installed", "", 200, nil)
+	rpc(t, handler, "POST", p.RouteSessions, `{"snapshot":"installed"}`, 404, &api)
+	if api.Code != "snapshot_not_found" {
+		t.Fatal(api)
 	}
 }

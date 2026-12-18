@@ -67,6 +67,16 @@ type tieredProvider struct {
 	work, template string
 }
 
+func (r tieredProvider) TemplateDir() string { return r.template }
+
+func (r tieredProvider) SaveSnapshot(ctx context.Context, id, dir string, opts providers.SnapshotSaveOptions) (providers.SnapshotArtifact, error) {
+	saver, ok := r.RuntimeProvider.(providers.SnapshotProvider)
+	if !ok {
+		return providers.SnapshotArtifact{}, errors.ErrUnsupported
+	}
+	return saver.SaveSnapshot(ctx, id, dir, opts)
+}
+
 func (r tieredProvider) SaveWarmSnapshot(ctx context.Context, id, name string) error {
 	saver, ok := r.RuntimeProvider.(providers.WarmSnapshotSaver)
 	if !ok {
@@ -111,6 +121,7 @@ func buildTieredRegistry(shareMgr *share.Manager, cfg unixnu.Config, tiers stora
 	// 1. iOS Simulator (apple-simctl)
 	if udid := host.IOSTemplateUDID; udid != "" {
 		simProv := darwin.NewSimctlProvider(udid)
+		reg.ReleaseSimulator = simProv.ReleaseSnapshot
 		reg.Register(
 			runtimeFor(simProv, ""),
 			func(_ context.Context, h *providers.InstanceHandle) (adapters.DeviceAdapter, error) {
@@ -218,7 +229,7 @@ func buildTieredRegistry(shareMgr *share.Manager, cfg unixnu.Config, tiers stora
 		}
 		prov := &unixnuProvider{unixnu.NewProvider(cfg)}
 		reg.Register(
-			runtimeFor(prov, ""),
+			runtimeFor(prov, cfg.TemplateDir),
 			func(_ context.Context, h *providers.InstanceHandle) (adapters.DeviceAdapter, error) {
 				bridge, err := unixnuGuestBridge(h.ControlEndpoint)
 				if err != nil {

@@ -17,6 +17,7 @@ import (
 	"clivm/internal/protocol"
 	"clivm/internal/providers"
 	"clivm/internal/providers/qemu"
+	"clivm/internal/storage"
 )
 
 type OpenHarmonyQEMUConfig struct {
@@ -75,7 +76,7 @@ func (*OpenHarmonyQEMUProvider) SupportedTargets() []protocol.TargetOS {
 func (*OpenHarmonyQEMUProvider) ExecutionKind() protocol.ExecutionKind { return protocol.ExecNativeVM }
 func (*OpenHarmonyQEMUProvider) LifecycleCapabilities() protocol.LifecycleCapabilities {
 	return protocol.LifecycleCapabilities{ColdBoot: protocol.CapAvailable, DiskClone: protocol.CapAvailable,
-		PauseResume: protocol.CapAvailable, SaveRestore: protocol.CapUnsupported, ConcurrentMemoryFork: protocol.CapUnsupported}
+		PauseResume: protocol.CapAvailable, SaveRestore: protocol.CapAvailable, ConcurrentMemoryFork: protocol.CapUnsupported}
 }
 
 func DiscoverHDC(explicit string) (string, error) {
@@ -175,9 +176,7 @@ func (p *OpenHarmonyQEMUProvider) Create(ctx context.Context, s providers.Instan
 	if s.Recipe.Target != protocol.TargetHarmonyOS || s.InstanceID == "" || s.WorkDir == "" || s.TemplateDir == "" {
 		return nil, errors.New("expected HarmonyOS target, instance ID, template and work directory")
 	}
-	if s.CheckpointPath != "" {
-		return nil, errors.ErrUnsupported
-	}
+
 	images, err := ResolveImages(s.TemplateDir)
 	if err != nil {
 		return nil, err
@@ -214,6 +213,16 @@ func (p *OpenHarmonyQEMUProvider) Create(ctx context.Context, s providers.Instan
 		i.socket = filepath.Join(i.alias, "vm", "qmp.sock")
 	}
 	for _, disk := range []string{"updater", "userdata"} {
+		if s.CheckpointPath != "" {
+			src, err := storage.SnapshotBase(ctx, p.cfg.QEMUImg, filepath.Join(s.CheckpointPath, disk+".qcow2"), filepath.Join(images.Dir, disk+".img"), dir)
+			if err != nil {
+				return nil, err
+			}
+			if _, err = storage.CreateQCOW2Overlay(ctx, p.cfg.QEMUImg, src, "qcow2", filepath.Join(dir, disk+".qcow2")); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		out, err := exec.CommandContext(ctx, p.cfg.QEMUImg, "create", "-f", "qcow2", "-F", "raw", "-b",
 			filepath.Join(images.Dir, disk+".img"), filepath.Join(dir, disk+".qcow2")).CombinedOutput()
 		if err != nil {
@@ -309,7 +318,7 @@ func (p *OpenHarmonyQEMUProvider) args(ctx context.Context, i *ohosInstance) ([]
 		"-device", "virtio-tablet-pci", "-device", "virtio-keyboard-pci")
 	escape := func(s string) string { return strings.ReplaceAll(s, ",", ",,") }
 	for index, disk := range []string{"updater", "system", "vendor", "userdata"} {
-		dir, ext, format, extra := i.dir, ".qcow2", "qcow2", ""
+		dir, ext, format, extra := i.dir, ".qcow2", "qcow2", ",backing.read-only=on,backing.file.locking=off"
 		if disk == "system" || disk == "vendor" {
 			dir, ext, format, extra = i.images.Dir, ".img", "raw", ",readonly=on,file.locking=off"
 		}
@@ -684,4 +693,34 @@ func (p *OpenHarmonyQEMUProvider) Destroy(ctx context.Context, id string) error 
 	delete(p.instances, id)
 	p.mu.Unlock()
 	return err
+}
+
+func (p *OpenHarmonyQEMUProvider) SaveSnapshot(ctx context.Context, id, dir string, _ providers.SnapshotSaveOptions) (out providers.SnapshotArtifact, err error) {
+	i, err := p.lookup(id)
+	if err != nil {
+		return out, err
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.destroyed {
+		return out, errors.New("OpenHarmony VM destroyed")
+	}
+	if i.cmd != nil {
+		i.hdc.syncGuest(ctx)
+		if _, err = i.execute(ctx, "stop"); err != nil {
+			return out, err
+		}
+		defer func() {
+			resume, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_, e := i.execute(resume, "cont")
+			err = errors.Join(err, e)
+		}()
+	}
+	for _, name := range []string{"updater.qcow2", "userdata.qcow2"} {
+		if err = storage.CloneSnapshotDisk(ctx, storage.NewDriver(), p.cfg.QEMUImg, filepath.Join(i.dir, name), filepath.Join(dir, name)); err != nil {
+			return out, err
+		}
+	}
+	return providers.SnapshotArtifact{Provider: p.Name(), Target: protocol.TargetHarmonyOS, Portable: true, Metadata: map[string]string{"kernel": i.images.Kernel}}, nil
 }

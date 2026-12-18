@@ -93,7 +93,16 @@ func call[T any](ctx context.Context, c *Client, method, sid, route string, in a
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := c.http.Do(req)
+	httpClient := c.http
+	// Disk hashing, conversion and transfer can span many minutes. Keep the
+	// caller's cancellation and deadline without the normal short RPC timeout.
+	up, isUp := in.(p.UpRequest)
+	if route == p.SubSnapshot || strings.HasPrefix(route, p.RouteSnapshotByName) || isUp && (up.Snapshot != "" || up.Recipe != nil && up.Recipe.Snapshot != "") {
+		long := *c.http
+		long.Timeout = 0
+		httpClient = &long
+	}
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return out, err
 	}
@@ -259,4 +268,37 @@ func (c *Client) ClearShareRepro(ctx context.Context, sid string) (p.ShareReproR
 
 func (c *Client) SaveWarmSnapshot(ctx context.Context, sid string, in p.WarmSnapshotRequest) (p.WarmSnapshotResponse, error) {
 	return call[p.WarmSnapshotResponse](ctx, c, "POST", sid, p.SubWarm, in)
+}
+
+func (c *Client) SaveSnapshot(ctx context.Context, sid string, q p.SnapshotSaveRequest) (p.SnapshotInfo, error) {
+	return call[p.SnapshotInfo](ctx, c, "POST", sid, p.SubSnapshot, q)
+}
+
+func (c *Client) ListSnapshots(ctx context.Context, target p.TargetOS) ([]p.SnapshotInfo, error) {
+	route := p.RouteSnapshots
+	if target != "" {
+		route += "?target=" + url.QueryEscape(string(target))
+	}
+	return call[[]p.SnapshotInfo](ctx, c, "GET", "", route, nil)
+}
+
+func (c *Client) InspectSnapshot(ctx context.Context, name string) (p.SnapshotInfo, error) {
+	return call[p.SnapshotInfo](ctx, c, "GET", "", p.RouteSnapshotByName+url.PathEscape(name), nil)
+}
+
+func (c *Client) CloneSnapshot(ctx context.Context, name string, q p.SnapshotCloneRequest) (p.SnapshotInfo, error) {
+	return call[p.SnapshotInfo](ctx, c, "POST", "", p.RouteSnapshotByName+url.PathEscape(name)+"/clone", q)
+}
+
+func (c *Client) ExportSnapshot(ctx context.Context, name string, q p.SnapshotExportRequest) (p.SnapshotExportResponse, error) {
+	return call[p.SnapshotExportResponse](ctx, c, "POST", "", p.RouteSnapshotByName+url.PathEscape(name)+"/export", q)
+}
+
+func (c *Client) ImportSnapshot(ctx context.Context, q p.SnapshotImportRequest) (p.SnapshotInfo, error) {
+	return call[p.SnapshotInfo](ctx, c, "POST", "", p.RouteSnapshotImport, q)
+}
+
+func (c *Client) DeleteSnapshot(ctx context.Context, name string) error {
+	_, err := call[json.RawMessage](ctx, c, "DELETE", "", p.RouteSnapshotByName+url.PathEscape(name), nil)
+	return err
 }

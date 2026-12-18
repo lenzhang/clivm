@@ -15,7 +15,28 @@ import (
 )
 
 func sessionLine(s p.SessionInfo) string {
-	return fmt.Sprintf("%s %s %s %s epoch=%d owner=%s rev=%d cursor=%d", s.Identity.SessionID, s.Target, s.Provider, s.Phase, s.Identity.Epoch, s.ControlOwner, s.UIRevision, s.EventCursor)
+	line := fmt.Sprintf("%s %s %s %s epoch=%d owner=%s rev=%d cursor=%d", s.Identity.SessionID, s.Target, s.Provider, s.Phase, s.Identity.Epoch, s.ControlOwner, s.UIRevision, s.EventCursor)
+	if s.Snapshot != "" {
+		line += " snapshot=" + s.Snapshot
+	}
+	return line
+}
+
+func snapshotLine(s p.SnapshotInfo) string {
+	line := fmt.Sprintf("%s %s %s %d bytes %s", s.Name, s.Target, s.Provider, s.SizeBytes, s.CreatedAt.Format("2006-01-02T15:04:05Z07:00"))
+	if s.AppID != "" {
+		line += " app=" + s.AppID
+	}
+	if s.AppBuildID != "" {
+		line += " build=" + s.AppBuildID
+	}
+	if s.ParentSnapshot != "" {
+		line += " parent=" + s.ParentSnapshot
+	}
+	if s.Description != "" {
+		line += fmt.Sprintf(" %q", s.Description)
+	}
+	return line
 }
 
 func render(v any, asJSON bool) (string, error) {
@@ -50,6 +71,17 @@ func render(v any, asJSON bool) (string, error) {
 			lines = append(lines, fmt.Sprintf("%s %d bytes %.12s", f.Path, f.Size, f.SHA256))
 		}
 		return format.Compact(lines...), nil
+	case p.SnapshotInfo:
+		lines = append(lines, snapshotLine(x))
+		for _, f := range x.Files {
+			lines = append(lines, fmt.Sprintf("  %s %d bytes %.12s", f.Path, f.SizeBytes, f.SHA256))
+		}
+	case []p.SnapshotInfo:
+		for _, s := range x {
+			lines = append(lines, snapshotLine(s))
+		}
+	case p.SnapshotExportResponse:
+		return fmt.Sprintf("Exported %s to %s (%s, %d bytes)", x.Snapshot.Name, x.OutputPath, x.Format, x.Bytes), nil
 	case p.SessionInfo:
 		return sessionLine(x), nil
 	case []p.SessionInfo:

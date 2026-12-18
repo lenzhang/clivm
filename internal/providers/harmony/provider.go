@@ -16,6 +16,7 @@ import (
 
 	"clivm/internal/protocol"
 	"clivm/internal/providers"
+	"clivm/internal/storage"
 )
 
 func targetPort(target string) (string, error) {
@@ -40,6 +41,9 @@ type HDC struct {
 }
 
 func (h HDC) Run(ctx context.Context, args ...string) ([]byte, error) {
+	if !strings.HasPrefix(h.Target, "127.0.0.1:") {
+		return nil, errors.New("expected loopback HDC target")
+	}
 	if err := ValidateTarget(h.Target); err != nil {
 		return nil, err
 	}
@@ -133,17 +137,20 @@ func (*HarmonyProvider) LifecycleCapabilities() protocol.LifecycleCapabilities {
 		ColdBoot:             protocol.CapConditional,
 		DiskClone:            protocol.CapConditional,
 		PauseResume:          protocol.CapUnsupported,
-		SaveRestore:          protocol.CapUnsupported,
+		SaveRestore:          protocol.CapConditional,
 		ConcurrentMemoryFork: protocol.CapUnsupported,
 	}
 }
 
 func (p *HarmonyProvider) Create(ctx context.Context, s providers.InstanceSpec) (*providers.InstanceHandle, error) {
-	if s.Recipe.Target != protocol.TargetHarmonyOS || s.TemplateDir == "" || s.WorkDir == "" || s.InstanceID == "" || p.cfg.Name == "" {
+	if s.Recipe.Target != protocol.TargetHarmonyOS || (s.TemplateDir == "" && s.CheckpointPath == "") || s.WorkDir == "" || s.InstanceID == "" || p.cfg.Name == "" {
 		return nil, errors.New("missing HarmonyOS template, working directory, instance or emulator name")
 	}
 	if s.CheckpointPath != "" {
-		return nil, errors.ErrUnsupported
+		s.TemplateDir = filepath.Join(s.CheckpointPath, "instance")
+		if _, err := os.Stat(s.TemplateDir); os.IsNotExist(err) {
+			s.TemplateDir = s.CheckpointPath
+		}
 	}
 	target := p.cfg.Target
 	if target == "" {
@@ -356,4 +363,22 @@ func (p *HarmonyProvider) Destroy(ctx context.Context, id string) error {
 	}
 	delete(p.instances, id)
 	return nil
+}
+
+func (h HDC) syncGuest(ctx context.Context) {
+	step, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	_, _ = h.Run(step, "shell", "sync")
+}
+
+func (p *HarmonyProvider) SaveSnapshot(ctx context.Context, id, dir string, _ providers.SnapshotSaveOptions) (providers.SnapshotArtifact, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	i := p.instances[id]
+	if i == nil {
+		return providers.SnapshotArtifact{}, errors.New("unknown HarmonyOS instance")
+	}
+	i.hdc.syncGuest(ctx)
+	_, err := storage.NewDriver().CloneDir(ctx, filepath.Join(i.dir, "instance"), filepath.Join(dir, "instance"))
+	return providers.SnapshotArtifact{Provider: p.Name(), Target: protocol.TargetHarmonyOS, Portable: true}, err
 }

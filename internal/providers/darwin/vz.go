@@ -32,6 +32,10 @@ type VZRestoreRunner interface {
 	StartWithOptions(ctx context.Context, id, bundle string, opts VZStartOptions) (apple.GuestBridge, error)
 }
 
+type VZSnapshotRunner interface {
+	SaveSnapshot(ctx context.Context, id, statePath string) error
+}
+
 type VZStartOptions struct {
 	RestoreStatePath string
 }
@@ -80,7 +84,7 @@ func (*VZProvider) ExecutionKind() p.ExecutionKind { return p.ExecNativeVM }
 
 func (r *VZProvider) LifecycleCapabilities() p.LifecycleCapabilities {
 	restore := p.CapUnsupported
-	if _, ok := r.Runner.(VZRestoreRunner); ok {
+	if r.Runner != nil {
 		restore = p.CapConditional
 	}
 	return p.LifecycleCapabilities{ColdBoot: p.CapConditional, DiskClone: p.CapConditional, PauseResume: p.CapUnsupported, SaveRestore: restore, ConcurrentMemoryFork: p.CapUnsupported}
@@ -89,6 +93,19 @@ func (r *VZProvider) LifecycleCapabilities() p.LifecycleCapabilities {
 func (r *VZProvider) Create(ctx context.Context, s providers.InstanceSpec) (*providers.InstanceHandle, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if st, err := os.Stat(s.CheckpointPath); err == nil && st.IsDir() {
+		s.TemplateDir = filepath.Join(s.CheckpointPath, "bundle")
+		if b, err := os.Stat(s.TemplateDir); err != nil || !b.IsDir() {
+			return nil, errors.New("missing VZ snapshot bundle")
+		}
+		state := filepath.Join(s.CheckpointPath, "state.vzvmsave")
+		s.CheckpointPath = ""
+		if _, ok := r.Runner.(VZRestoreRunner); ok {
+			if st, err := os.Stat(state); err == nil && st.Mode().IsRegular() {
+				s.CheckpointPath = state
+			}
+		}
+	}
 	if s.InstanceID == "" || s.TemplateDir == "" || r.machines[s.InstanceID] != nil {
 		return nil, errors.New("expected unique instance ID and a powered-off VM template directory")
 	}
@@ -117,7 +134,7 @@ func (r *VZProvider) Create(ctx context.Context, s providers.InstanceSpec) (*pro
 		r.machines = make(map[string]*vm)
 	}
 	r.machines[s.InstanceID] = &vm{dir: dir, options: VZStartOptions{RestoreStatePath: s.CheckpointPath}}
-	return &providers.InstanceHandle{InstanceID: s.InstanceID, Target: p.TargetMacOS, Execution: r.ExecutionKind(), ProviderName: r.Name(), WorkDir: dir, ControlEndpoint: "vsock://" + s.InstanceID}, nil
+	return &providers.InstanceHandle{InstanceID: s.InstanceID, Target: p.TargetMacOS, Execution: r.ExecutionKind(), ProviderName: r.Name(), WorkDir: dir, Metadata: map[string]string{"app_id": s.Recipe.AppID}, ControlEndpoint: "vsock://" + s.InstanceID}, nil
 }
 
 func (r *VZProvider) Start(ctx context.Context, id string) error {
@@ -219,4 +236,21 @@ func (r *VZProvider) Destroy(ctx context.Context, id string) error {
 	}
 	delete(r.machines, id)
 	return nil
+}
+
+func (r *VZProvider) SaveSnapshot(ctx context.Context, id, dir string, _ providers.SnapshotSaveOptions) (providers.SnapshotArtifact, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := providers.SnapshotArtifact{Provider: r.Name(), Target: p.TargetMacOS, Portable: true}
+	v := r.machines[id]
+	if v == nil || r.Clone == nil {
+		return out, errors.New("missing macOS VM or clone hook")
+	}
+	if err := r.Clone(ctx, filepath.Join(v.dir, "bundle"), filepath.Join(dir, "bundle")); err != nil {
+		return out, err
+	}
+	if saver, ok := r.Runner.(VZSnapshotRunner); ok && v.running {
+		return out, saver.SaveSnapshot(ctx, id, filepath.Join(dir, "state.vzvmsave"))
+	}
+	return out, nil
 }

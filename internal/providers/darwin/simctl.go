@@ -3,6 +3,7 @@ package darwin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -15,6 +16,7 @@ import (
 	"clivm/internal/adapters/apple"
 	p "clivm/internal/protocol"
 	"clivm/internal/providers"
+	"clivm/internal/storage"
 )
 
 type SimctlProvider struct {
@@ -27,6 +29,8 @@ type SimctlProvider struct {
 
 type simctlDevice struct {
 	*apple.Simulator
+	running       bool
+	pending       *iosSnapshot
 	bootRequested bool // protected by the provider mutex
 }
 
@@ -43,7 +47,7 @@ func (*SimctlProvider) SupportedTargets() []p.TargetOS { return []p.TargetOS{p.T
 func (*SimctlProvider) ExecutionKind() p.ExecutionKind { return p.ExecSimulator }
 
 func (*SimctlProvider) LifecycleCapabilities() p.LifecycleCapabilities {
-	return p.LifecycleCapabilities{ColdBoot: p.CapAvailable, DiskClone: p.CapAvailable, PauseResume: p.CapUnsupported, SaveRestore: p.CapUnsupported, ConcurrentMemoryFork: p.CapUnsupported}
+	return p.LifecycleCapabilities{ColdBoot: p.CapAvailable, DiskClone: p.CapAvailable, PauseResume: p.CapUnsupported, SaveRestore: p.CapAvailable, ConcurrentMemoryFork: p.CapUnsupported}
 }
 
 func (r *SimctlProvider) Create(ctx context.Context, s providers.InstanceSpec) (*providers.InstanceHandle, error) {
@@ -65,7 +69,38 @@ func (r *SimctlProvider) Create(ctx context.Context, s providers.InstanceSpec) (
 			return nil, err
 		}
 	}
-	out, err := r.Run.Simctl(ctx, "clone", r.TemplateUDID, "clivm-"+s.InstanceID)
+	var out []byte
+	var err error
+	var pending *iosSnapshot
+	if s.CheckpointPath != "" {
+		b, err := os.ReadFile(filepath.Join(s.CheckpointPath, "ios_snapshot.json"))
+		if err != nil {
+			return nil, err
+		}
+		var meta iosSnapshot
+		if err = json.Unmarshal(b, &meta); err != nil {
+			return nil, err
+		}
+		if device.AppID == "" {
+			device.AppID = meta.AppID
+		}
+		if meta.SnapshotUDID != "" {
+			out, err = r.Run.Simctl(ctx, "clone", meta.SnapshotUDID, "clivm-"+s.InstanceID)
+			if err != nil {
+				out = nil
+			}
+		}
+		if len(out) == 0 {
+			if meta.AppBundleRel != "" && !filepath.IsLocal(meta.AppBundleRel) {
+				return nil, errors.New("invalid app bundle path")
+			}
+			meta.dir = s.CheckpointPath
+			pending = &meta
+		}
+	}
+	if len(out) == 0 {
+		out, err = r.Run.Simctl(ctx, "clone", r.TemplateUDID, "clivm-"+s.InstanceID)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +112,7 @@ func (r *SimctlProvider) Create(ctx context.Context, s providers.InstanceSpec) (
 		r.devices = make(map[string]*simctlDevice)
 	}
 	device.UDID = udid
-	r.devices[s.InstanceID] = &simctlDevice{Simulator: device}
+	r.devices[s.InstanceID] = &simctlDevice{Simulator: device, pending: pending}
 	return &providers.InstanceHandle{InstanceID: s.InstanceID, ProviderName: r.Name(), Target: p.TargetIOS, Execution: r.ExecutionKind(), ControlEndpoint: udid, WorkDir: s.WorkDir}, nil
 }
 
@@ -103,6 +138,7 @@ func (r *SimctlProvider) Start(ctx context.Context, id string) error {
 	defer r.mu.Unlock()
 	if device := r.devices[id]; device != nil && device.Simulator == s {
 		device.bootRequested = true
+		device.running = true
 	}
 	return nil
 }
@@ -122,6 +158,7 @@ func (r *SimctlProvider) VerifyRestoreBarrier(ctx context.Context, id string) (p
 		return b, errors.New("unknown simulator")
 	}
 	s, bootRequested := device.Simulator, device.bootRequested
+	pending := device.pending
 	device.bootRequested = false
 	r.mu.Unlock()
 	bootCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
@@ -135,6 +172,15 @@ func (r *SimctlProvider) VerifyRestoreBarrier(ctx context.Context, id string) (p
 	if _, err := r.Run.Simctl(bootCtx, args...); err != nil {
 		return b, err
 	}
+	if pending != nil {
+		if err := r.restoreContainers(ctx, s.UDID, pending); err != nil {
+			return b, err
+		}
+	}
+	r.mu.Lock()
+	device.running = true
+	device.pending = nil
+	r.mu.Unlock()
 	if err := s.WaitForWDA(ctx); err != nil {
 		return b, err
 	}
@@ -233,6 +279,150 @@ func clearAppData(ctx context.Context, s *apple.Simulator) error {
 		}
 		for _, entry := range entries {
 			if err := root.RemoveAll(filepath.Join(dir, entry.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+type iosSnapshot struct {
+	SnapshotUDID string `json:"snapshot_udid,omitempty"`
+	AppID        string `json:"app_id,omitempty"`
+	AppBundleRel string `json:"app_bundle_rel,omitempty"`
+	dir          string
+}
+
+func (r *SimctlProvider) container(ctx context.Context, udid, app, kind string) (string, error) {
+	b, err := r.Run.Simctl(ctx, "get_app_container", udid, app, kind)
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Clean(strings.TrimSpace(string(b)))
+	if !filepath.IsAbs(path) || path == "/" {
+		return "", errors.New("invalid simulator container path")
+	}
+	if st, err := os.Lstat(path); err != nil || !st.IsDir() {
+		return "", errors.New("missing simulator container")
+	}
+	return path, nil
+}
+
+func (r *SimctlProvider) SaveSnapshot(ctx context.Context, id, dir string, opts providers.SnapshotSaveOptions) (out providers.SnapshotArtifact, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s := r.devices[id]
+	if s == nil {
+		return out, errors.New("unknown simulator")
+	}
+	if _, err = r.Run.Simctl(ctx, "shutdown", s.UDID); err != nil {
+		return out, err
+	}
+	if s.running || s.bootRequested {
+		defer func() {
+			resume, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			_, e := r.Run.Simctl(resume, "boot", s.UDID)
+			err = errors.Join(err, e)
+		}()
+	}
+	b, err := r.Run.Simctl(ctx, "clone", s.UDID, "clivm-snap-"+opts.Name+"-"+id)
+	if err != nil {
+		return out, err
+	}
+	uid := strings.TrimSpace(string(b))
+	if uid == "" || uid == s.UDID || uid == r.TemplateUDID || strings.ContainsAny(uid, " \n\t") {
+		return out, errors.New("invalid snapshot UDID")
+	}
+	meta := iosSnapshot{SnapshotUDID: uid, AppID: s.AppID}
+	out = providers.SnapshotArtifact{Provider: r.Name(), Target: p.TargetIOS, Metadata: map[string]string{"snapshot_udid": uid}}
+	if s.AppID != "" {
+		driver := storage.NewDriver()
+		if path, e := r.container(ctx, uid, s.AppID, "app"); e == nil {
+			rel := filepath.Join("ios_app", filepath.Base(path))
+			if err = os.Mkdir(filepath.Join(dir, "ios_app"), 0700); err != nil {
+				return out, err
+			}
+			if _, err = driver.CloneDir(ctx, path, filepath.Join(dir, rel)); err != nil {
+				return out, err
+			}
+			meta.AppBundleRel = rel
+		}
+		if path, e := r.container(ctx, uid, s.AppID, "data"); e == nil {
+			if _, err = driver.CloneDir(ctx, path, filepath.Join(dir, "ios_data")); err != nil {
+				return out, err
+			}
+			out.Portable = meta.AppBundleRel != ""
+		}
+	}
+	b, err = json.Marshal(meta)
+	if err != nil {
+		return out, err
+	}
+	return out, os.WriteFile(filepath.Join(dir, "ios_snapshot.json"), b, 0600)
+}
+
+func (r *SimctlProvider) restoreContainers(ctx context.Context, uid string, meta *iosSnapshot) error {
+	if meta.AppBundleRel != "" {
+		if _, err := r.Run.Simctl(ctx, "install", uid, filepath.Join(meta.dir, meta.AppBundleRel)); err != nil {
+			return err
+		}
+	}
+	src := filepath.Join(meta.dir, "ios_data")
+	entries, err := os.ReadDir(src)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	dst, err := r.container(ctx, uid, meta.AppID, "data")
+	if err != nil {
+		return err
+	}
+	driver := storage.NewDriver()
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasPrefix(name, ".com.apple.mobile_container_manager") {
+			continue
+		}
+		path := filepath.Join(dst, name)
+		if err = os.RemoveAll(path); err != nil {
+			return err
+		}
+		clone := driver.CloneFile
+		if entry.IsDir() {
+			clone = driver.CloneDir
+		}
+		if _, err = clone(ctx, filepath.Join(src, name), path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ReleaseSnapshot only deletes a simulator still identified by simctl as a
+// CLIVM snapshot. A stale reference after manual deletion needs no cleanup.
+func (r *SimctlProvider) ReleaseSnapshot(uid string) error {
+	if uid == "" || uid == r.TemplateUDID {
+		return errors.New("invalid simulator snapshot ID")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	b, err := r.Run.Simctl(ctx, "list", "devices", "--json")
+	if err != nil {
+		return err
+	}
+	var list struct {
+		Devices map[string][]struct{ Name, UDID string }
+	}
+	if err = json.Unmarshal(b, &list); err != nil {
+		return err
+	}
+	for _, devices := range list.Devices {
+		for _, device := range devices {
+			if device.UDID == uid && strings.HasPrefix(device.Name, "clivm-snap-") {
+				_, err = r.Run.Simctl(ctx, "delete", uid)
 				return err
 			}
 		}

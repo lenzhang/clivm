@@ -31,6 +31,7 @@ type instance struct {
 	paths             InstancePaths
 	socketDir         string // owned separately only for long work paths
 	dataSource        string
+	target            protocol.TargetOS
 	args              []string
 	vm                Process
 	paused, destroyed bool
@@ -136,9 +137,7 @@ func (p *Provider) Create(ctx context.Context, s providers.InstanceSpec) (handle
 	if s.InstanceID == "" || (s.Recipe.Target != protocol.TargetMacOS && s.Recipe.Target != protocol.TargetIOS) {
 		return nil, errors.New("expected instance ID and macOS or iOS target")
 	}
-	if s.CheckpointPath != "" {
-		return nil, fmt.Errorf("checkpoint restore: %w", errors.ErrUnsupported)
-	}
+
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -160,7 +159,7 @@ func (p *Provider) Create(ctx context.Context, s providers.InstanceSpec) (handle
 	if err != nil {
 		return nil, err
 	}
-	i := &instance{dataSource: b.DataStorePath}
+	i := &instance{target: s.Recipe.Target, dataSource: b.DataStorePath}
 	x := &i.paths
 	x.WorkDir = dir
 	defer func() {
@@ -172,6 +171,28 @@ func (p *Provider) Create(ctx context.Context, s providers.InstanceSpec) (handle
 	x.QCOW2, err = p.cfg.useQCOW2(b.DataStorePath, dir)
 	if err != nil {
 		return nil, err
+	}
+	if s.CheckpointPath != "" {
+		_, err = os.Stat(filepath.Join(s.CheckpointPath, "boot.qcow2"))
+		qcow := err == nil
+		if qcow && !p.cfg.Backend.qemu() {
+			return nil, errors.New("qcow2 snapshot requires QEMU")
+		}
+		for _, disk := range []struct {
+			name string
+			path *string
+		}{{"boot", &b.BootImagePath}, {"data-store", &b.DataStorePath}} {
+			if qcow {
+				*disk.path, err = storage.SnapshotBase(ctx, p.cfg.QEMUImg, filepath.Join(s.CheckpointPath, disk.name+".qcow2"), *disk.path, dir)
+				if err != nil {
+					return nil, err
+				}
+			} else {
+				*disk.path = filepath.Join(s.CheckpointPath, disk.name+".img")
+			}
+		}
+		i.dataSource = b.DataStorePath
+		x.QCOW2 = x.QCOW2 || qcow
 	}
 	ext := ".img"
 	if x.QCOW2 {
@@ -515,4 +536,28 @@ func (p *Provider) Destroy(_ context.Context, id string) error {
 		p.mu.Unlock()
 		return nil
 	})
+}
+
+func (p *Provider) SaveSnapshot(ctx context.Context, id, dir string, _ providers.SnapshotSaveOptions) (providers.SnapshotArtifact, error) {
+	out := providers.SnapshotArtifact{Provider: p.Name(), Portable: true}
+	err := p.withInstance(id, func(i *instance) (err error) {
+		out.Target = i.target
+		if i.vm != nil && i.alive() == nil && !i.paused {
+			if err = p.setPaused(ctx, i, true); err != nil {
+				return err
+			}
+			defer func() {
+				resume, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				err = errors.Join(err, p.setPaused(resume, i, false))
+			}()
+		}
+		for _, src := range []string{i.paths.BootImagePath, i.paths.DataStorePath} {
+			if err = storage.CloneSnapshotDisk(ctx, p.cfg.Storage, p.cfg.QEMUImg, src, filepath.Join(dir, filepath.Base(src))); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return out, err
 }
