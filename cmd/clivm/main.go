@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -36,7 +37,7 @@ Session precedence is explicit ID or --session, CLIVM_SESSION, .clivm/current_se
   snapshot clone SRC DST [--description TEXT]
   snapshot export NAME OUT.TAR.GZ|DIR [--standalone] | snapshot import SRC [--name NAME]
   up [recipe] [--target OS --provider NAME --snapshot NAME --app-id ID --artifact PATH]
-  ps | capabilities | proc | down
+  ps [--all] | capabilities | proc | down
   ui [--interactive --find TEXT --within REF --since N --budget N]
   act [SESSION] tap REF | type REF TEXT | key KEY | back | launch [APP]
   act [SESSION] swipe|scroll X1,Y1 X2,Y2
@@ -44,6 +45,8 @@ Session precedence is explicit ID or --session, CLIVM_SESSION, .clivm/current_se
       [--wait ack|settle --budget 300ms | --until kind:expr --timeout 5s]
   do FILE|- [--fail-fast=false]       events [--since CURSOR]
   deploy PATH [--mode upgrade|reinstall|clean|hot]
+  up and deploy accept --wait-stable 1s --wait-foreground APP --wait-visible TEXT --artifact-source LABEL
+      Exit 2 preserves the session when startup verification fails.
   screenshot [SESSION] OUT.PNG [--som]
   record start [SESSION] [--fps 15] | record stop [SESSION] OUT.MP4 [--strip OUT.PNG]
   net status | mock --path PREFIX [--method M --status CODE --body JSON --delay-ms N --hits N]
@@ -134,6 +137,14 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		return 2
 	}
 	switch v := result.(type) {
+	case p.SessionInfo:
+		if name == "up" && startupFailed(v.AppStatus, v.AppCheck) {
+			return 2
+		}
+	case p.DeployResponse:
+		if startupFailed(v.AppStatus, v.AppCheck) {
+			return 2
+		}
 	case p.ActionResult:
 		if format.Failed(v) {
 			return 2
@@ -229,12 +240,16 @@ func (c *command) execute(name string) (any, error) {
 	case "up":
 		return c.up()
 	case "ps":
+		all := f.Bool("all", false, "list sessions across all live local daemons")
 		pos, err := c.parse()
 		if err != nil {
 			return nil, err
 		}
 		if len(pos) > 0 {
 			return nil, errors.New("ps takes no arguments")
+		}
+		if *all {
+			return client.AllSessions(ctx)
 		}
 		return d.Sessions(ctx)
 	case "act":
@@ -247,6 +262,7 @@ func (c *command) execute(name string) (any, error) {
 	default:
 		return nil, fmt.Errorf("unknown command %q (see clivm --help)", name)
 	}
+	var startup startupFlags
 	var ui p.UIQuery
 	var since uint64
 	var value, mode, app, relay, holder string
@@ -265,6 +281,7 @@ func (c *command) execute(name string) (any, error) {
 	case "events":
 		f.Uint64Var(&since, "since", 0, "event cursor")
 	case "deploy":
+		startup.bind(f)
 		f.StringVar(&value, "artifact", "", "artifact path")
 		f.StringVar(&mode, "mode", "upgrade", "upgrade, reinstall, clean or hot")
 		f.StringVar(&app, "app-id", "", "app identifier")
@@ -316,7 +333,14 @@ func (c *command) execute(name string) (any, error) {
 		if !slices.Contains([]string{"upgrade", "reinstall", "clean", "hot"}, mode) {
 			return nil, errors.New("invalid deploy mode")
 		}
-		return d.Deploy(ctx, sid, p.DeployRequest{ArtifactPath: value, Mode: p.DeployMode(mode), AppID: app})
+		if err := startup.validate(); err != nil {
+			return nil, err
+		}
+		return d.Deploy(ctx, sid, p.DeployRequest{
+			ArtifactPath: localArtifact(value), Mode: p.DeployMode(mode), AppID: app,
+			WaitStableMS: int(startup.stable.Milliseconds()), WaitForeground: startup.foreground,
+			WaitVisible: startup.visible, ArtifactSource: startup.source,
+		})
 	case "reset":
 		if !slices.Contains([]string{"process", "app-data", "device", "scenario"}, value) {
 			return nil, errors.New("invalid reset scope")
@@ -384,9 +408,47 @@ func list(s string) []string {
 	return strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' })
 }
 
+type startupFlags struct {
+	stable                      time.Duration
+	foreground, visible, source string
+}
+
+func (s *startupFlags) bind(f *flag.FlagSet) {
+	f.DurationVar(&s.stable, "wait-stable", time.Second, "watch the main process after launch (0 for one check)")
+	f.StringVar(&s.foreground, "wait-foreground", "", "expected foreground app or window")
+	f.StringVar(&s.visible, "wait-visible", "", "expected visible text")
+	f.StringVar(&s.source, "artifact-source", "", "artifact source label")
+}
+
+func (s startupFlags) validate() error {
+	if s.stable < 0 || s.stable%time.Millisecond != 0 || int64(int(s.stable.Milliseconds())) != s.stable.Milliseconds() {
+		return errors.New("--wait-stable must be a non-negative whole number of milliseconds")
+	}
+	return nil
+}
+
+func startupFailed(status p.AppStatus, check *p.AppHealthReport) bool {
+	return status == p.AppStatusCrashedOnLaunch || status == p.AppStatusExited || check != nil && check.FailureReason != ""
+}
+
+// The local daemon can run in a different workspace. Preserve remote paths
+// and synthetic build identifiers that don't refer to a local artifact.
+func localArtifact(path string) string {
+	if path != "" && !filepath.IsAbs(path) && (os.Getenv(p.EnvSocketPath) != "" || os.Getenv(p.EnvDaemonURL) == "") {
+		if _, err := os.Stat(path); err == nil {
+			if abs, err := filepath.Abs(path); err == nil {
+				return abs
+			}
+		}
+	}
+	return path
+}
+
 func (c *command) up() (any, error) {
 	var req p.UpRequest
 	f := c.flags
+	var startup startupFlags
+	startup.bind(f)
 	target := f.String("target", "", "guest OS")
 	recipe := f.String("recipe", "", "recipe file (defaults to clivm.yaml if present)")
 	require := f.String("require", "", "required capabilities, comma separated")
@@ -426,9 +488,20 @@ func (c *command) up() (any, error) {
 		if req.Snapshot != "" && req.ArtifactPath == "" {
 			r.ArtifactPath = ""
 		}
+		r.ArtifactPath = localArtifact(r.ArtifactPath)
 		req.Recipe = &r
 		req.RecipePath = *recipe
 	}
+	if err := startup.validate(); err != nil {
+		return nil, err
+	}
+	req.WorkspaceDir, err = os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	req.ArtifactPath = localArtifact(req.ArtifactPath)
+	req.WaitStableMS, req.WaitForeground = int(startup.stable.Milliseconds()), startup.foreground
+	req.WaitVisible, req.ArtifactSource = startup.visible, startup.source
 	req.Target = p.TargetOS(*target)
 	req.RequireCapabilities = list(*require)
 	if *ttl != 0 && *ttl < time.Second {

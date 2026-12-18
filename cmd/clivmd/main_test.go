@@ -15,11 +15,8 @@ import (
 )
 
 func TestListeners(t *testing.T) {
-	dir, err := os.MkdirTemp(".", "socket-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(dir)
+	dir := t.TempDir()
+	isolateDaemon(t, dir)
 	path := filepath.Join(dir, "test.sock")
 	unix, err := net.Listen("unix", path)
 	if err != nil {
@@ -65,7 +62,9 @@ func TestListeners(t *testing.T) {
 }
 
 func TestControlSocketPreservesExistingPaths(t *testing.T) {
-	t.Chdir(t.TempDir())
+	root := t.TempDir()
+	isolateDaemon(t, root)
+	t.Chdir(root)
 	const path = "control.sock"
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

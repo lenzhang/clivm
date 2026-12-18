@@ -3,8 +3,12 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -89,7 +93,7 @@ func (*devStub) StateRoots(context.Context, string) ([]adapters.StateRootInfo, e
 	return []adapters.StateRootInfo{{Alias: "@data"}}, nil
 }
 func (*devStub) ProcessGroup(context.Context, string) (*p.ProcessGroupStatus, error) {
-	return &p.ProcessGroupStatus{AppID: "app"}, nil
+	return &p.ProcessGroupStatus{AppID: "app", Members: []p.ProcessMember{{Role: "main", PID: 42, Running: true}}}, nil
 }
 func (*devStub) QuerySQLiteReadOnly(context.Context, string, string, string) ([]map[string]any, error) {
 	return []map[string]any{{"id": 1}}, nil
@@ -425,5 +429,213 @@ func TestSnapshotBarrierAndLease(t *testing.T) {
 	rpc(t, handler, "POST", p.RouteSessions, `{"snapshot":"installed"}`, 404, &api)
 	if api.Code != "snapshot_not_found" {
 		t.Fatal(api)
+	}
+}
+
+type launchDevice struct {
+	*devStub
+	samples, liveSamples int
+	exit                 p.ExitClassification
+	probeErr             error
+}
+
+func (d *launchDevice) LaunchApp(context.Context, string) (int, error) {
+	d.samples = 0
+	return 42001, nil
+}
+
+func (*launchDevice) DeployApp(context.Context, string, p.DeployMode) (adapters.DeployReport, error) {
+	return adapters.DeployReport{AppID: "app", BuildID: "fixture"}, nil
+}
+
+func (d *launchDevice) ProcessGroup(context.Context, string) (*p.ProcessGroupStatus, error) {
+	d.samples++
+	if d.probeErr != nil {
+		return nil, d.probeErr
+	}
+	main := p.ProcessMember{Role: "main", PID: 42001, Running: d.samples <= d.liveSamples}
+	if !main.Running {
+		main.ExitClass, main.ExitCode = d.exit, 17
+	}
+	return &p.ProcessGroupStatus{
+		Members:  []p.ProcessMember{main, {Role: "renderer", Running: true}},
+		IPCNotes: []string{"secret=private " + strings.Repeat("界", 600)},
+	}, nil
+}
+
+func (*launchDevice) DrainOSEvents(_ context.Context, epoch, since uint64) ([]p.ObservedEvent, uint64, error) {
+	return []p.ObservedEvent{{Epoch: epoch, Category: "crash", Summary: "keychain write failed\n\x1btoken=private Bearer private"}}, since + 1, nil
+}
+
+func (*launchDevice) CaptureFrame(_ context.Context, epoch uint64) (*p.FramePacket, error) {
+	var buf bytes.Buffer
+	err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 2, 2)))
+	return &p.FramePacket{Epoch: epoch, Data: buf.Bytes()}, err
+}
+
+func (*launchDevice) InspectUI(_ context.Context, epoch uint64, _ p.UIQuery) (*p.UISnapshot, error) {
+	return &p.UISnapshot{Epoch: epoch, FocusedWindow: "app/Main", Nodes: []p.UINode{{Children: []p.UINode{{Value: "Welcome back"}}}}}, nil
+}
+
+func launchRig(t *testing.T) (*Daemon, *launchDevice) {
+	t.Helper()
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("CLIVM_SNAPSHOT_DIR", t.TempDir())
+	d, _, dev := rig(t)
+	adapter := &launchDevice{devStub: dev, exit: p.ExitCrash}
+	d.registry.entries[0].device = func(context.Context, *providers.InstanceHandle) (adapters.DeviceAdapter, error) {
+		return adapter, nil
+	}
+	return d, adapter
+}
+
+func TestLaunchExitPreservesLease(t *testing.T) {
+	d, dev := launchRig(t)
+	dev.liveSamples = 1
+	s, err := d.Up(t.Context(), p.UpRequest{AppID: "app", WaitStableMS: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(s p.SessionInfo) {
+		t.Helper()
+		c := s.AppCheck
+		if s.Phase != p.PhaseLeased || s.AppPID != 0 || s.AppStatus != p.AppStatusCrashedOnLaunch || c == nil || c.Alive || c.Stage != "stability" || c.CheckedAt.IsZero() || !strings.Contains(c.FailureReason, "17") {
+			t.Fatalf("session %+v check %+v", s, c)
+		}
+		if !strings.Contains(c.CrashSummary, "keychain write failed") || strings.ContainsAny(c.CrashSummary, "\n\x1b") || strings.Contains(c.CrashSummary, "private") || len([]rune(c.CrashSummary)) > 500 {
+			t.Fatalf("unsafe summary %q", c.CrashSummary)
+		}
+		st, err := os.Stat(c.LastScreenshotPath)
+		if err != nil || st.Mode().Perm() != 0600 {
+			t.Fatal(st, err)
+		}
+		data, err := os.ReadFile(c.LastScreenshotPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := png.Decode(bytes.NewReader(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(s)
+	path := p.RouteSessionByID + s.Identity.SessionID + "/"
+	h := d.Handler()
+	var deploy p.DeployResponse
+	rpc(t, h, "POST", path+p.SubDeploy, `{"artifact_path":"test.app","wait_stable_ms":200}`, 200, &deploy)
+	check(deploy.Session)
+	if deploy.AppStatus != s.AppStatus || deploy.AppCheck == nil || *deploy.AppCheck != *deploy.Session.AppCheck || len(d.List()) != 1 {
+		t.Fatal(deploy)
+	}
+	for _, sub := range []string{p.SubProc, p.SubScreenshot, p.SubEvents} {
+		rpc(t, h, "GET", path+sub, "", 200, nil)
+	}
+	if err := d.Down(s.Identity.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []*p.AppHealthReport{s.AppCheck, deploy.AppCheck} {
+		if _, err := os.Stat(c.LastScreenshotPath); !os.IsNotExist(err) {
+			t.Fatal("leaked diagnostic", err)
+		}
+	}
+}
+
+func TestStartupChecks(t *testing.T) {
+	d, dev := launchRig(t)
+	up := func(q p.UpRequest) p.SessionInfo {
+		t.Helper()
+		s, err := d.Up(t.Context(), q)
+		if err != nil || s.Phase != p.PhaseLeased || s.AppCheck == nil {
+			t.Fatal(s, err)
+		}
+		return s
+	}
+	if s := up(p.UpRequest{}); s.AppStatus != p.AppStatusNone || s.AppCheck.Stage != "none" || s.AppCheck.Alive || s.AppCheck.CheckedAt.IsZero() || dev.samples != 0 {
+		t.Fatal(s)
+	}
+	dev.exit = p.ExitNormal
+	if s := up(p.UpRequest{AppID: "app"}); s.AppStatus != p.AppStatusExited || dev.samples != 1 {
+		t.Fatal(s)
+	}
+	dev.probeErr = errors.ErrUnsupported
+	if s := up(p.UpRequest{AppID: "app"}); s.AppStatus != p.AppStatusUnknown || s.AppCheck.Alive || s.AppCheck.FailureReason != "" {
+		t.Fatal(s)
+	}
+	dev.probeErr, dev.liveSamples = nil, 1000
+	s := up(p.UpRequest{AppID: "app", WaitStableMS: 20, WaitVisible: "Welcome", WaitForeground: "app"})
+	if c := s.AppCheck; s.AppStatus != p.AppStatusRunning || !c.Alive || c.Stage != "ready" || c.StableMS < 20 || c.VisibleText != "Welcome" || c.ForegroundApp != "app/Main" || dev.samples < 2 {
+		t.Fatal(s, c)
+	}
+	s = up(p.UpRequest{AppID: "app", WaitVisible: "missing"})
+	if c := s.AppCheck; s.AppStatus != p.AppStatusRunning || !c.Alive || c.Stage != "visible" || c.FailureReason == "" || c.LastScreenshotPath == "" {
+		t.Fatal(s, c)
+	}
+}
+
+func TestArtifactProvenance(t *testing.T) {
+	d, _, _ := rig(t)
+	dir := t.TempDir()
+	artifact := filepath.Join(dir, "demo.apk")
+	write := func(path, contents string) string {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf("%x", sha256.Sum256([]byte(contents)))
+	}
+	first := write(artifact, "old")
+	s, err := d.Up(t.Context(), p.UpRequest{ArtifactPath: artifact, WorkspaceDir: dir})
+	if err != nil || s.ArtifactSHA256 != first || s.ArtifactSource != artifact || s.WorkspaceDir != dir {
+		t.Fatal(s, err)
+	}
+	second := write(artifact, "new")
+	var r p.DeployResponse
+	body, _ := json.Marshal(p.DeployRequest{ArtifactPath: artifact, ArtifactSource: "current"})
+	rpc(t, d.Handler(), "POST", p.RouteSessionByID+s.Identity.SessionID+"/"+p.SubDeploy, string(body), 200, &r)
+	got := d.List()[0]
+	if s.AppID != r.AppID || first == r.ArtifactSHA256 || r.ArtifactSHA256 != second || r.ArtifactSource != "current" || got.ArtifactSHA256 != second || got.ArtifactSource != "current" {
+		t.Fatal(r, got)
+	}
+	bundle := filepath.Join(dir, "Demo.app")
+	if err := os.Mkdir(bundle, 0700); err != nil {
+		t.Fatal(err)
+	}
+	plist := write(filepath.Join(bundle, "Info.plist"), "metadata")
+	if artifactDigest(bundle, "build") != plist || artifactDigest(bundle, first) != first {
+		t.Fatal("missing bundle provenance")
+	}
+	binary := write(filepath.Join(bundle, "Demo"), "binary")
+	if artifactDigest(bundle, "build") != binary || artifactDigest("synthetic", "fixture") != "fixture" {
+		t.Fatal("missing executable or build fallback")
+	}
+}
+
+func TestCrashWhileWaitingForForeground(t *testing.T) {
+	d, dev := launchRig(t)
+	dev.liveSamples = 1
+	s, err := d.Up(t.Context(), p.UpRequest{AppID: "app", WaitForeground: "app.other"})
+	if err != nil || s.Phase != p.PhaseLeased || s.AppStatus != p.AppStatusCrashedOnLaunch || s.AppCheck.Stage != "stability" || s.AppCheck.Alive {
+		t.Fatal(s, s.AppCheck, err)
+	}
+}
+
+func TestCanceledDeployDoesNotPassStability(t *testing.T) {
+	d, dev := launchRig(t)
+	dev.liveSamples = 1000
+	info, err := d.Up(t.Context(), p.UpRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := d.lookup(info.Identity.SessionID)
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	_, err = s.run(ctx, func(ctx context.Context) (any, error) {
+		return s.deploy(ctx, p.DeployRequest{ArtifactPath: "test.app", WaitStableMS: 1000})
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+	got := d.List()[0]
+	if got.AppStatus != p.AppStatusUnknown || got.AppCheck == nil || got.AppCheck.Alive || got.AppCheck.FailureReason == "" {
+		t.Fatal(got, got.AppCheck)
 	}
 }

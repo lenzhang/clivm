@@ -40,6 +40,7 @@ func TestEndToEndCLIVM(t *testing.T) {
 
 	// 2. Start clivmd with isolated Unix control socket + isolated share preview listener.
 	workDir := t.TempDir()
+	isolateDaemon(t, workDir)
 	sockPath := filepath.Join(workDir, "d.sock")
 	shareLN, shareMgr, err := startShareListener("127.0.0.1:0", "")
 	if err != nil {

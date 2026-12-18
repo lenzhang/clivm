@@ -28,6 +28,8 @@ func TestCLI(t *testing.T) {
 		code                       int
 	}{
 		{[]string{"up", "--ttl", "1m"}, "POST /v1/sessions", `"recipe":{"name":"demo","target":"ios","app_id":"example"}`, session, "s1", 0},
+		{[]string{"up", "--wait-stable", "1500ms", "--wait-foreground", "example", "--wait-visible", "Welcome", "--artifact-source", "release"}, "POST /v1/sessions", `"wait_stable_ms":1500,"wait_foreground":"example","wait_visible":"Welcome","artifact_source":"release"`, `{"identity":{"session_id":"s1"},"phase":"LEASED","app_status":"running","app_check":{"stage":"visible","failure_reason":"missing Welcome"}}`, "FAILURE=missing Welcome", 2},
+		{[]string{"deploy", "s1", "test.apk", "--wait-foreground", "example", "--wait-visible", "Welcome"}, "POST " + path + "deploy", `"wait_stable_ms":1000,"wait_foreground":"example","wait_visible":"Welcome"`, `{"app_status":"exited"}`, "APP_STATUS=exited", 2},
 		{[]string{"ps"}, "GET /v1/sessions", "", "[" + session + "]", "LEASED", 0},
 		{[]string{"capabilities", "s2"}, "GET /v1/sessions/s2/capabilities", "", `{"capabilities":{"net":{"status":"partial"}}}`, "net partial", 0},
 		{[]string{"ui", "--interactive", "--find", "OK"}, "POST " + path + "ui", `"find_text":"OK"`, `{"revision":4,"system_modal":{"status":"BLOCKING_INTERACTABLE"}}`, "[BLOCKING_INTERACTABLE", 0},
@@ -96,7 +98,7 @@ func TestInvalidCommands(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("unexpected RPC") }))
 	defer server.Close()
 	t.Setenv("CLIVM_HOST", server.URL)
-	for _, args := range []string{"act type @e1", "act tap", "act key enter --wait until", "act back --key Enter", "act swipe a b", "act swipe --to 1,2", "act scroll --ref @e1", "clock advance today", "clock freeze now", "state sql", "fixture apply abc --params bad", "share --mode typo", "reset bad", "do -", "deploy --bad"} {
+	for _, args := range []string{"act type @e1", "act tap", "act key enter --wait until", "act back --key Enter", "act swipe a b", "act swipe --to 1,2", "act scroll --ref @e1", "clock advance today", "clock freeze now", "state sql", "fixture apply abc --params bad", "share --mode typo", "reset bad", "do -", "deploy --bad", "deploy test.apk --wait-stable -1s", "up --wait-stable 1ns"} {
 		var stderr bytes.Buffer
 		if code := run(t.Context(), append([]string{"--json"}, strings.Fields(args)...), strings.NewReader(""), io.Discard, &stderr); code != 1 || !json.Valid(stderr.Bytes()) {
 			t.Errorf("%q: %d %s", args, code, &stderr)

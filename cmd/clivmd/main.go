@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"clivm/internal/client"
 	"clivm/internal/daemon"
 	"clivm/internal/protocol"
 	"clivm/internal/share"
@@ -126,6 +127,13 @@ func runWithShare(ctx context.Context, socket, listen string, reg daemon.Registr
 	defer unix.Close()
 	if err = os.Chmod(socket, 0600); err != nil {
 		return err
+	}
+	workspace, _ := os.Getwd()
+	record := client.DaemonRecord{PID: os.Getpid(), Socket: socket, WorkspaceDir: workspace, StartedAt: time.Now().UTC()}
+	if err := client.RegisterDaemon(record); err != nil {
+		log.Printf("cannot register daemon for ps --all: %v", err)
+	} else {
+		defer client.UnregisterDaemon(socket)
 	}
 	listeners := []net.Listener{unix}
 	if listen != "" {
