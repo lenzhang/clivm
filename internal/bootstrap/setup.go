@@ -509,6 +509,7 @@ func extract(ctx context.Context, entry *zip.File, dest string, mode os.FileMode
 }
 
 func runTool(cmd *exec.Cmd) error {
+	configureCommand(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%s: %w: %s", filepath.Base(cmd.Path), err, strings.TrimSpace(string(out)))

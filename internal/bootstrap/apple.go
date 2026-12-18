@@ -32,7 +32,7 @@ func simctlList(ctx context.Context, result any, args ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	cmdArgs := append([]string{"simctl", "list"}, args...)
-	out, err := exec.CommandContext(ctx, "xcrun", append(cmdArgs, "-j")...).Output()
+	out, err := runCommandOutput(ctx, "xcrun", append(cmdArgs, "-j")...)
 	if err != nil {
 		return err
 	}

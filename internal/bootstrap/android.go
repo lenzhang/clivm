@@ -101,7 +101,7 @@ func discoverAndroid(ctx context.Context, cfg HostConfig) androidTools {
 	if a.avd == "" && a.emulator != "" {
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		out, err := exec.CommandContext(ctx, a.emulator, "-list-avds").Output()
+		out, err := runCommandOutput(ctx, a.emulator, "-list-avds")
 		if err == nil {
 			a.listed = true
 			for _, line := range strings.Split(string(out), "\n") {

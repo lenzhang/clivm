@@ -1,17 +1,40 @@
 package bootstrap
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"clivm/internal/protocol"
 )
+
+func TestRunCommandOutputGrandchildTimeout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a Unix shell")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+
+	// The background process inherits stdout and keeps it open if only the
+	// waiting shell is killed. Limit the sleep so a regression also terminates.
+	out, err := runCommandOutput(ctx, "/bin/sh", "-c", "(echo ready; exec sleep 5) & wait")
+	delay := time.Since(deadline)
+	if string(out) != "ready\n" || err == nil || ctx.Err() != context.DeadlineExceeded {
+		t.Fatalf("output = %q, error = %v, context = %v", out, err, ctx.Err())
+	}
+	if delay > time.Second {
+		t.Fatalf("command returned %v after the deadline, want within 1s", delay)
+	}
+}
 
 func checkTask(t *testing.T, r TargetReport, name, status, backend string, requires ...string) {
 	t.Helper()
