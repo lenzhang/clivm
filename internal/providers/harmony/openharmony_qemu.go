@@ -613,6 +613,19 @@ func (p *OpenHarmonyQEMUProvider) Reset(ctx context.Context, id string, scope pr
 	return i.waitBoot(ctx, i.done)
 }
 
+// Only the ephemeral QEMU guest may be adjusted, through its scoped HDC transport.
+func syncQEMUClock(ctx context.Context, h HDC) error {
+	now := time.Now().UTC()
+	out, err := h.Run(ctx, "shell", "date", "-u", "-s", "@"+strconv.FormatInt(now.Unix(), 10))
+	// Guest shell errors may be reported on stdout with a successful HDC exit.
+	msg := strings.ToLower(string(out))
+	if err == nil && !strings.Contains(msg, "date:") && !strings.Contains(msg, "usage:") && !strings.Contains(msg, "error:") {
+		return nil
+	}
+	_, err = h.Run(ctx, "shell", "date", "-u", time.Now().UTC().Format("010215042006.05"))
+	return err
+}
+
 func (p *OpenHarmonyQEMUProvider) VerifyRestoreBarrier(ctx context.Context, id string) (r providers.BarrierReport, err error) {
 	defer func() {
 		if err != nil {
@@ -623,18 +636,20 @@ func (p *OpenHarmonyQEMUProvider) VerifyRestoreBarrier(ctx context.Context, id s
 	if err != nil {
 		return r, err
 	}
-	b, err := h.Run(ctx, "shell", "date", "+%s")
-	if err != nil {
-		return r, err
-	}
-	sec, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	r.ClockSkewMS, _, _, err = measureGuestClockSkew(ctx, h)
 	if err != nil {
 		return r, err
 	}
 	r.ChannelOK = true
-	r.ClockSkewMS = time.Unix(sec, 0).UnixMilli() - time.Now().UnixMilli()
-	if r.ClockSkewMS < -5000 || r.ClockSkewMS > 5000 {
-		return r, errors.New("OpenHarmony clock skew exceeds five seconds")
+	if checkClockSkew(r.ClockSkewMS) != nil {
+		syncErr := syncQEMUClock(ctx, h)
+		r.ClockSkewMS, _, _, err = measureGuestClockSkew(ctx, h)
+		if err != nil {
+			return r, errors.Join(err, syncErr)
+		}
+		if err := checkClockSkew(r.ClockSkewMS); err != nil {
+			return r, errors.Join(err, syncErr)
+		}
 	}
 	if p.cfg.VerifyGuest != nil {
 		r.NetworkResetOK, r.GraphicsCanaryOK, err = p.cfg.VerifyGuest(ctx, h)

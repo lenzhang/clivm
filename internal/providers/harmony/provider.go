@@ -333,18 +333,23 @@ func (p *HarmonyProvider) VerifyRestoreBarrier(ctx context.Context, id string) (
 	if err != nil {
 		return r, err
 	}
-	b, err := h.Run(ctx, "shell", "date", "+%s")
-	if err != nil {
-		return r, err
-	}
-	sec, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	r.ClockSkewMS, _, _, err = measureGuestClockSkew(ctx, h)
 	if err != nil {
 		return r, err
 	}
 	r.ChannelOK = true
-	r.ClockSkewMS = time.Unix(sec, 0).UnixMilli() - time.Now().UnixMilli()
-	if r.ClockSkewMS < -5000 || r.ClockSkewMS > 5000 {
-		return r, errors.New("emulator clock skew exceeds five seconds")
+	// DevEco is read-only here. Repeat borderline failures within one second of the limit.
+	const retryLimit = maxClockSkewMS + 1000
+	err = checkClockSkew(r.ClockSkewMS)
+	if err != nil && r.ClockSkewMS >= -retryLimit && r.ClockSkewMS <= retryLimit {
+		r.ClockSkewMS, _, _, err = measureGuestClockSkew(ctx, h)
+		if err != nil {
+			return r, err
+		}
+		err = checkClockSkew(r.ClockSkewMS)
+	}
+	if err != nil {
+		return r, err
 	}
 	if p.cfg.VerifyGuest == nil {
 		return r, errors.New("network and graphics probes required")
