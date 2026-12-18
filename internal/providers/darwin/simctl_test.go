@@ -1,11 +1,8 @@
 package darwin
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"image"
-	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -56,9 +53,7 @@ func TestAppSimulator(t *testing.T) {
 				t.Fatal("unbounded boot")
 			}
 		case "io":
-			var b bytes.Buffer
-			err := png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 2, 2)))
-			return b.Bytes(), err
+			return mockScreenshot(args[len(args)-1], 2)
 		}
 		return nil, nil
 	}
@@ -86,7 +81,8 @@ func TestAppSimulator(t *testing.T) {
 	if b, err := r.VerifyRestoreBarrier(ctx, "one"); err != nil || !b.ChannelOK || polls.Load() != 2 {
 		t.Fatal(b, err)
 	}
-	if strings.Join(calls, ",") != "clone template clivm-one,terminate device app,get_app_container device app data,launch device app,bootstatus device -b,io device screenshot --type=png -" {
+	if len(calls) != 6 || strings.Join(calls[:5], ",") != "clone template clivm-one,terminate device app,get_app_container device app data,launch device app,bootstatus device -b" ||
+		!strings.HasPrefix(calls[5], "io device screenshot --type=png ") {
 		t.Fatal(calls)
 	}
 }
@@ -138,9 +134,7 @@ func TestSimulatorSnapshotFallback(t *testing.T) {
 			}
 			return []byte(dst), nil
 		case "io":
-			var b bytes.Buffer
-			err := png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 4, 4)))
-			return b.Bytes(), err
+			return mockScreenshot(args[len(args)-1], 4)
 		}
 		return nil, nil
 	}

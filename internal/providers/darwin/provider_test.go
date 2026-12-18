@@ -21,18 +21,29 @@ import (
 	"clivm/internal/storage"
 )
 
+func mockScreenshot(outPath string, size int) ([]byte, error) {
+	if outPath == "-" || !strings.HasSuffix(outPath, ".png") {
+		return nil, fmt.Errorf("unexpected screenshot path %q", outPath)
+	}
+	var b bytes.Buffer
+	if err := png.Encode(&b, image.NewRGBA(image.Rect(0, 0, size, size))); err != nil {
+		return nil, err
+	}
+	return nil, os.WriteFile(outPath, b.Bytes(), 0600)
+}
+
 func TestSimulator(t *testing.T) {
 	r := NewSimctlProvider("template")
 	var calls []string
+	var outPath string
 	r.Run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
 		calls = append(calls, name+" "+strings.Join(args, " "))
 		switch args[1] {
 		case "clone":
 			return []byte("clone-id\n"), nil
 		case "io":
-			var b bytes.Buffer
-			err := png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 8, 8)))
-			return b.Bytes(), err
+			outPath = args[len(args)-1]
+			return mockScreenshot(outPath, 8)
 		}
 		return nil, nil
 	}
@@ -49,7 +60,7 @@ func TestSimulator(t *testing.T) {
 	if err := r.Destroy(ctx, "test"); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(calls, []string{"xcrun simctl clone template clivm-test", "xcrun simctl boot clone-id", "xcrun simctl bootstatus clone-id", "xcrun simctl io clone-id screenshot --type=png -", "xcrun simctl delete clone-id"}) {
+	if !reflect.DeepEqual(calls, []string{"xcrun simctl clone template clivm-test", "xcrun simctl boot clone-id", "xcrun simctl bootstatus clone-id", "xcrun simctl io clone-id screenshot --type=png " + outPath, "xcrun simctl delete clone-id"}) {
 		t.Fatal(calls)
 	}
 }
