@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -44,11 +45,16 @@ func (run Runner) Simctl(ctx context.Context, args ...string) ([]byte, error) {
 
 type Simulator struct {
 	UDID, AppID, SessionID string
+	DiagnosticReportsDir   string
 	Run                    Runner
 	Injection              *inject.DarwinInjectConfig
 	WDA                    *WDAClient
 	frames                 atomic.Uint64
 	pid                    atomic.Int64
+
+	crashMu     sync.Mutex
+	crashSeq    uint64
+	seenCrashes map[[32]byte]time.Time
 }
 
 var _ adapters.DeviceAdapter = (*Simulator)(nil)
@@ -302,6 +308,38 @@ func (*Simulator) QuerySQLiteReadOnly(context.Context, string, string, string) (
 	return nil, errors.ErrUnsupported
 }
 
-func (*Simulator) DrainOSEvents(_ context.Context, _, since uint64) ([]p.ObservedEvent, uint64, error) {
-	return nil, since, errors.ErrUnsupported
+func (s *Simulator) DrainOSEvents(ctx context.Context, epoch, since uint64) ([]p.ObservedEvent, uint64, error) {
+	reports := s.recentCrashes(ctx)
+	if len(reports) == 0 && s.UDID != "" && s.AppID != "" && ctx.Err() == nil {
+		reports = s.crashLogs(ctx)
+	}
+
+	// The executor retains event history. Keep only fingerprints for the
+	// overlapping report and log windows, including across epoch changes.
+	s.crashMu.Lock()
+	defer s.crashMu.Unlock()
+	now := time.Now()
+	for key, expires := range s.seenCrashes {
+		if now.After(expires) {
+			delete(s.seenCrashes, key)
+		}
+	}
+	s.crashSeq = max(s.crashSeq, since)
+	var events []p.ObservedEvent
+	for _, report := range reports {
+		if _, seen := s.seenCrashes[report.key]; seen {
+			continue
+		}
+		if s.seenCrashes == nil {
+			s.seenCrashes = make(map[[32]byte]time.Time)
+		}
+		s.seenCrashes[report.key] = now.Add(crashWindow)
+		s.crashSeq++
+		events = append(events, p.ObservedEvent{
+			Seq: s.crashSeq, Epoch: epoch, Timestamp: report.at,
+			Category: "crash", Severity: "error", Attribution: p.AttrDirect,
+			Summary: report.summary,
+		})
+	}
+	return events, s.crashSeq, nil
 }

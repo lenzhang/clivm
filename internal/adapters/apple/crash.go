@@ -1,0 +1,216 @@
+package apple
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+
+	"clivm/internal/evidence"
+)
+
+const crashWindow = 5 * time.Minute
+
+type crashReport struct {
+	key     [32]byte
+	at      time.Time
+	summary string
+}
+
+func (s *Simulator) recentCrashes(ctx context.Context) []crashReport {
+	pid := s.pid.Load()
+	if ctx.Err() != nil || (s.AppID == "" && pid == 0) {
+		return nil
+	}
+	dir := s.DiagnosticReportsDir
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil
+		}
+		dir = filepath.Join(home, "Library", "Logs", "DiagnosticReports")
+	}
+	cutoff := time.Now().Add(-crashWindow)
+	entries, _ := os.ReadDir(dir)
+	var files []os.FileInfo
+	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return nil
+		}
+		ext := filepath.Ext(entry.Name())
+		if ext != ".ips" && ext != ".crash" {
+			continue
+		}
+		info, err := entry.Info()
+		if err == nil && info.Mode().IsRegular() && !info.ModTime().Before(cutoff) {
+			files = append(files, info)
+		}
+	}
+	slices.SortStableFunc(files, func(a, b os.FileInfo) int {
+		return b.ModTime().Compare(a.ModTime())
+	})
+	var reports []crashReport
+	for _, file := range files[:min(len(files), 20)] {
+		if ctx.Err() != nil {
+			break
+		}
+		path := filepath.Join(dir, file.Name())
+		f, err := os.Open(path)
+		if err != nil {
+			continue
+		}
+		var summary string
+		if filepath.Ext(path) == ".ips" {
+			summary = ipsSummary(io.LimitReader(f, 4<<20), s.AppID, pid)
+		} else {
+			summary = textCrashSummary(io.LimitReader(f, 64<<10), s.AppID, pid)
+		}
+		f.Close()
+		if summary = cleanCrashSummary(summary); summary != "" {
+			reports = append(reports, crashReport{
+				key: sha256.Sum256([]byte(file.Name() + "\x00" + summary)),
+				at:  file.ModTime(), summary: summary,
+			})
+		}
+	}
+	// The launch health check reads the last event for its summary.
+	slices.Reverse(reports)
+	return reports
+}
+
+func ipsSummary(r io.Reader, app string, pid int64) string {
+	var report struct {
+		BundleID    string
+		BundleInfo  struct{ CFBundleIdentifier string }
+		PID         int64
+		Exception   struct{ Type, Signal, Subtype, Message string }
+		Termination struct {
+			Namespace, Indicator string
+			Code                 json.Number
+			Reasons, Details     []string
+		}
+		FaultingThread *int
+		ASI            any
+	}
+	// An IPS file can have a separate one-line JSON metadata object.
+	dec := json.NewDecoder(r)
+	if dec.Decode(&report) != nil {
+		return ""
+	}
+	if err := dec.Decode(&report); err != nil && err != io.EOF {
+		return ""
+	}
+	matchesApp := app != "" && (report.BundleID == app || report.BundleInfo.CFBundleIdentifier == app)
+	matchesPID := pid > 0 && report.PID == pid
+	if !matchesApp && !matchesPID {
+		return ""
+	}
+	ex, term := report.Exception, report.Termination
+	parts := []string{ex.Type, ex.Signal, ex.Subtype, ex.Message, term.Namespace, term.Code.String(), term.Indicator}
+	if report.FaultingThread != nil {
+		parts = append(parts, fmt.Sprintf("faulting thread %d", *report.FaultingThread))
+	}
+	parts = appendCrashMessages(parts, report.ASI)
+	parts = append(parts, term.Reasons...)
+	parts = append(parts, term.Details...)
+	return strings.Join(parts, " ")
+}
+
+// ASI normally groups message arrays by image. Accept individual messages
+// too, without including image paths or allowing a non-string to hide a crash.
+func appendCrashMessages(parts []string, value any) []string {
+	switch v := value.(type) {
+	case string:
+		parts = append(parts, v)
+	case []any:
+		for _, message := range v {
+			parts = appendCrashMessages(parts, message)
+		}
+	case map[string]any:
+		for _, key := range slices.Sorted(maps.Keys(v)) {
+			parts = appendCrashMessages(parts, v[key])
+		}
+	}
+	return parts
+}
+
+func textCrashSummary(r io.Reader, app string, pid int64) string {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return ""
+	}
+	var parts []string
+	var matched, inASI bool
+	pidText := strconv.FormatInt(pid, 10)
+	for line := range strings.Lines(string(data)) {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "Thread ") || strings.HasPrefix(line, "Binary Images:") || strings.HasPrefix(line, "Last Exception Backtrace:") {
+			break
+		}
+		if line == "" {
+			inASI = false
+			continue
+		}
+		key, value, _ := strings.Cut(line, ":")
+		value = strings.TrimSpace(value)
+		switch key {
+		case "Process":
+			matched = matched || (pid > 0 && strings.HasSuffix(value, "["+pidText+"]"))
+		case "PID":
+			matched = matched || (pid > 0 && value == pidText)
+		case "Identifier":
+			matched = matched || (app != "" && value == app)
+		case "Exception Type", "Exception Codes", "Termination Reason", "Termination Description", "Crashed Thread", "Triggered by Thread":
+			parts = append(parts, line)
+		case "Application Specific Information":
+			inASI = true
+			parts = append(parts, value)
+		default:
+			if inASI {
+				parts = append(parts, line)
+			}
+		}
+	}
+	if !matched {
+		return ""
+	}
+	return strings.Join(parts, " ")
+}
+
+var crashSignal = regexp.MustCompile(`(?i)fatal|crash|exception|keychain|abort|terminated|errSec`)
+
+func (s *Simulator) crashLogs(ctx context.Context) []crashReport {
+	logCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	predicate := fmt.Sprintf("eventMessage CONTAINS[c] %q OR processImagePath CONTAINS[c] %q", s.AppID, s.AppID)
+	out, err := s.Run.Simctl(logCtx, "spawn", s.UDID, "log", "show", "--last", "30s", "--style", "compact", "--predicate", predicate)
+	if err != nil {
+		return nil
+	}
+	var reports []crashReport
+	for line := range strings.Lines(string(out)) {
+		line = strings.TrimSpace(line)
+		if crashSignal.MatchString(line) {
+			reports = append(reports, crashReport{
+				key: sha256.Sum256([]byte(line)), at: time.Now(), summary: cleanCrashSummary(line),
+			})
+		}
+	}
+	return reports
+}
+
+func cleanCrashSummary(text string) string {
+	fields := strings.FieldsFunc(text, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) })
+	summary := []rune(string(evidence.Redact([]byte(strings.Join(fields, " ")))))
+	return string(summary[:min(len(summary), 500)])
+}
