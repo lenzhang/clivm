@@ -39,15 +39,15 @@ export PATH="$PWD/bin:$PATH"
 
 ## 配置宿主机
 
-先运行 `clivm doctor` 检查依赖，再选择目标平台执行对应的配置命令。下表以搭载 Apple 芯片的 Mac 为例。可运行的目标系统取决于宿主机、开发工具和可用镜像。
+`clivm doctor` 按平台分别列出 `boot`、`deploy`、`screenshot`、`interact` 和 `sqlite` 五项任务的就绪状态及缺失的依赖。根据所需任务选择配置命令。下表以搭载 Apple 芯片的 Mac 为例。
 
 | 目标平台 | 配置命令 | 准备工作 |
 | --- | --- | --- |
-| Android | `clivm setup --target android` | 安装 Android SDK，创建测试用 AVD（`CLIVM_ANDROID_AVD`），可选配 [FastUI](native/android-fastui/) |
-| iOS | `clivm setup --target ios` | 在 Xcode 中安装模拟器运行时，设置 `CLIVM_IOS_TEMPLATE_UDID`，用 WebDriverAgent 操作界面 |
+| Android | `clivm setup --target android` | 安装 Android SDK，创建测试用 AVD（`CLIVM_ANDROID_AVD`）。[`clivm-fastui.jar`](native/android-fastui/) 为可选组件，未安装时用 UI Automator 读取控件树。 |
+| iOS | `clivm setup --target ios` | 在 Xcode 中安装模拟器运行时，设置 `CLIVM_IOS_TEMPLATE_UDID`。操作界面需将 `CLIVM_IOS_WDA_URL` 指向 WebDriverAgent。`deploy`、`screenshot` 和 `act launch` 只需 `simctl`。 |
 | macOS | `clivm setup --target macos --dir ./templates/macos` | 为 `unixnu-virt` 准备 UniXNU 模板。默认的 `apple-vz` 使用 [VZ 运行器](native/macos-vz-runner/)和[虚拟机内的辅助程序](native/macos-helper/)，两者均随 Apple 芯片版发布包提供 |
 | Windows | `clivm setup --target windows --dir ./templates/windows` | 安装 QEMU 和 swtpm，设置 `CLIVM_WIN_FIRMWARE`，准备装有辅助程序的 Windows ARM64 镜像 |
-| HarmonyOS / OpenHarmony | `clivm setup --target harmonyos` | 准备 QEMU 和 `qemu-img`，配置命令会下载 OpenHarmony 镜像和 `hdc` 工具 |
+| HarmonyOS / OpenHarmony | `clivm setup --target harmonyos` | 准备 QEMU 和 `qemu-img`。配置时会复用经验证可用的 `hdc`，可来自 DevEco Studio 或由 `CLIVM_HDC_PATH` 指定。若 SDK 下载失败，下次运行时会复用已下载的 QEMU 镜像。 |
 
 测试标准 `.hap` 应用时，默认的 **`openharmony-qemu` 无需安装 DevEco Studio，也无需登录华为账号**。如需验证商业版 HMS Kits，请配置 DevEco 模拟器，运行 `clivm up --provider deveco-emu`。详见[平台配置指南](https://lenzhang.github.io/clivm/docs.html#install)。
 
@@ -63,7 +63,20 @@ clivm capabilities
 clivm ui --interactive
 ```
 
-**核验数据写入。** 以 [Android 版 Verify Lab](apps/verify-lab/android/) 为例，输入任务名并点击 **Add Task**。每次读取控件树后，用当前的输入框和按钮编号分别替换 `@e1` 和 `@e3`。最后一条查询应返回 `Demo`。示例要求 APK 可调试，宿主机和模拟器均有 `sqlite3`。导出 MP4 还需要带 libx264 的 FFmpeg。
+**验证应用启动。** `clivm up` 和 `clivm deploy` 都可以标记构建来源、观察主进程（默认 `1s`，设为 `0` 时只检查一次），并等待指定应用进入前台、界面出现指定文本。例如，重新构建 Android 版 Verify Lab 后，在原会话中执行以下命令。
+
+```sh
+clivm deploy build/verify-lab.apk --artifact-source local-debug --wait-stable 2s \
+  --wait-foreground com.clivm.verifylab --wait-visible "Add Task" --json
+```
+
+`SessionInfo` 中的 `LEASED` 仅表示设备已分配。最近一次启动检查的结果见 `app_status`，取值为 `none`（空设备）、`running`（运行中）、`crashed_on_launch`（启动时崩溃）、`exited`（正常退出）或 `unknown`（无法确认）。应用 ID 相同时，可通过安装包的 SHA-256 摘要（`artifact_sha256`）和来源标签或路径（`artifact_source`）区分构建版本。
+
+若应用启动时崩溃或启动检查失败，**命令以退出码 2 结束，原会话仍可用**。查看 JSON 输出中的 `app_check`，核对失败阶段和原因。若采集成功，还能看到脱敏后的崩溃摘要和诊断截图路径。用 `clivm proc` 和 `clivm screenshot launch.png` 检查现场，再用 `clivm deploy` 部署修复版本。
+
+**查找会话。** `clivm ps --all` 汇总不同工作目录和本机各个 `clivmd` 套接字上的活跃会话，列出目标平台、工作目录、应用状态、SHA-256 摘要前缀、构建来源和租约到期时间。添加 `--json` 可查看完整字段和套接字路径。
+
+**核验数据写入。** 部署后先用 `clivm ui --interactive` 刷新控件引用。以 [Android 版 Verify Lab](apps/verify-lab/android/) 为例，输入任务名并点击 **Add Task**。每次读取控件树后，用当前的输入框和按钮编号分别替换 `@e1` 和 `@e3`。最后一条查询应返回 `Demo`。示例要求 APK 可调试，宿主机和模拟器均有 `sqlite3`。导出 MP4 还需要带 libx264 的 FFmpeg。
 
 ```sh
 clivm record start --fps 15

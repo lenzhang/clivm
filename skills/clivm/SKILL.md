@@ -5,25 +5,60 @@ description: Run headless app verification through clivm. Use for app snapshots,
 
 # Verify an app in a headless guest
 
-Work from the project directory with a running `clivmd`. Use `clivm ps` when
-reusing a lease. Start a new session with `clivm up` using the local
+Work from the project directory. Use `clivm ps` for the selected daemon or
+`clivm ps --all` for active sessions across workspaces and local `clivmd`
+sockets. Match the target, workspace directory, app status, SHA-256 prefix,
+source and lease expiry. Use `clivm ps --all --json` for full digests and
+socket paths. Set `CLIVM_SOCKET` to the owning socket before using a session
+on another daemon.
+
+Start a new session with `clivm up` using the local
 `clivm.yaml`, or supply a project configuration path or `--target ios --app-id com.example.app`.
 An explicit ID (`clivm ui s1` or `--session s1`) takes precedence over
 `CLIVM_SESSION`, which overrides the binding saved by up in
 `.clivm/current_session`. Check for a stale environment override when switching.
-Set `CLIVM_SOCKET` or `CLIVM_HOST` to override local daemon discovery.
+Use `CLIVM_HOST` to select a remote daemon.
 
-If `clivm up` reports a missing runtime or template, run `clivm doctor` or
-`clivm doctor --json` on the daemon host. Use `clivm setup --target <os>`
+Run `clivm doctor` on the daemon host to check readiness and missing
+prerequisites for `boot`, `deploy`, `screenshot`, `interact` and `sqlite`.
+Read `targets[].tasks` in `clivm doctor --json`. Use `clivm setup --target <os>`
 for the affected platform. Plain `clivm setup` checks all targets and uses
 local files and caches. Add `--dry-run` to preview changes.
 
-- `harmonyos` installs the `openharmony-qemu` images and `hdc` without DevEco.
-- `android` selects or creates a headless AVD and builds FastUI when possible.
-- `ios` saves an isolated `CLIVM-iPhone` template UDID on macOS.
+- `clivm setup --target harmonyos` reuses a verified `hdc` from DevEco Studio
+  or `CLIVM_HDC_PATH`. If the SDK download fails, setup keeps the QEMU images.
+  Set `CLIVM_HDC_PATH` or retry with `--from-sdk-archive PATH`.
+- `android` selects or creates a headless AVD. `clivm-fastui.jar` is optional.
+  UI reads fall back to UI Automator.
+- `ios` saves a simulator template UDID on macOS. UI interaction requires
+  `CLIVM_IOS_WDA_URL`. With `simctl` alone, `deploy`, `screenshot` and
+  `act launch` still work.
 - `macos` builds the Swift helpers and `windows` locates QEMU and UEFI firmware.
   See [desktop template setup](references/onboarding-and-templates.md) for
   `--from-ipsw` and `--from-iso` builds and first-boot steps.
+
+## Check startup before sending input
+
+Both `clivm up` and `clivm deploy` accept `--wait-stable <duration>` to watch
+the main process (default `1s`, `0` for one check). Use `--wait-foreground <app>`
+and `--wait-visible <text>` to check the focused window and UI tree. Set
+`--artifact-source <label>` to identify the build source (default artifact path).
+Compare `artifact_sha256` and `artifact_source` to distinguish builds with the
+same app ID.
+
+In `SessionInfo`, `LEASED` confirms the device lease. Check `app_status` for the
+last startup result. Values are `none` (empty device), `running`,
+`crashed_on_launch`, `exited` (normal exit) and `unknown` (unverified).
+A UI check can fail even when the process is running.
+
+If the app crashes on launch or a startup check fails, the command exits
+with **code 2** and keeps the session live. Use `--json` on the original
+command or run `clivm ps --json` to read `app_check.stage` and
+`app_check.failure_reason`.
+Preserve the sanitized `crash_summary` and diagnostic screenshot at
+`last_screenshot_path` when available. Run `clivm proc` and
+`clivm screenshot launch.png` before using `clivm deploy` to test a fix
+in the same session.
 
 ## Reuse a pre-installed app (v0.4.0)
 

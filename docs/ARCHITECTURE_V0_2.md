@@ -150,8 +150,12 @@ clivm snapshot inspect app-v1.2
 从应用快照、运行时检查点或热池恢复的实例，交付前都要完成以下步骤。
 
 ```text
-递增 epoch → 控制重连 → 校验时钟偏差 → 重置网络和失效连接 → 检查图形测试帧 → 确认应用就绪 → LEASED
+递增 epoch → 控制重连 → 校验时钟偏差 → 重置网络和失效连接 → 检查图形测试帧 → 记录应用启动检查结果 → LEASED
 ```
+
+`SessionInfo.phase` 为 `LEASED` 表示设备租约有效。`app_status` 单独记录最近一次启动检查的进程状态，包括 `none`（空设备）、`running`、`crashed_on_launch`、`exited` 和 `unknown`。即使主进程仍在运行，前台窗口或可见文本检查也可能失败。
+
+部署时，守护进程记录 `artifact_sha256` 和 `artifact_source`，用于区分应用 ID 相同的不同构建。启动检查失败时，`clivm up` 或 `clivm deploy` 返回退出码 2，保留会话。`app_check` 记录失败阶段和原因，以及可用的脱敏崩溃摘要和诊断截图路径。
 
 请求、事件与证据均携带 `(environment_id, instance_id, session_id, epoch, action_id)`，避免恢复前发出的异步回调影响当前会话。
 
