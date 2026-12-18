@@ -1,28 +1,44 @@
 #!/bin/sh
-# Install from the current checkout or the latest GitHub release.
+# Install from the current checkout or a pinned or latest GitHub release.
 set -eu
 
 CLIVM_REPO="${CLIVM_REPO:-lenzhang/clivm}"
 dest="${CLIVM_BIN_DIR:-$HOME/.local/bin}"
 force=${CLIVM_FORCE:-0}
 release=0
+version=${CLIVM_VERSION:-}
 
 die() {
     printf '%s\n' "$*" >&2
     exit 1
 }
 
-for arg in "$@"; do
-    case "$arg" in
+while [ "$#" -gt 0 ]; do
+    case "$1" in
         --force) force=1 ;;
         --release) release=1 ;;
-        *) die "Usage: sh install.sh [--release] [--force]" ;;
+        --version)
+            [ "$#" -ge 2 ] && [ -n "$2" ] || die "--version requires a release tag."
+            version=$2
+            shift ;;
+        *) die "Usage: sh install.sh [--release] [--version TAG] [--force]" ;;
     esac
+    shift
 done
+case "$version" in
+    '') ;;
+    [!a-zA-Z0-9]*|*[!a-zA-Z0-9_.+-]*) die "Invalid release tag: $version" ;;
+    *) release=1 ;;
+esac
 
 check_wrapper() {
-    if [ "$force" != 1 ] && [ -f "$dest/clivm" ] && head -c 2 "$dest/clivm" | grep -q '^#!'; then
-        die "Refusing to overwrite the script at $dest/clivm. Set CLIVM_BIN_DIR to another directory or pass --force (CLIVM_FORCE=1)."
+    if [ "$force" != 1 ] && [ -f "$dest/clivm" ]; then
+        # Compare the first two bytes with #! without storing binary data in the shell.
+        prefix=$(od -An -N 2 -tx1 "$dest/clivm") || die "Cannot inspect $dest/clivm."
+        prefix=$(printf '%s' "$prefix" | tr -d '[:space:]') || die "Cannot inspect $dest/clivm."
+        if [ "$prefix" = 2321 ]; then
+            die "Refusing to overwrite the script at $dest/clivm. Set CLIVM_BIN_DIR to another directory or pass --force (CLIVM_FORCE=1)."
+        fi
     fi
 }
 check_wrapper
@@ -38,7 +54,17 @@ mkdir "$tmp/bin"
 
 build() {
     command -v go >/dev/null 2>&1 || die "Building CLIVM requires Go 1.25 or later."
-    (cd "$1" && go build -trimpath -o "$tmp/bin/" ./cmd/clivm ./cmd/clivmd ./cmd/clivm-relay)
+    (
+        cd "$1"
+        ver=dev
+        commit=
+        if command -v git >/dev/null 2>&1; then
+            ver=$(git describe --tags --always 2>/dev/null) || ver=dev
+            commit=$(git rev-parse --verify HEAD 2>/dev/null) || commit=
+        fi
+        go build -trimpath -ldflags "-s -w -X clivm/internal/version.Version=$ver -X clivm/internal/version.Commit=$commit" \
+            -o "$tmp/bin/" ./cmd/clivm ./cmd/clivmd ./cmd/clivm-relay
+    )
 }
 
 download() {
@@ -73,11 +99,15 @@ else
     esac
     archive="clivm_${os}_${arch}.tar.gz"
     url="https://github.com/$CLIVM_REPO/releases/latest/download"
+    if [ -n "$version" ]; then
+        url="https://github.com/$CLIVM_REPO/releases/download/$version"
+    fi
     if command -v curl >/dev/null 2>&1 && download "$archive"; then
         download checksums.txt || die "Cannot download checksums.txt. Nothing installed."
         verify_archive
         tar -xzf "$tmp/$archive" -C "$tmp/bin"
     else
+        [ -z "$version" ] || die "Cannot download release $version. Nothing installed."
         if ! command -v git >/dev/null 2>&1 || ! command -v go >/dev/null 2>&1; then
             die "No release download available. Install Git and Go 1.25 or later to build from source."
         fi
@@ -113,3 +143,7 @@ case ":${PATH:-}:" in
     *:"$dest":*) ;;
     *) printf 'Add %s to your PATH before running clivm.\n' "$dest" ;;
 esac
+
+if command -v pgrep >/dev/null 2>&1 && pgrep -x clivmd >/dev/null 2>&1; then
+    printf '%s\n' 'After active sessions finish, restart any older clivmd. If you use agent skills, run clivm skill install --all.'
+fi

@@ -23,6 +23,9 @@ import (
 
 const usage = `clivm [--json] COMMAND [SESSION] [arguments] [flags]
 Session precedence is explicit ID or --session, CLIVM_SESSION, .clivm/current_session.
+  version | --version | -v
+  upgrade (alias update) [--check] [--version TAG] [--dir PATH] [--repo OWNER/NAME]
+      [--force] [--no-skill-refresh] [--no-restart]
   doctor [--target OS] [--json]
   setup [--target all|OS] [--download] [--avd NAME] [--dir PATH] [--dry-run] [--force]
       [--emulator-url URL --sdk-url URL | --from-emulator-zip PATH --from-sdk-archive PATH]
@@ -95,7 +98,7 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	c.flags.SetOutput(io.Discard)
 	c.flags.BoolVar(&c.json, "json", c.json, "print full JSON")
 	switch name {
-	case "doctor", "setup", "init", "skill":
+	case "doctor", "setup", "init", "skill", "version", "--version", "-v", "upgrade", "update":
 	default:
 		c.daemon = client.New()
 		if name != "up" && name != "ps" {
@@ -197,6 +200,10 @@ func (c *command) operands(pos []string, n int) (string, []string, error) {
 func (c *command) execute(name string) (any, error) {
 	f, d, ctx := c.flags, c.daemon, c.ctx
 	switch name {
+	case "version", "--version", "-v":
+		return c.version()
+	case "upgrade", "update":
+		return c.upgrade()
 	case "doctor", "setup":
 		target := f.String("target", "all", "all, harmonyos, android, ios, macos or windows")
 		var opts bootstrap.SetupOptions

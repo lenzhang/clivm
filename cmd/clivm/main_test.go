@@ -5,11 +5,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
+
+	"clivm/internal/daemon"
+	"clivm/internal/version"
 )
 
 func TestCLI(t *testing.T) {
@@ -201,6 +205,99 @@ func TestSnapshotRecipeOverrides(t *testing.T) {
 			var out bytes.Buffer
 			if run(t.Context(), strings.Fields(tc.args), nil, &out, &out) != 0 || !strings.Contains(out.String(), "snapshot=saved") {
 				t.Fatal(out.String())
+			}
+		})
+	}
+}
+
+func TestVersionAndUpgradeOffline(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	t.Setenv("HOME", root)
+	t.Setenv("USERPROFILE", root)
+	t.Setenv("CLIVM_HOST", "")
+	t.Setenv("CLIVM_SOCKET", "missing.sock")
+	t.Setenv("CLIVM_AUTOSTART", "1")
+	t.Setenv("PATH", root)
+	t.Setenv("CLIVM_FORCE", "")
+	for _, args := range [][]string{{"version"}, {"--version"}, {"-v"}} {
+		var out, stderr bytes.Buffer
+		code := run(t.Context(), args, nil, &out, &stderr)
+		if code != 0 || stderr.Len() != 0 || !strings.Contains(out.String(), "cli_version: "+version.Version) || strings.Contains(out.String(), "daemon_") {
+			t.Fatalf("%v => %d %s %s", args, code, &out, &stderr)
+		}
+	}
+	info := version.Current()
+	var out, stderr bytes.Buffer
+	code := run(t.Context(), []string{"--json", "version"}, nil, &out, &stderr)
+	var fields map[string]string
+	if code != 0 || stderr.Len() != 0 || json.Unmarshal(out.Bytes(), &fields) != nil || len(fields) != 4 ||
+		fields["cli_version"] != info.Version || fields["commit"] != info.Commit || fields["goos"] != info.GOOS || fields["goarch"] != info.GOARCH {
+		t.Fatalf("code %d stdout=%s stderr=%s", code, &out, &stderr)
+	}
+
+	for _, name := range []string{"upgrade", "update"} {
+		out.Reset()
+		args := []string{name, "--json", "--check", "--version", "v99.0.0", "--dir", "absent", "--repo", "test/repo", "--force", "--no-skill-refresh", "--no-restart"}
+		code := run(t.Context(), args, nil, &out, &stderr)
+		if code != 0 || stderr.Len() != 0 || !json.Valid(out.Bytes()) || !strings.Contains(out.String(), `"target_version":"v99.0.0"`) || !strings.Contains(out.String(), `"installed":false`) {
+			t.Fatalf("%v => %d %s %s", args, code, &out, &stderr)
+		}
+	}
+	if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+		t.Fatalf("unexpected files: %v %v", entries, err)
+	}
+}
+
+func TestVersionDaemon(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("HOME", ".")
+	t.Setenv("CLIVM_SOCKET", "~/daemon.sock")
+	t.Setenv("CLIVM_HOST", "")
+	d := daemon.New(daemon.Registry{})
+	defer d.Close()
+	for _, tc := range []struct {
+		name, daemonVersion string
+		mismatch            bool
+	}{
+		{"matching", version.Version, false},
+		{"old", "v0.0.1-old", true},
+		{"legacy", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var handler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/health" || r.Method != "GET" {
+					t.Errorf("unexpected %s %s", r.Method, r.URL)
+				}
+				response := map[string]string{"status": "ok"}
+				if tc.daemonVersion != "" {
+					response["version"] = tc.daemonVersion
+				}
+				json.NewEncoder(w).Encode(response)
+			})
+			if tc.name == "matching" {
+				handler = d.Handler()
+			}
+			ln, err := net.Listen("unix", "daemon.sock")
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := httptest.NewUnstartedServer(handler)
+			srv.Listener.Close()
+			srv.Listener = ln
+			srv.Start()
+			defer srv.Close()
+			var out, stderr bytes.Buffer
+			code := run(t.Context(), []string{"version", "--json"}, nil, &out, &stderr)
+			var got versionReport
+			if code != 0 || stderr.Len() != 0 || json.Unmarshal(out.Bytes(), &got) != nil || got.DaemonVersion == nil ||
+				*got.DaemonVersion != tc.daemonVersion || got.DaemonMismatch != tc.mismatch || got.CLIVersion != version.Version {
+				t.Fatalf("code %d stdout=%s stderr=%s", code, &out, &stderr)
+			}
+			out.Reset()
+			code = run(t.Context(), []string{"-v"}, nil, &out, &stderr)
+			if code != 0 || !strings.Contains(out.String(), "daemon_version: "+tc.daemonVersion) || strings.Contains(out.String(), "restart clivmd") != tc.mismatch {
+				t.Fatalf("code %d stdout=%s stderr=%s", code, &out, &stderr)
 			}
 		})
 	}

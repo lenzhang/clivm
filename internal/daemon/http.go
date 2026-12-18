@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	p "clivm/internal/protocol"
+	"clivm/internal/version"
 )
 
 type apiError struct {
@@ -144,7 +145,9 @@ func route[T any](mux *http.ServeMux, d *Daemon, method, path string, op func(*s
 
 func (d *Daemon) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET "+p.RouteHealth, func(w http.ResponseWriter, r *http.Request) { respond(w, map[string]string{"status": "ok"}, nil) })
+	mux.HandleFunc("GET "+p.RouteHealth, func(w http.ResponseWriter, r *http.Request) {
+		respond(w, map[string]string{"status": "ok", "version": version.Version, "commit": version.Commit}, nil)
+	})
 	mux.HandleFunc("GET "+p.RouteSessions, func(w http.ResponseWriter, r *http.Request) { respond(w, d.List(), nil) })
 	mux.HandleFunc("POST "+p.RouteSessions, func(w http.ResponseWriter, r *http.Request) {
 		var req p.UpRequest

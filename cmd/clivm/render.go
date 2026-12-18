@@ -13,6 +13,7 @@ import (
 	"clivm/internal/onboard"
 	p "clivm/internal/protocol"
 	"clivm/internal/template"
+	"clivm/internal/upgrade"
 )
 
 func snapshotLine(s p.SnapshotInfo) string {
@@ -38,6 +39,16 @@ func render(v any, asJSON bool) (string, error) {
 	}
 	var lines []string
 	switch x := v.(type) {
+	case versionReport:
+		lines = append(lines, "cli_version: "+x.CLIVersion, "commit: "+x.Commit, "goos: "+x.GOOS, "goarch: "+x.GOARCH)
+		if x.DaemonVersion != nil {
+			lines = append(lines, "daemon_version: "+cmp.Or(*x.DaemonVersion, "unknown"))
+		}
+		if x.DaemonMismatch {
+			lines = append(lines, "daemon_mismatch: true", "Finish active sessions, then restart clivmd to use the installed version.")
+		}
+	case upgrade.Report:
+		return renderUpgrade(x), nil
 	case onboard.InitReport:
 		return format.Compact(fmt.Sprintf("Wrote %s (%d profiles)", x.ConfigPath, len(x.Scan.Recipes)), strings.Join(x.Scan.Frameworks, ", ")), nil
 	case []string:
@@ -127,4 +138,31 @@ func render(v any, asJSON bool) (string, error) {
 
 func manifestLine(m template.TemplateManifest) string {
 	return fmt.Sprintf("%s %s/%s %s files=%d warm=%t", m.Name, m.Target, m.Arch, m.Provider, len(m.Files), m.WarmSnapshot != nil)
+}
+
+func renderUpgrade(r upgrade.Report) string {
+	var lines []string
+	switch {
+	case r.Installed:
+		lines = append(lines, fmt.Sprintf("Installed CLIVM %s in %s (previously %s).", r.TargetVersion, r.DestDir, r.CurrentVersion))
+	case r.UpgradeAvailable:
+		lines = append(lines, fmt.Sprintf("Upgrade available: %s -> %s", r.CurrentVersion, r.TargetVersion))
+	case r.CurrentVersion != r.TargetVersion:
+		lines = append(lines, fmt.Sprintf("Installed %s is newer than %s.", r.CurrentVersion, r.TargetVersion))
+	default:
+		lines = append(lines, fmt.Sprintf("CLIVM %s is up to date.", r.CurrentVersion))
+	}
+	if len(r.RefreshedSkills) > 0 {
+		lines = append(lines, "Refreshed skills for "+strings.Join(r.RefreshedSkills, ", ")+".")
+	}
+	for _, socket := range r.RestartedDaemons {
+		lines = append(lines, fmt.Sprintf("Sent SIGTERM to idle clivmd at %s. The next daemon command will start the new version.", socket))
+	}
+	for _, busy := range r.BusyDaemons {
+		lines = append(lines, fmt.Sprintf("Kept clivmd running at %s (%d active sessions). Finish or stop those sessions, then restart clivmd.", busy.Socket, busy.Sessions))
+	}
+	for _, warning := range r.Warnings {
+		lines = append(lines, "Warning: "+warning)
+	}
+	return strings.Join(lines, "\n")
 }
