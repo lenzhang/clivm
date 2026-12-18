@@ -16,19 +16,47 @@ import (
 )
 
 type androidTools struct {
-	root, adb, emulator, avd, jar string
-	listed                        bool
+	root, adb, emulator, avd, avdPath, jar string
+	adbSource, emulatorSource              string
+	listed                                 bool
 }
+
+const brewTools = "/opt/homebrew/share/android-commandlinetools"
 
 func androidRoot() string {
 	home, _ := os.UserHomeDir()
-	for _, root := range []string{os.Getenv("ANDROID_HOME"), os.Getenv("ANDROID_SDK_ROOT"), filepath.Join(home, "Library/Android/sdk"), filepath.Join(home, "Android/Sdk"), "/opt/homebrew/share/android-commandlinetools"} {
+	for _, root := range []string{os.Getenv("ANDROID_HOME"), os.Getenv("ANDROID_SDK_ROOT"), filepath.Join(home, "Library/Android/sdk"), filepath.Join(home, "Android/Sdk")} {
 		if st, err := os.Stat(root); err == nil && st.IsDir() {
 			abs, _ := filepath.Abs(root)
 			return abs
 		}
 	}
+	// Homebrew's command-line tools alone are not a complete SDK.
+	for _, dir := range []string{"platform-tools", "emulator", "platforms", "system-images"} {
+		if st, err := os.Stat(filepath.Join(brewTools, dir)); err == nil && st.IsDir() {
+			return brewTools
+		}
+	}
 	return ""
+}
+
+func (a androidTools) source(path string) string {
+	if path == "" {
+		return ""
+	}
+	if a.root != "" {
+		if rel, err := filepath.Rel(a.root, path); err == nil && filepath.IsLocal(rel) {
+			return ""
+		}
+	}
+	source := "PATH"
+	if strings.Contains(path, "/homebrew/") || strings.Contains(path, "/Cellar/") {
+		source = "Homebrew/PATH"
+	}
+	if a.root != "" {
+		source += " (outside Android SDK)"
+	}
+	return source
 }
 
 func (a androidTools) tool(name string, dirs ...string) string {
@@ -65,6 +93,8 @@ func discoverAndroid(ctx context.Context, cfg HostConfig) androidTools {
 	a := androidTools{root: androidRoot(), avd: cfg.AndroidAVD}
 	a.adb = a.tool("adb", "platform-tools")
 	a.emulator = a.tool("emulator", "emulator")
+	a.adbSource = a.source(a.adb)
+	a.emulatorSource = a.source(a.emulator)
 	home, _ := os.UserHomeDir()
 	bin, _ := os.Executable()
 	a.jar = file(cfg.AndroidFastUIJar, "bin/clivm-fastui.jar", filepath.Join(home, ".clivm/android/clivm-fastui.jar"), filepath.Join(filepath.Dir(bin), "clivm-fastui.jar"))
@@ -82,11 +112,44 @@ func discoverAndroid(ctx context.Context, cfg HostConfig) androidTools {
 			}
 		}
 	}
+	a.avdPath = resolveAVDPath(home, a.avd)
 	return a
+}
+
+func resolveAVDPath(home, name string) string {
+	if !validAVD(name) {
+		return ""
+	}
+	dir := avdHome(home)
+	ini := filepath.Join(dir, name+".ini")
+	// AVDs created with a custom data directory point to it in their .ini.
+	if data, err := os.ReadFile(ini); err == nil {
+		for line := range strings.Lines(string(data)) {
+			if path, ok := strings.CutPrefix(strings.TrimSpace(line), "path="); ok && filepath.IsAbs(path) {
+				return path
+			}
+		}
+	}
+	path := filepath.Join(dir, name+".avd")
+	if st, err := os.Stat(path); err == nil && st.IsDir() {
+		return path
+	}
+	return file(ini)
+}
+
+func avdHome(home string) string {
+	user := first(os.Getenv("ANDROID_USER_HOME"), filepath.Join(first(os.Getenv("ANDROID_SDK_HOME"), home), ".android"))
+	return first(os.Getenv("ANDROID_AVD_HOME"), filepath.Join(first(os.Getenv("ANDROID_EMULATOR_HOME"), user), "avd"))
 }
 
 func (r *SetupReport) setupAndroid(ctx context.Context, o SetupOptions, effective HostConfig, cfg *HostConfig) error {
 	a := discoverAndroid(ctx, effective)
+	if a.root == "" {
+		// A command-line-only installation can still provision an SDK.
+		if st, err := os.Stat(brewTools); err == nil && st.IsDir() {
+			a.root = brewTools
+		}
+	}
 	if a.root != "" {
 		r.Steps = append(r.Steps, "Android SDK "+a.root)
 		if first(os.Getenv("ANDROID_HOME"), os.Getenv("ANDROID_SDK_ROOT")) == "" {
@@ -189,8 +252,7 @@ func (r *SetupReport) createAVD(ctx context.Context, a *androidTools, download b
 	if err != nil {
 		return err
 	}
-	user := first(os.Getenv("ANDROID_USER_HOME"), filepath.Join(first(os.Getenv("ANDROID_SDK_HOME"), home), ".android"))
-	dir := first(os.Getenv("ANDROID_AVD_HOME"), filepath.Join(first(os.Getenv("ANDROID_EMULATOR_HOME"), user), "avd"))
+	dir := avdHome(home)
 	// --force is safe only for a new dedicated AVD. A broken AVD may be
 	// absent from -list-avds while still containing user data.
 	for _, suffix := range []string{".ini", ".avd"} {

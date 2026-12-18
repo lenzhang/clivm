@@ -91,8 +91,8 @@ func Setup(ctx context.Context, o SetupOptions) (SetupReport, error) {
 	}
 	var failures []error
 	for _, target := range selected {
-		if err := ctx.Err(); err != nil {
-			return r, err
+		if ctx.Err() != nil {
+			break
 		}
 		if r.Target == "all" {
 			r.Steps = append(r.Steps, string(target))
@@ -104,29 +104,34 @@ func Setup(ctx context.Context, o SetupOptions) (SetupReport, error) {
 		o.Target = target
 		next := cfg
 		if err := r.setupTarget(ctx, o, &next); err != nil {
+			// The images are independently usable even if SDK repair failed.
+			if target == protocol.TargetHarmonyOS {
+				cfg.OpenHarmonyDir = next.OpenHarmonyDir
+			}
 			failures = append(failures, fmt.Errorf("%s: %w", target, err))
 			continue
 		}
 		cfg = next
 	}
-	if err := ctx.Err(); err != nil {
-		return r, err
+	setupErr := errors.Join(failures...)
+	if err := ctx.Err(); err != nil && !errors.Is(setupErr, err) {
+		setupErr = errors.Join(setupErr, err)
 	}
 	if cfg != original {
 		r.ConfigPath, err = configPath()
 		if err != nil {
-			return r, err
+			return r, errors.Join(setupErr, err)
 		}
 		if o.DryRun {
 			r.Steps = append(r.Steps, "Would save "+r.ConfigPath)
 		} else {
 			if err := SaveHostConfig(cfg); err != nil {
-				return r, err
+				return r, errors.Join(setupErr, err)
 			}
 			r.Steps = append(r.Steps, "Saved "+r.ConfigPath)
 		}
 	}
-	return r, errors.Join(failures...)
+	return r, setupErr
 }
 
 func (r *SetupReport) setupTarget(ctx context.Context, o SetupOptions, cfg *HostConfig) error {
@@ -141,26 +146,11 @@ func (r *SetupReport) setupTarget(ctx context.Context, o SetupOptions, cfg *Host
 		if err != nil {
 			return err
 		}
-		if err = r.install(ctx, o, root); err != nil {
-			if errors.Is(err, errUncached) {
-				r.Steps = append(r.Steps, "OpenHarmony download skipped. Run clivm setup --target harmonyos or clivm setup --target all --download.")
-				return nil
-			}
-			return err
+		if err = r.install(ctx, o, root, effective.HDCPath, cfg); errors.Is(err, errUncached) {
+			r.Steps = append(r.Steps, "OpenHarmony download skipped. Run clivm setup --target harmonyos or clivm setup --target all --download.")
+			return nil
 		}
-		cfg.OpenHarmonyDir = root
-		cfg.HDCPath = filepath.Join(root, "toolchains", "hdc")
-		r.Steps = append(r.Steps, "OpenHarmony "+root, "HDC "+cfg.HDCPath)
-		if !o.DryRun {
-			img, err := harmony.ResolveImages(root)
-			if err != nil {
-				return err
-			}
-			if executable(img.QEMU) == "" || executable("qemu-img") == "" {
-				r.Steps = append(r.Steps, "Install QEMU with "+img.QEMU+" and qemu-img on PATH, then run clivm doctor --target harmonyos.")
-			}
-		}
-		return nil
+		return err
 	case protocol.TargetAndroid:
 		effective.AndroidAVD = first(o.AVD, effective.AndroidAVD)
 		return r.setupAndroid(ctx, o, effective, cfg)
@@ -194,7 +184,9 @@ func (r *SetupReport) setupTarget(ctx context.Context, o SetupOptions, cfg *Host
 	case protocol.TargetMacOS:
 		cfg.MacOSTemplate = first(check.Found["macOS template"], cfg.MacOSTemplate)
 		for _, name := range []string{"clivm-macos-helper", "clivm-vz-runner"} {
-			r.Steps = append(r.Steps, name+" "+check.Optional[name])
+			if value := check.Optional[name]; value != "" {
+				r.Steps = append(r.Steps, name+" "+value)
+			}
 		}
 	case protocol.TargetWindows:
 		cfg.WindowsTemplate = first(check.Found["Windows template"], cfg.WindowsTemplate)
@@ -211,8 +203,8 @@ func (r *SetupReport) setupTarget(ctx context.Context, o SetupOptions, cfg *Host
 
 var errUncached = errors.New("archive is not cached")
 
-func (r *SetupReport) install(ctx context.Context, o SetupOptions, root string) error {
-	emu, sdk := defaultURLs()
+func (r *SetupReport) install(ctx context.Context, o SetupOptions, root, explicitHDC string, cfg *HostConfig) error {
+	emu, _ := defaultURLs()
 	_, imageErr := harmony.ResolveImages(root)
 	if imageErr != nil || o.Force {
 		src, err := r.archive(ctx, o.Download, root, o.FromEmulatorZip, first(o.EmulatorURL, emu))
@@ -228,19 +220,49 @@ func (r *SetupReport) install(ctx context.Context, o SetupOptions, root string) 
 	} else {
 		r.Steps = append(r.Steps, "Reuse installed images")
 	}
-	if executable(filepath.Join(root, "toolchains", "hdc")) == "" || o.Force {
-		src, err := r.archive(ctx, o.Download, root, o.FromSDKArchive, first(o.SDKURL, sdk))
+	if !o.DryRun {
+		img, err := harmony.ResolveImages(root)
 		if err != nil {
 			return err
 		}
-		r.Steps = append(r.Steps, "Extract SDK toolchains only")
-		if !o.DryRun {
-			if err := installSDK(ctx, src, root); err != nil {
-				return fmt.Errorf("SDK archive: %w", err)
-			}
+		cfg.OpenHarmonyDir = root
+		if executable(img.QEMU) == "" || executable("qemu-img") == "" {
+			r.Steps = append(r.Steps, "Install QEMU with "+img.QEMU+" and qemu-img on PATH, then run clivm doctor --target harmonyos.")
 		}
-	} else {
-		r.Steps = append(r.Steps, "Reuse installed toolchains")
+	}
+	r.Steps = append(r.Steps, "OpenHarmony "+root)
+
+	if !o.Force && o.FromSDKArchive == "" && o.SDKURL == "" {
+		if hdc := discoverHDC(ctx, root, explicitHDC); hdc != "" {
+			cfg.HDCPath = hdc
+			r.Steps = append(r.Steps, "Reuse existing HDC "+hdc)
+			return nil
+		}
+	}
+	if err := r.installHDC(ctx, o, root); err != nil {
+		if o.DryRun || errors.Is(err, errUncached) {
+			return err
+		}
+		return fmt.Errorf("boot images are installed at %s. Only hdc setup failed (%w). "+
+			"Set CLIVM_HDC_PATH to an existing hdc such as DevEco Studio's, "+
+			"or rerun clivm setup --target harmonyos with --from-sdk-archive PATH or --sdk-url URL to install just the SDK toolchains", root, err)
+	}
+	cfg.HDCPath = filepath.Join(root, "toolchains", "hdc")
+	r.Steps = append(r.Steps, "HDC "+cfg.HDCPath)
+	return nil
+}
+
+func (r *SetupReport) installHDC(ctx context.Context, o SetupOptions, root string) error {
+	_, sdk := defaultURLs()
+	src, err := r.archive(ctx, o.Download, root, o.FromSDKArchive, first(o.SDKURL, sdk))
+	if err != nil {
+		return err
+	}
+	r.Steps = append(r.Steps, "Extract SDK toolchains only")
+	if !o.DryRun {
+		if err := installSDK(ctx, src, root); err != nil {
+			return fmt.Errorf("SDK archive: %w", err)
+		}
 	}
 	return nil
 }
