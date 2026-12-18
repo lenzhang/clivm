@@ -37,6 +37,12 @@ go build -trimpath -o ./bin/ ./cmd/clivm ./cmd/clivmd ./cmd/clivm-relay
 export PATH="$PWD/bin:$PATH"
 ```
 
+### Upgrading
+
+**v0.4.0 and later** — Run `clivm version` to check whether the CLI and the running local `clivmd` match. Run `clivm upgrade` to install the latest verified release and refresh installed agent skills. Active sessions keep running.
+
+**v0.3.0** — Rerun the `curl` installer above, then restart any running `clivmd` once active sessions finish. If you use agent skills, run `clivm skill install --all`. The installer preserves `~/.clivm/host.json`, images and templates.
+
 ## Set up the host
 
 `clivm doctor` reports readiness and missing prerequisites for each task on each target. Check `boot`, `deploy`, `screenshot`, `interact` and `sqlite` before choosing a setup command. These examples use an Apple silicon Mac.

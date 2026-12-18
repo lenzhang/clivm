@@ -60,8 +60,18 @@
 clivm help</code></pre>
       <p data-en="To change the destination, export CLIVM_BIN_DIR before installing. The installer preserves an existing clivm script unless you pass --force or set CLIVM_FORCE=1.">如需更换安装目录，请先导出 CLIVM_BIN_DIR。若已有同名 clivm 脚本，安装程序会停止，只有传入 --force 或设置 CLIVM_FORCE=1 才会覆盖。</p>
       <a href="./install.sh" download data-en="Download install.sh ↓">下载安装脚本 ↓</a>
+      <h3 data-en="Upgrading">版本与升级</h3>
+      <p data-en="On v0.4.0 or later, clivm version shows the CLI version and flags any mismatch with a running local clivmd. Run clivm upgrade to install the latest release.">从 v0.4.0 起，运行 clivm version 可查看 CLI 版本，并检查它与本机正在运行的 clivmd 版本是否一致。运行 clivm upgrade 即可升级到最新版。</p>
+      <pre><code>clivm version
+clivm upgrade</code></pre>
+      <p data-en="CLIVM downloads the release, verifies its SHA-256 checksum and replaces each binary atomically. It stops idle clivmd processes, leaves active sessions running and refreshes agent skills already installed for your account.">CLIVM 下载发布包并校验 SHA-256，随后以原子操作逐一替换可执行文件。升级会停止空闲的旧版 clivmd，更新当前用户已安装的 Agent Skill，不会中断现有会话。</p>
+      <p data-en="Run clivm upgrade --check to see available updates without installing them. Use --version TAG to install a specific release. By default, CLIVM protects clivm wrapper scripts that start with #!. Use --force to overwrite a wrapper or reinstall the same version.">运行 clivm upgrade --check 只检查更新。加 --version TAG 可安装指定版本。默认情况下，CLIVM 会保留以 #! 开头的 clivm 包装脚本。需要覆盖脚本或重装相同版本时，使用 --force。</p>
+      <p data-en="Use --no-skill-refresh to skip skill updates or --no-restart to keep idle daemons running.">加 --no-skill-refresh 可跳过 Skill 更新，加 --no-restart 可让空闲的 clivmd 继续运行。</p>
+      <p data-en="On v0.3.0, clivm upgrade is unavailable. Rerun the installer outside the CLIVM source directory. It preserves ~/.clivm/host.json, images and templates.">v0.3.0 尚无 clivm upgrade 命令。请在 CLIVM 源码目录外重新运行安装脚本。原有的 ~/.clivm/host.json、镜像和模板都会保留。</p>
+      <pre><code>curl -fsSL https://raw.githubusercontent.com/lenzhang/clivm/main/site/install.sh | sh</code></pre>
+      <p data-en="Once active sessions finish, restart any running clivmd. If you use agent skills, run clivm skill install --all.">等所有会话结束后，重启仍在运行的 clivmd。如果使用了 Agent Skill，请运行 clivm skill install --all。</p>
       <h3 data-en="Build from source">从源码编译</h3>
-      <p data-en="From the root of a CLIVM checkout, the same installer builds the three Go binaries locally with Go 1.25+. Add --release to try the published archive first.">在 CLIVM 仓库根目录运行同一脚本时，默认用 Go 1.25+ 从本地源码编译三个可执行文件。添加 --release 可优先下载发布包。</p>
+      <p data-en="From the root of a CLIVM checkout, the same installer builds the three Go binaries locally with Go 1.25+. Add --release to try the latest release first or --version TAG to install a specific release.">在 CLIVM 仓库根目录运行同一脚本时，默认用 Go 1.25+ 从本地源码编译三个可执行文件。加 --release 可优先下载最新发布包，加 --version TAG 可安装指定版本。</p>
       <pre><code>sh ./site/install.sh</code></pre>
       <p data-en="To keep the binaries in the repository’s bin directory, skip the installer and build them directly.">如需将可执行文件保存在仓库的 bin 目录，可跳过安装脚本，直接使用 go build 编译。</p>
       <pre><code>mkdir -p bin
