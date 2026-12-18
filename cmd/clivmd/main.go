@@ -19,6 +19,7 @@ import (
 	"clivm/internal/protocol"
 	"clivm/internal/share"
 	"clivm/internal/storage"
+	"clivm/internal/version"
 )
 
 // Platform-specific files or tests can override registry before run().
@@ -26,6 +27,21 @@ var registry daemon.Registry
 
 func main() {
 	socket := os.Getenv(protocol.EnvSocketPath)
+	tiers := storage.ResolveTierConfig()
+	flag.StringVar(&tiers.EphemeralRoot, "work-dir", tiers.EphemeralRoot, "local directory for ephemeral instances")
+	flag.StringVar(&socket, "socket", socket, "Unix socket path")
+	listen := flag.String("listen", "", "optional loopback TCP control address, e.g. 127.0.0.1:7331")
+	shareListen := flag.String("share-listen", "127.0.0.1:0", "TCP address for isolated /s/* share preview server (e.g. 0.0.0.0:7332 for LAN)")
+	sharePublicURL := flag.String("share-url", "", "optional LAN base URL advertised by clivm share")
+	showVersion := flag.Bool("version", false, "print the daemon version and exit")
+	flag.Parse()
+	info := version.Current()
+	build := fmt.Sprintf("clivmd version %s (commit %s, %s/%s)", info.Version, info.Commit, info.GOOS, info.GOARCH)
+	if *showVersion {
+		fmt.Println(build)
+		return
+	}
+	log.Print(build)
 	if socket == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -33,13 +49,6 @@ func main() {
 		}
 		socket = filepath.Join(home, ".clivm", "clivmd.sock")
 	}
-	tiers := storage.ResolveTierConfig()
-	flag.StringVar(&tiers.EphemeralRoot, "work-dir", tiers.EphemeralRoot, "local directory for ephemeral instances")
-	flag.StringVar(&socket, "socket", socket, "Unix socket path")
-	listen := flag.String("listen", "", "optional loopback TCP control address, e.g. 127.0.0.1:7331")
-	shareListen := flag.String("share-listen", "127.0.0.1:0", "TCP address for isolated /s/* share preview server (e.g. 0.0.0.0:7332 for LAN)")
-	sharePublicURL := flag.String("share-url", "", "optional LAN base URL advertised by clivm share")
-	flag.Parse()
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()

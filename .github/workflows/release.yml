@@ -31,8 +31,16 @@ jobs:
           CGO_ENABLED: '0'
         run: |
           mkdir bundle
-          go build -trimpath -ldflags="-s -w" -o bundle/ ./cmd/clivm ./cmd/clivmd ./cmd/clivm-relay
-          cp LICENSE bundle/
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="$GITHUB_REF_NAME"
+          else
+            VERSION="dev-${GITHUB_SHA::7}"
+          fi
+          go build -trimpath -ldflags="-s -w -X clivm/internal/version.Version=$VERSION -X clivm/internal/version.Commit=$GITHUB_SHA" -o bundle/ ./cmd/clivm ./cmd/clivmd ./cmd/clivm-relay
+          cp LICENSE skills/clivm/SKILL.md bundle/
+          for ref in skills/clivm/references/*.md; do
+            cp "$ref" "bundle/skill-reference-${ref##*/}"
+          done
           echo "Source: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$GITHUB_SHA" > bundle/SOURCE.txt
       - name: Build Apple silicon guest helper and sign the host runner
         if: matrix.os == 'darwin' && matrix.arch == 'arm64'

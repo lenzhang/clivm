@@ -1,15 +1,22 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"time"
 
+	"clivm/internal/client"
 	"clivm/internal/onboard"
 	p "clivm/internal/protocol"
 	"clivm/internal/storage"
 	"clivm/internal/template"
+	"clivm/internal/upgrade"
+	"clivm/internal/version"
 	"clivm/skills"
 )
 
@@ -51,7 +58,7 @@ func (c *command) skill() (any, error) {
 		}
 		names = []string{*agent}
 	}
-	opts := onboard.InstallOptions{Targets: names}
+	opts := onboard.InstallOptions{Targets: names, Version: version.Version}
 	if *project {
 		opts.ProjectDir = "."
 	}
@@ -195,4 +202,73 @@ func (c *command) snapshot() (any, error) {
 	default:
 		return nil, errors.New("invalid snapshot command or operands (see --help)")
 	}
+}
+
+type versionReport struct {
+	CLIVersion     string  `json:"cli_version"`
+	Commit         string  `json:"commit"`
+	GOOS           string  `json:"goos"`
+	GOARCH         string  `json:"goarch"`
+	DaemonVersion  *string `json:"daemon_version,omitempty"`
+	DaemonMismatch bool    `json:"daemon_mismatch,omitempty"`
+}
+
+func (c *command) version() (any, error) {
+	pos, err := c.parse()
+	if err != nil {
+		return nil, err
+	}
+	if len(pos) != 0 {
+		return nil, errors.New("version takes no arguments")
+	}
+	info := version.Current()
+	r := versionReport{CLIVersion: info.Version, Commit: info.Commit, GOOS: info.GOOS, GOARCH: info.GOARCH}
+	socket := os.Getenv(p.EnvSocketPath)
+	if socket == "" && os.Getenv(p.EnvDaemonURL) != "" {
+		return r, nil // A configured remote host takes precedence over the default socket.
+	}
+	if socket == "" || strings.HasPrefix(socket, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return r, nil
+		}
+		if socket == "" {
+			socket = filepath.Join(home, ".clivm", "clivmd.sock")
+		} else {
+			socket = filepath.Join(home, socket[2:])
+		}
+	}
+	ctx, cancel := context.WithTimeout(c.ctx, 400*time.Millisecond)
+	defer cancel()
+	raw, err := client.NewForSocket(socket).Health(ctx)
+	var health struct {
+		Version string `json:"version"`
+	}
+	if err == nil && json.Unmarshal(raw, &health) == nil {
+		r.DaemonVersion = &health.Version
+		r.DaemonMismatch = health.Version != "" && health.Version != info.Version
+	}
+	return r, nil
+}
+
+func (c *command) upgrade() (any, error) {
+	opts := upgrade.DefaultOptions()
+	f := c.flags
+	f.StringVar(&opts.TargetVersion, "version", "", "install a specific release tag")
+	f.BoolVar(&opts.CheckOnly, "check", false, "check for updates without making changes")
+	f.StringVar(&opts.DestDir, "dir", "", "destination for the binaries")
+	f.StringVar(&opts.Repo, "repo", "", "GitHub repository (owner/name)")
+	f.BoolVar(&opts.Force, "force", opts.Force, "reinstall the same version or replace a wrapper script")
+	noSkills := f.Bool("no-skill-refresh", false, "leave installed agent skills unchanged")
+	noRestart := f.Bool("no-restart", false, "leave idle daemons running")
+	pos, err := c.parse()
+	if err != nil {
+		return nil, err
+	}
+	if len(pos) != 0 {
+		return nil, errors.New("upgrade takes no positional arguments")
+	}
+	opts.RefreshSkills = !*noSkills
+	opts.RestartIdleDaemons = !*noRestart
+	return upgrade.Run(c.ctx, opts)
 }
