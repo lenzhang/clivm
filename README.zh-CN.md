@@ -37,6 +37,12 @@ go build -trimpath -o ./bin/ ./cmd/clivm ./cmd/clivmd ./cmd/clivm-relay
 export PATH="$PWD/bin:$PATH"
 ```
 
+### 版本与升级
+
+**v0.4.0 及以上版本** — 运行 `clivm version`，检查 CLI 与本机正在运行的 `clivmd` 版本是否一致。运行 `clivm upgrade` 下载、校验并安装最新版，同时更新已安装的 Agent Skill。升级不会中断现有会话。
+
+**v0.3.0** — 重新执行上面的 `curl` 安装命令，等所有会话结束后重启仍在运行的 `clivmd`。如果使用了 Agent Skill，请运行 `clivm skill install --all`。安装脚本会保留原有的 `~/.clivm/host.json`、镜像和模板。
+
 ## 配置宿主机
 
 `clivm doctor` 按平台分别列出 `boot`、`deploy`、`screenshot`、`interact` 和 `sqlite` 五项任务的就绪状态及缺失的依赖。根据所需任务选择配置命令。下表以搭载 Apple 芯片的 Mac 为例。
