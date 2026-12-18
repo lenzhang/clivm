@@ -88,21 +88,33 @@ func (e *Executor) Execute(ctx context.Context, req p.ActionRequest) (r p.Action
 		r.Execution.Error = ctx.Err().Error()
 		return
 	}
-	before, err := e.snapshot(ctx, p.UIQuery{Scope: "focused"})
-	if err != nil {
-		r.Execution.Error = err.Error()
-		return
+	// Launching an app by ID needs no UI. A wait may still benefit from
+	// a baseline, even if the UI service only becomes ready after launch.
+	needsUI := req.Kind != p.ActionLaunch || req.Target != (p.Selector{})
+	var before *p.UISnapshot
+	var err error
+	r.Observation.Coverage["ui"] = "unavailable"
+	if needsUI || waitNeedsUI(req.Wait) {
+		before, err = e.snapshot(ctx, p.UIQuery{Scope: "focused"})
+		if err != nil && needsUI {
+			r.Execution.Error = err.Error()
+			return
+		}
+		if before != nil {
+			r.Observation.Coverage["ui"] = "full"
+		}
 	}
-	r.Observation.Coverage["ui"] = "full"
 	defer func() {
 		data, _ := json.Marshal(r)
 		e.results[req.ActionID] = data
 		e.cacheBytes += len(data) + len(req.ActionID) + 64
 	}()
-	if status := e.target(before, &req); status != "" {
-		r.Execution.Status = status
-		r.UpdatedSubtree = before
-		return
+	if before != nil {
+		if status := e.target(before, &req); status != "" {
+			r.Execution.Status = status
+			r.UpdatedSubtree = before
+			return
+		}
 	}
 	if req.Wait.Mode == p.WaitUntil && eventCondition(req.Wait.Condition.Kind) {
 		// Do not count a queued event from before the action as its success.

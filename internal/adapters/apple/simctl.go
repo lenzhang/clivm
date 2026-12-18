@@ -222,7 +222,11 @@ func (s *Simulator) LaunchApp(ctx context.Context, app string) (int, error) {
 	if !ok || id != app || err != nil || pid <= 0 {
 		return 0, fmt.Errorf("invalid simctl launch response %q", data)
 	}
-	s.pid.Store(int64(pid))
+	// ProcessGroup tracks only the configured app, even after an explicit
+	// launch of a different bundle.
+	if app == s.AppID {
+		s.pid.Store(int64(pid))
+	}
 	return pid, nil
 }
 

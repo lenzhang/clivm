@@ -12,6 +12,11 @@ import (
 
 const pollInterval = 25 * time.Millisecond
 
+func waitNeedsUI(w p.WaitSpec) bool {
+	return w.Mode == p.WaitSettle || w.Mode == p.WaitUntil && w.Condition != nil &&
+		(w.Condition.Kind == "visible" || w.Condition.Kind == "not_visible")
+}
+
 func (e *Executor) wait(parent context.Context, w p.WaitSpec, before *p.UISnapshot, r *p.ActionResult) {
 	if w.Mode == p.WaitAck {
 		return
@@ -51,7 +56,7 @@ func (e *Executor) wait(parent context.Context, w p.WaitSpec, before *p.UISnapsh
 	for ctx.Err() == nil {
 		var ui *p.UISnapshot
 		var err error
-		if before != nil || w.Condition != nil && (w.Condition.Kind == "visible" || w.Condition.Kind == "not_visible") {
+		if before != nil || waitNeedsUI(w) {
 			ui, err = e.snapshot(ctx, p.UIQuery{Scope: "focused"})
 			if err != nil {
 				r.Observation.Coverage["ui"] = "unavailable"
