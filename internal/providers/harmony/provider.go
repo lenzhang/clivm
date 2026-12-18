@@ -40,6 +40,24 @@ type HDC struct {
 	Server string
 }
 
+// HDCError retains both output streams even when hdc reports [Fail] with exit status zero.
+type HDCError struct {
+	ExitError error
+	Output    string
+}
+
+func (e *HDCError) Error() string {
+	if e.ExitError == nil {
+		return "hdc: " + e.Output
+	}
+	if e.Output == "" {
+		return "hdc: " + e.ExitError.Error()
+	}
+	return fmt.Sprintf("hdc: %v: %s", e.ExitError, e.Output)
+}
+
+func (e *HDCError) Unwrap() error { return e.ExitError }
+
 func (h HDC) Run(ctx context.Context, args ...string) ([]byte, error) {
 	if !strings.HasPrefix(h.Target, "127.0.0.1:") {
 		return nil, errors.New("expected loopback HDC target")
@@ -58,11 +76,9 @@ func (h HDC) Run(ctx context.Context, args ...string) ([]byte, error) {
 		prefix = append(prefix, "-s", h.Server)
 	}
 	out, err := exec.CommandContext(ctx, h.Path, append(prefix, args...)...).CombinedOutput()
-	if err != nil {
-		return nil, fmt.Errorf("hdc: %w: %.500s", err, out)
-	}
-	if strings.HasPrefix(strings.TrimSpace(string(out)), "[Fail]") {
-		return nil, fmt.Errorf("hdc: %.500s", out)
+	diagnostic := strings.TrimSpace(string(out))
+	if err != nil || strings.HasPrefix(diagnostic, "[Fail]") {
+		return out, &HDCError{ExitError: err, Output: diagnostic}
 	}
 	return out, nil
 }

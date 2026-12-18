@@ -271,9 +271,7 @@ func (a *HarmonyAdapter) DeployApp(ctx context.Context, artifact string, mode pr
 		return adapters.DeployReport{}, errors.ErrUnsupported
 	}
 	out, err := a.run(ctx, "install", "-r", artifact)
-	if err == nil && !strings.Contains(strings.ToLower(string(out)), "success") {
-		err = errors.New("hdc did not confirm installation")
-	}
+	err = parseInstallResult(out, err)
 	return adapters.DeployReport{AppID: a.recipe.AppID, Replaced: err == nil, DurationMS: time.Since(start).Milliseconds()}, err
 }
 

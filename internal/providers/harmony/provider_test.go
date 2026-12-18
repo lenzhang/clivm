@@ -1,6 +1,7 @@
 package harmony
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -84,5 +85,31 @@ func TestHDCAlwaysSelectsTarget(t *testing.T) {
 	b, err := h.Run(t.Context(), "shell", "uitest", "dumpLayout")
 	if err != nil || string(b) != "-t 127.0.0.1:9020 shell uitest dumpLayout\n" {
 		t.Fatalf("command %q, error %v", b, err)
+	}
+}
+
+func TestHDCFailureOutput(t *testing.T) {
+	h := HDC{Path: filepath.Join(t.TempDir(), "fake-hdc"), Target: "127.0.0.1:9020"}
+	script := `#!/bin/sh
+[ "$*" = "-t 127.0.0.1:9020 install -r old.hap" ] || exit 2
+printf '[Fail] %0600d\n' 1
+echo 'error: rejected code:9568289' >&2
+exit "$FAKE_EXIT"
+`
+	if err := os.WriteFile(h.Path, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []string{"0", "1"} {
+		t.Setenv("FAKE_EXIT", status)
+		out, err := h.Run(t.Context(), "install", "-r", "old.hap")
+		var failure *HDCError
+		if !errors.As(err, &failure) || (failure.ExitError == nil) != (status == "0") {
+			t.Fatal(err)
+		}
+		for _, part := range []string{"[Fail]", "error: rejected code:9568289"} {
+			if !strings.Contains(string(out), part) || !strings.Contains(err.Error(), part) {
+				t.Fatalf("missing %q in %q or %v", part, out, err)
+			}
+		}
 	}
 }
