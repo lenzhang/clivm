@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	p "clivm/internal/protocol"
 )
@@ -175,6 +176,159 @@ func TestSimulatorCaptureFrameFailure(t *testing.T) {
 				t.Fatal(dir, err)
 			}
 		})
+	}
+}
+
+func TestSimulatorCrashReports(t *testing.T) {
+	dir := t.TempDir()
+	s := Simulator{AppID: "dev.demo", UDID: "sim", DiagnosticReportsDir: dir}
+	s.Run = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		if strings.Join(args, " ") != "simctl launch sim dev.demo" {
+			t.Fatalf("unexpected command %v", args)
+		}
+		return []byte("dev.demo: 42"), nil
+	}
+	if _, err := s.LaunchApp(t.Context(), s.AppID); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, text string, age time.Duration) {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Now().Add(-age)
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("old.crash", "Identifier: dev.demo\nException Type: stale", 6*time.Minute)
+	write("other.ips", `{"bundleID":"dev.demo.extra","pid":142,"exception":{"type":"dev.demo"}}`, time.Second)
+	write("partial.ips", `{"bundleID":"dev.demo"}`+"\n{", time.Second)
+	write("Demo.ips", `{"app_name":"Demo","bundleID":"dev.demo"}
+{
+	"pid": 41,
+	"exception":{"type":"EXC_CRASH","signal":"SIGABRT"},
+	"termination":{"namespace":"SIGNAL","code":6,"indicator":"Abort trap: 6"},
+	"faultingThread":0,
+	"asi":{"Demo":["Fatal error:\nKeychain\u0000write failed\tpassword=sensitive"]}
+}`, time.Minute)
+	events, cursor, err := s.DrainOSEvents(t.Context(), 7, 10)
+	if err != nil || len(events) != 1 || cursor != 11 {
+		t.Fatal(events, cursor, err)
+	}
+	event := events[0]
+	if event.Seq != cursor || event.Epoch != 7 || event.Category != "crash" || event.Severity != "error" ||
+		event.Attribution != p.AttrDirect || event.Timestamp.IsZero() {
+		t.Fatal(event)
+	}
+	for _, want := range []string{"EXC_CRASH", "SIGABRT", "Abort trap: 6", "faulting thread 0", "Fatal error: Keychain write failed"} {
+		if !strings.Contains(event.Summary, want) {
+			t.Errorf("missing %q in %q", want, event.Summary)
+		}
+	}
+	if strings.ContainsAny(event.Summary, "\n\t\x00") || strings.Contains(event.Summary, "sensitive") {
+		t.Errorf("unsanitized summary %q", event.Summary)
+	}
+	if events, next, err := s.DrainOSEvents(t.Context(), 7, cursor); err != nil || len(events) != 0 || next != cursor {
+		t.Fatal(events, next, err)
+	}
+
+	write("Demo.crash", `Process: Demo [42]
+Crashed Thread: 0
+Exception Type: EXC_CRASH (SIGABRT)
+Application Specific Information:
+Fatal error in Demo
+
+Thread 0 Crashed:
+0   SomeFrame`, 20*time.Second)
+	write("new.ips", `{"bundleInfo":{"CFBundleIdentifier":"dev.demo"},"termination":{"namespace":"DYLD","reasons":["Library not loaded: Example"]}}`, time.Second)
+	events, next, err := s.DrainOSEvents(t.Context(), 8, cursor)
+	if err != nil || len(events) != 2 || next != cursor+2 || events[0].Seq != cursor+1 || events[1].Seq != next ||
+		events[0].Epoch != 8 || !strings.Contains(events[0].Summary, "Fatal error in Demo") || strings.Contains(events[0].Summary, "SomeFrame") ||
+		!strings.Contains(events[1].Summary, "DYLD Library not loaded: Example") {
+		t.Fatal(events, next, err)
+	}
+}
+
+func TestSimulatorConcurrentCrashDrain(t *testing.T) {
+	s := Simulator{DiagnosticReportsDir: t.TempDir()}
+	s.pid.Store(42)
+	path := filepath.Join(s.DiagnosticReportsDir, "Demo.ips")
+	if err := os.WriteFile(path, []byte(`{"pid":42,"asi":"Fatal error"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	var count atomic.Int32
+	for range 8 {
+		wg.Go(func() {
+			events, cursor, err := s.DrainOSEvents(t.Context(), 1, 0)
+			if err != nil || cursor != 1 {
+				t.Errorf("cursor %d, err %v", cursor, err)
+			}
+			count.Add(int32(len(events)))
+		})
+	}
+	wg.Wait()
+	if count.Load() != 1 {
+		t.Fatalf("got %d events for one crash", count.Load())
+	}
+}
+
+func TestSimulatorCrashReportLimit(t *testing.T) {
+	dir := t.TempDir()
+	s := Simulator{AppID: "dev.demo", DiagnosticReportsDir: dir}
+	for i := range 21 {
+		path := filepath.Join(dir, fmt.Sprintf("%02d.crash", i))
+		data := fmt.Sprintf("Identifier: dev.demo\nException Type: failure %d", i)
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Now().Add(time.Duration(i-21) * time.Second)
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	events, cursor, err := s.DrainOSEvents(t.Context(), 1, 0)
+	if err != nil || cursor != 20 || len(events) != 20 || !strings.HasSuffix(events[0].Summary, "failure 1") ||
+		!strings.HasSuffix(events[19].Summary, "failure 20") {
+		t.Fatal(events, cursor, err)
+	}
+}
+
+func TestSimulatorCrashLogFallback(t *testing.T) {
+	s := Simulator{AppID: "dev.demo", UDID: "sim", DiagnosticReportsDir: t.TempDir()}
+	log := "normal startup\nKeychain\twrite failed (errSecMissingEntitlement)\x00 " + strings.Repeat("x", 600)
+	s.Run = func(ctx context.Context, bin string, args ...string) ([]byte, error) {
+		want := []string{"simctl", "spawn", "sim", "log", "show", "--last", "30s", "--style", "compact", "--predicate",
+			`eventMessage CONTAINS[c] "dev.demo" OR processImagePath CONTAINS[c] "dev.demo"`}
+		if bin != "xcrun" || !reflect.DeepEqual(args, want) {
+			t.Fatal(bin, args)
+		}
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 3*time.Second {
+			t.Fatal("unbounded log show")
+		}
+		return []byte(log), nil
+	}
+	events, cursor, err := s.DrainOSEvents(t.Context(), 2, 0)
+	if err != nil || len(events) != 1 || cursor != 1 || events[0].Seq != cursor || events[0].Category != "crash" ||
+		!strings.HasPrefix(events[0].Summary, "Keychain write failed (errSecMissingEntitlement)") ||
+		strings.ContainsAny(events[0].Summary, "\t\x00") || len(events[0].Summary) > 500 {
+		t.Fatal(events, cursor, err)
+	}
+	if events, next, err := s.DrainOSEvents(t.Context(), 2, cursor); err != nil || len(events) != 0 || next != cursor {
+		t.Fatal(events, next, err)
+	}
+	log += "\nprocess TERMINATED"
+	events, cursor, err = s.DrainOSEvents(t.Context(), 2, cursor)
+	if err != nil || len(events) != 1 || events[0].Summary != "process TERMINATED" || cursor != 2 {
+		t.Fatal(events, cursor, err)
+	}
+	s.Run = func(context.Context, string, ...string) ([]byte, error) {
+		return nil, errors.New("log unavailable")
+	}
+	if events, next, err := s.DrainOSEvents(t.Context(), 2, cursor); err != nil || len(events) != 0 || next != cursor {
+		t.Fatal(events, next, err)
 	}
 }
 
