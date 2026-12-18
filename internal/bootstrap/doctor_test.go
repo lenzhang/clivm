@@ -1,0 +1,325 @@
+package bootstrap
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"clivm/internal/protocol"
+)
+
+func checkTask(t *testing.T, r TargetReport, name, status, backend string, requires ...string) {
+	t.Helper()
+	task, ok := r.Tasks[name]
+	if !ok || task.Status != status || task.Backend != backend || !slices.Equal(task.Requires, requires) {
+		t.Fatalf("%s %s = %+v, want %s via %q requiring %v", r.Target, name, task, status, backend, requires)
+	}
+}
+
+func checkText(t *testing.T, text string, parts ...string) {
+	t.Helper()
+	for _, part := range parts {
+		if !strings.Contains(text, part) {
+			t.Fatalf("missing %q in\n%s", part, text)
+		}
+	}
+}
+
+func mockDownloads(t *testing.T, transport archiveTransport) {
+	t.Helper()
+	old := http.DefaultClient
+	t.Cleanup(func() { http.DefaultClient = old })
+	http.DefaultClient = &http.Client{Transport: transport}
+}
+
+func TestSetupReuseHDC(t *testing.T) {
+	for _, source := range []string{"CLIVM_HDC_PATH", "DEVECO_SDK_HOME", "custom directory"} {
+		t.Run(source, func(t *testing.T) {
+			root := host(t)
+			mockDownloads(t, func(req *http.Request) (*http.Response, error) {
+				t.Fatalf("unexpected download %s", req.URL)
+				return nil, nil
+			})
+			o := SetupOptions{Target: protocol.TargetHarmonyOS, Dir: filepath.Join(root, "oh"), FromEmulatorZip: "emu.zip"}
+			write(t, o.FromEmulatorZip, emulatorArchive(t))
+			hdc := filepath.Join(o.Dir, "toolchains/hdc")
+			switch source {
+			case "CLIVM_HDC_PATH":
+				hdc = filepath.Join(root, "custom/hdc")
+				t.Setenv(source, hdc)
+			case "DEVECO_SDK_HOME":
+				sdk := filepath.Join(root, "sdk")
+				t.Setenv(source, sdk)
+				hdc = filepath.Join(sdk, "default/openharmony/toolchains/hdc")
+			}
+			// Simulate a client accepting only the long version command.
+			script(t, hdc, `
+[ "$1" = "-t" ] && [ "$2" = "127.0.0.1:5555" ] || exit 2
+echo "$3" >> "$HOME/probes"
+[ "$3" = version ]`)
+			r, err := Setup(t.Context(), o)
+			must(t, err)
+			cfg, err := LoadHostConfig()
+			must(t, err)
+			if cfg.OpenHarmonyDir != o.Dir || cfg.HDCPath != hdc {
+				t.Fatal(cfg)
+			}
+			checkText(t, r.String(), "Reuse existing HDC "+hdc)
+			absent(t, filepath.Join(o.Dir, "cache"))
+			d, err := Doctor(t.Context(), o.Target)
+			must(t, err)
+			if d.Targets[0].Found["hdc"] != hdc || readText(t, "probes") != "-v\nversion\n-v\nversion\n" {
+				t.Fatal(d)
+			}
+			// Supplying an archive explicitly must override a working client.
+			o.FromSDKArchive = "sdk.tar.gz"
+			write(t, o.FromSDKArchive, sdkArchive(t))
+			r, err = Setup(t.Context(), o)
+			must(t, err)
+			checkText(t, r.String(), "Reuse installed images", "Extract SDK toolchains only")
+		})
+	}
+}
+
+func TestSetupRequiresSDK(t *testing.T) {
+	for _, reason := range []string{"broken client", "force", "explicit URL"} {
+		t.Run(reason, func(t *testing.T) {
+			root := host(t)
+			hdc := filepath.Join(root, "bin/hdc")
+			t.Setenv("CLIVM_HDC_PATH", hdc)
+			o := SetupOptions{Target: protocol.TargetHarmonyOS, FromEmulatorZip: "emu.zip"}
+			write(t, o.FromEmulatorZip, emulatorArchive(t))
+			_, sdk := defaultURLs()
+			switch reason {
+			case "broken client":
+				script(t, hdc, "exit 1")
+			case "force":
+				o.Force = true
+				script(t, hdc, "exit 0")
+			case "explicit URL":
+				o.SDKURL = "https://example.invalid/override.tar.gz"
+				sdk = o.SDKURL
+				script(t, hdc, "exit 0")
+			}
+			o.DryRun = true
+			r, err := Setup(t.Context(), o)
+			must(t, err)
+			checkText(t, r.String(), "Download "+sdk)
+			absent(t, ".clivm")
+		})
+	}
+}
+
+func TestSetupPartialHarmonyRepair(t *testing.T) {
+	root := host(t)
+	must(t, SaveHostConfig(HostConfig{AndroidAVD: "keep"}))
+	t.Setenv("CLIVM_HDC_PATH", filepath.Join(root, "absent"))
+	o := SetupOptions{Target: protocol.TargetHarmonyOS, Dir: filepath.Join(root, "images-root"), FromEmulatorZip: "emu.zip", SDKURL: "https://example.invalid/sdk.tar.gz"}
+	write(t, o.FromEmulatorZip, emulatorArchive(t))
+	var requests int
+	mockDownloads(t, func(req *http.Request) (*http.Response, error) {
+		requests++
+		if req.URL.String() != o.SDKURL {
+			t.Fatalf("unexpected request %s", req.URL)
+		}
+		return &http.Response{StatusCode: http.StatusForbidden, Status: "403 Forbidden", Body: io.NopCloser(strings.NewReader(""))}, nil
+	})
+	r, err := Setup(t.Context(), o)
+	if err == nil || requests != 1 {
+		t.Fatalf("setup = %+v, %v (%d requests)", r, err, requests)
+	}
+	checkText(t, err.Error(), "403 Forbidden", "boot images", o.Dir, "hdc", "CLIVM_HDC_PATH", "DevEco Studio", "--from-sdk-archive PATH", "--sdk-url URL")
+	cfg, err := LoadHostConfig()
+	must(t, err)
+	if cfg != (HostConfig{OpenHarmonyDir: o.Dir, AndroidAVD: "keep"}) || r.ConfigPath != os.Getenv("CLIVM_HOST_CONFIG") {
+		t.Fatal(cfg, r)
+	}
+	for _, tool := range []string{"qemu-system-aarch64", "qemu-img"} {
+		script(t, "bin/"+tool, `[ "$*" = "--version" ]`)
+	}
+	d, err := Doctor(t.Context(), o.Target)
+	must(t, err)
+	h := d.Targets[0]
+	if !slices.Equal(h.Missing, []string{"hdc"}) {
+		t.Fatal(d)
+	}
+	checkTask(t, h, "boot", "ready", "openharmony-qemu")
+	for _, name := range []string{"deploy", "screenshot", "interact"} {
+		checkTask(t, h, name, "missing", "hdc / uitest", "hdc")
+	}
+
+	// Repair with just the SDK. The saved directory must suffice without --dir.
+	must(t, os.Remove(o.FromEmulatorZip))
+	t.Setenv("CLIVM_HDC_PATH", "")
+	write(t, "sdk.tar.gz", sdkArchive(t))
+	r, err = Setup(t.Context(), SetupOptions{Target: o.Target, FromSDKArchive: "sdk.tar.gz"})
+	must(t, err)
+	checkText(t, r.String(), "Reuse installed images")
+	script(t, "bin/sqlite3", "exit 0")
+	d, err = Doctor(t.Context(), o.Target)
+	must(t, err)
+	checkTask(t, d.Targets[0], "interact", "ready", "hdc / uitest")
+	checkTask(t, d.Targets[0], "sqlite", "ready", "hdc / sqlite3")
+}
+
+func TestDoctorAndroidSplitSDK(t *testing.T) {
+	root := host(t)
+	t.Setenv("ANDROID_HOME", "")
+	sdk := filepath.Join(root, "Library/Android/sdk")
+	brew := filepath.Join(root, "opt/homebrew/bin")
+	t.Setenv("PATH", brew)
+	adb := filepath.Join(brew, "adb")
+	emulator := filepath.Join(sdk, "emulator/emulator")
+	script(t, adb, `[ "$*" = "-s emulator-5554 version" ]`)
+	script(t, filepath.Join(sdk, "platform-tools/adb"), "exit 1")
+	script(t, emulator, `[ "$*" = "-list-avds" ] && echo Phone`)
+	avd := filepath.Join(root, "other/Phone.avd")
+	must(t, os.MkdirAll(avd, 0700))
+	write(t, ".android/avd/Phone.ini", []byte("path="+avd+"\n"))
+	d, err := Doctor(t.Context(), protocol.TargetAndroid)
+	must(t, err)
+	a := d.Targets[0]
+	if a.Status != "ready" || len(a.Missing) != 0 || a.Optional["clivm-fastui.jar"] != "not installed (fallback: adb uiautomator)" {
+		t.Fatal(d)
+	}
+	for key, path := range map[string]string{"Android SDK": sdk, "adb": adb, "emulator": emulator, "AVD": "Phone", "AVD path": avd} {
+		if a.Found[key] != path {
+			t.Fatal(key, a)
+		}
+		checkText(t, d.String(), path)
+	}
+	checkText(t, d.String(), "Homebrew/PATH", "outside Android SDK", "required", "optional", "fallback: adb uiautomator", "interact:ready", "sqlite:partial", "sqlite3", "installed or running")
+	for _, name := range []string{"boot", "deploy", "screenshot"} {
+		checkTask(t, a, name, "ready", "emulator/adb")
+	}
+	checkTask(t, a, "interact", "ready", "adb uiautomator (slower; build clivm-fastui.jar for FastUI)")
+	checkTask(t, a, "sqlite", "partial", "adb / sqlite3", "sqlite3")
+
+	jar := filepath.Join(root, ".clivm/android/clivm-fastui.jar")
+	write(t, jar, []byte("jar"))
+	script(t, filepath.Join(brew, "sqlite3"), "exit 0")
+	d, err = Doctor(t.Context(), protocol.TargetAndroid)
+	must(t, err)
+	if d.Targets[0].Optional["clivm-fastui.jar"] != jar {
+		t.Fatal(d)
+	}
+	checkText(t, d.String(), jar)
+	checkTask(t, d.Targets[0], "interact", "ready", "FastUI")
+	checkTask(t, d.Targets[0], "sqlite", "ready", "adb / sqlite3")
+}
+
+func TestDoctorIOSInteraction(t *testing.T) {
+	host(t)
+	script(t, "bin/xcrun", `
+[ "$*" = "simctl list devices available -j" ]
+echo '{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-18-0":[{"udid":"SIM","name":"CLIVM-iPhone","isAvailable":true}]}}'`)
+	script(t, "bin/axe", "exit 1")
+	d, err := Doctor(t.Context(), protocol.TargetIOS)
+	must(t, err)
+	ios := d.Targets[0]
+	if ios.Status != "ready" || ios.Optional["axe"] == "" {
+		t.Fatal(d)
+	}
+	for _, name := range []string{"boot", "deploy", "screenshot", "sqlite"} {
+		checkTask(t, ios, name, "ready", "simctl")
+	}
+	checkTask(t, ios, "interact", "missing", "WDA", "WebDriverAgent (set CLIVM_IOS_WDA_URL)")
+	checkText(t, d.String(), "boot:ready", "interact:missing", "WebDriverAgent", "CLIVM_IOS_WDA_URL")
+	data, err := json.Marshal(ios)
+	must(t, err)
+	checkText(t, string(data), `"tasks":`, `"interact":{"status":"missing","backend":"WDA","requires":`)
+	t.Setenv("CLIVM_IOS_WDA_URL", "http://127.0.0.1:8100")
+	d, err = Doctor(t.Context(), protocol.TargetIOS)
+	must(t, err)
+	checkTask(t, d.Targets[0], "interact", "ready", "WDA")
+	checkText(t, d.String(), "interact:ready")
+}
+
+func TestDoctorRejectsBrokenShims(t *testing.T) {
+	root := host(t)
+	t.Setenv("CLIVM_HDC_PATH", filepath.Join(root, "bin/hdc"))
+	for _, tool := range []string{"hdc", "adb", "qemu-system-aarch64", "qemu-system-x86_64", "qemu-img"} {
+		script(t, "bin/"+tool, "exit 1")
+	}
+	d, err := Doctor(t.Context(), "all")
+	must(t, err)
+	for _, target := range d.Targets {
+		if len(target.Tasks) != 5 || target.Tasks["boot"].Status != "missing" {
+			t.Fatal(target)
+		}
+		var broken []string
+		switch target.Target {
+		case protocol.TargetHarmonyOS:
+			broken = []string{"hdc", "qemu-img"}
+		case protocol.TargetAndroid:
+			broken = []string{"adb"}
+		case protocol.TargetMacOS:
+			broken = []string{"qemu-system-aarch64"}
+		}
+		for _, key := range broken {
+			if !slices.Contains(target.Missing, key) || target.Found[key] != "" {
+				t.Fatal(target)
+			}
+		}
+	}
+}
+
+func TestDoctorAndroidPATHOnly(t *testing.T) {
+	host(t)
+	t.Setenv("ANDROID_HOME", "")
+	script(t, "bin/adb", `[ "$*" = "-s emulator-5554 version" ]`)
+	script(t, "bin/emulator", `[ "$*" = "-list-avds" ] && echo Phone`)
+	d, err := Doctor(t.Context(), protocol.TargetAndroid)
+	must(t, err)
+	a := d.Targets[0]
+	if a.Status != "ready" || a.Optional["Android SDK"] != "not set (using PATH tools)" || a.Optional["emulator source"] != "PATH" {
+		t.Fatal(d)
+	}
+}
+
+func TestDoctorDesktopTasks(t *testing.T) {
+	root := host(t)
+	for _, name := range []string{"Disk.img", "Aux.img", "HardwareModel.bin", "MachineID.bin"} {
+		write(t, ".clivm/templates/macos/"+name, []byte("template"))
+	}
+	d, err := Doctor(t.Context(), protocol.TargetMacOS)
+	must(t, err)
+	checkTask(t, d.Targets[0], "boot", "missing", "apple-vz", "clivm-vz-runner")
+	script(t, "bin/clivm-vz-runner", "exit 1")
+	d, err = Doctor(t.Context(), protocol.TargetMacOS)
+	must(t, err)
+	checkTask(t, d.Targets[0], "boot", "ready", "apple-vz")
+	checkTask(t, d.Targets[0], "interact", "partial", "clivm-macos-helper", "clivm-macos-helper")
+	script(t, "bin/clivm-macos-helper", "exit 1")
+	d, err = Doctor(t.Context(), protocol.TargetMacOS)
+	must(t, err)
+	for _, name := range []string{"deploy", "screenshot", "interact", "sqlite"} {
+		checkTask(t, d.Targets[0], name, "ready", "clivm-macos-helper")
+	}
+
+	write(t, ".clivm/templates/windows/disk.qcow2", []byte("disk"))
+	fw := filepath.Join(root, "test.fd")
+	t.Setenv("CLIVM_WIN_FIRMWARE", fw)
+	for _, bin := range []string{"qemu-system-aarch64", "qemu-img"} {
+		script(t, "bin/"+bin, `[ "$*" = "--version" ]`)
+	}
+	d, err = Doctor(t.Context(), protocol.TargetWindows)
+	must(t, err)
+	checkTask(t, d.Targets[0], "boot", "missing", "QEMU / swtpm", "swtpm", "UEFI firmware")
+	script(t, "bin/swtpm", "exit 1")
+	write(t, fw, []byte("firmware"))
+	d, err = Doctor(t.Context(), protocol.TargetWindows)
+	must(t, err)
+	checkTask(t, d.Targets[0], "boot", "ready", "QEMU / swtpm")
+	for _, name := range []string{"screenshot", "interact"} {
+		checkTask(t, d.Targets[0], name, "partial", "ClivmWinHelper", "interactive guest helper (ClivmWinHelper.exe)")
+	}
+	for _, name := range []string{"deploy", "sqlite"} {
+		checkTask(t, d.Targets[0], name, "missing", "windows-uia", "unsupported by Windows adapter")
+	}
+}

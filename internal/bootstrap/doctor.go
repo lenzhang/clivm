@@ -16,13 +16,20 @@ import (
 	"clivm/internal/providers/harmony"
 )
 
+type TaskCapability struct {
+	Status   string   `json:"status"` // ready, partial or missing
+	Backend  string   `json:"backend,omitempty"`
+	Requires []string `json:"requires,omitempty"`
+}
+
 type TargetReport struct {
-	Target   protocol.TargetOS `json:"target"`
-	Status   string            `json:"status"`
-	Found    map[string]string `json:"found"`
-	Missing  []string          `json:"missing,omitempty"`
-	Optional map[string]string `json:"optional,omitempty"`
-	Setup    string            `json:"setup,omitempty"`
+	Target   protocol.TargetOS         `json:"target"`
+	Status   string                    `json:"status"`
+	Found    map[string]string         `json:"found"`
+	Missing  []string                  `json:"missing,omitempty"`
+	Optional map[string]string         `json:"optional,omitempty"`
+	Setup    string                    `json:"setup,omitempty"`
+	Tasks    map[string]TaskCapability `json:"tasks,omitempty"`
 }
 
 type DoctorReport struct {
@@ -36,18 +43,100 @@ func (r DoctorReport) String() string {
 	w := tabwriter.NewWriter(&b, 0, 0, 3, ' ', 0)
 	fmt.Fprintln(w, "TARGET\tSTATUS\tDETAILS")
 	for _, t := range r.Targets {
-		details := strings.Join(slices.Sorted(maps.Keys(t.Found)), ", ")
-		if len(t.Missing) > 0 {
-			details = "Need " + strings.Join(t.Missing, ", ") + "  →  " + t.Setup
+		t.writeTasks(w)
+		for _, key := range slices.Sorted(maps.Keys(t.Found)) {
+			label := "required"
+			switch key {
+			case "Android SDK":
+				label = "optional"
+			case "AVD path", "installation media":
+				label = "info"
+			}
+			fmt.Fprintf(w, "\t%s\t%s  %s\n", label, key, t.Found[key])
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\n", t.Target, t.Status, details)
+		if len(t.Missing) > 0 {
+			fmt.Fprintf(w, "\trequired\tMissing %s\n", strings.Join(t.Missing, ", "))
+		}
 		for _, key := range slices.Sorted(maps.Keys(t.Optional)) {
-			fmt.Fprintf(w, "\toptional\t%s  %s\n", key, t.Optional[key])
+			label := "optional"
+			if strings.HasSuffix(key, " source") || strings.HasSuffix(key, " check") {
+				label = "info"
+			}
+			fmt.Fprintf(w, "\t%s\t%s  %s\n", label, key, t.Optional[key])
+		}
+		if t.Setup != "" {
+			fmt.Fprintf(w, "\tsetup\t%s\n", t.Setup)
 		}
 	}
 	w.Flush()
-	fmt.Fprintf(&b, "Host   ffmpeg %s   acceleration %s", first(r.FFmpeg, "missing (MP4 unavailable)"), r.Hypervisor)
+	fmt.Fprintf(&b, "Host   ffmpeg %s   acceleration %s\n", first(r.FFmpeg, "missing (MP4 unavailable)"), r.Hypervisor)
+	b.WriteString("Doctor checks host device tools. It does not check whether an app is installed or running.")
 	return b.String()
+}
+
+func (r TargetReport) writeTasks(w *tabwriter.Writer) {
+	fmt.Fprintf(w, "%s\t%s\ttasks", r.Target, r.Status)
+	// List shared prerequisites once and keep the status line short.
+	needs := make(map[string][]string)
+	for _, name := range []string{"boot", "deploy", "screenshot", "interact", "sqlite"} {
+		task, ok := r.Tasks[name]
+		if !ok {
+			continue
+		}
+		fmt.Fprintf(w, "  %s:%s", name, task.Status)
+		for _, need := range task.Requires {
+			if !slices.Contains(r.Missing, need) {
+				needs[need] = append(needs[need], name)
+			}
+		}
+	}
+	fmt.Fprintln(w)
+	for _, need := range slices.Sorted(maps.Keys(needs)) {
+		fmt.Fprintf(w, "\tdetails\t%s  →  %s\n", strings.Join(needs[need], ", "), need)
+	}
+}
+
+func capability(backend string, missing ...string) TaskCapability {
+	status := "ready"
+	if len(missing) > 0 {
+		status = "missing"
+	}
+	return TaskCapability{Status: status, Backend: backend, Requires: slices.Clone(missing)}
+}
+
+func (r *TargetReport) setTasks(task TaskCapability, names ...string) {
+	for _, name := range names {
+		r.Tasks[name] = task
+	}
+}
+
+// A bootable desktop may still need a helper inside the guest.
+func (r *TargetReport) guestTask(backend, need string) TaskCapability {
+	task := capability(backend, r.Missing...)
+	if need != "" {
+		task.Requires = append(task.Requires, need)
+		if len(r.Missing) == 0 {
+			task.Status = "partial"
+		}
+	}
+	return task
+}
+
+func (r *TargetReport) sqliteTask(bridge string) {
+	var missing []string
+	if r.Found[bridge] == "" {
+		missing = append(missing, bridge)
+	}
+	if path := executable("sqlite3"); path != "" {
+		r.Optional["sqlite3"] = path
+	} else {
+		missing = append(missing, "sqlite3")
+	}
+	task := capability(bridge+" / sqlite3", missing...)
+	if len(missing) != 0 {
+		task.Status = "partial"
+	}
+	r.Tasks["sqlite"] = task
 }
 
 func executable(name string) string {
@@ -65,14 +154,64 @@ func file(paths ...string) string {
 	return ""
 }
 
+func (r *TargetReport) check(name, path string) {
+	if path == "" {
+		r.Missing = append(r.Missing, name)
+	} else {
+		r.Found[name] = path
+	}
+}
+
+func (r *TargetReport) checkQEMU(ctx context.Context, name string) {
+	path := executable(name)
+	if path != "" && !verifyToolVersion(ctx, path, "--version") {
+		r.Optional[name+" check"] = "version check failed at " + path
+		path = ""
+	}
+	r.check(name, path)
+}
+
+func (r *TargetReport) inspectAndroid(ctx context.Context, cfg HostConfig) {
+	a := discoverAndroid(ctx, cfg)
+	if a.adb != "" && !verifyADB(ctx, a.adb) {
+		r.Optional["adb check"] = "version check failed at " + a.adb
+		a.adb = ""
+	}
+	r.check("adb", a.adb)
+	r.check("emulator", a.emulator)
+	r.check("AVD", a.avd)
+	if a.avdPath != "" {
+		r.Found["AVD path"] = a.avdPath
+	}
+	if a.root != "" {
+		r.Found["Android SDK"] = a.root
+	} else if a.adb != "" || a.emulator != "" {
+		r.Optional["Android SDK"] = "not set (using PATH tools)"
+	}
+	if a.adbSource != "" {
+		r.Optional["adb source"] = a.adbSource
+	}
+	if a.emulatorSource != "" {
+		r.Optional["emulator source"] = a.emulatorSource
+	}
+	r.Optional["clivm-fastui.jar"] = first(a.jar, "not installed (fallback: adb uiautomator)")
+	r.setTasks(capability("emulator/adb", r.Missing...), "boot", "deploy", "screenshot")
+	backend := "adb uiautomator (slower; build clivm-fastui.jar for FastUI)"
+	if a.jar != "" {
+		backend = "FastUI"
+	}
+	if a.adb == "" {
+		r.Tasks["interact"] = capability(backend, "adb")
+	} else {
+		r.Tasks["interact"] = capability(backend)
+	}
+	r.sqliteTask("adb")
+}
+
 func inspect(ctx context.Context, target protocol.TargetOS, cfg HostConfig) (TargetReport, error) {
-	r := TargetReport{Target: target, Status: "ready", Found: map[string]string{}, Optional: map[string]string{}}
-	check := func(name, path string) {
-		if path == "" {
-			r.Missing = append(r.Missing, name)
-		} else {
-			r.Found[name] = path
-		}
+	r := TargetReport{
+		Target: target, Status: "ready",
+		Found: map[string]string{}, Optional: map[string]string{}, Tasks: map[string]TaskCapability{},
 	}
 	switch target {
 	case protocol.TargetHarmonyOS:
@@ -85,52 +224,71 @@ func inspect(ctx context.Context, target protocol.TargetOS, cfg HostConfig) (Tar
 			}
 		}
 		if err != nil {
-			check("openharmony-qemu images", "")
+			r.check("openharmony-qemu images", "")
 		} else {
-			check("openharmony-qemu images", img.Dir)
+			r.check("openharmony-qemu images", img.Dir)
 		}
-		check(bin, executable(bin))
-		check("qemu-img", executable("qemu-img"))
-		hdc, _ := harmony.DiscoverHDC(cfg.HDCPath)
-		check("hdc", hdc)
+		r.checkQEMU(ctx, bin)
+		r.checkQEMU(ctx, "qemu-img")
+		r.Tasks["boot"] = capability("openharmony-qemu", r.Missing...)
+		r.check("hdc", discoverHDC(ctx, cfg.OpenHarmonyDir, cfg.HDCPath))
+		r.setTasks(capability("hdc / uitest", r.Missing...), "deploy", "screenshot", "interact")
+		r.sqliteTask("hdc")
 		r.Optional["deveco-emu"] = "not installed"
 		if st, err := os.Stat("/Applications/DevEco-Studio.app"); err == nil && st.IsDir() {
 			r.Optional["deveco-emu"] = "installed"
 		}
 	case protocol.TargetAndroid:
-		a := discoverAndroid(ctx, cfg)
-		check("adb", a.adb)
-		check("emulator", a.emulator)
-		check("AVD", a.avd)
-		check("clivm-fastui.jar", a.jar)
-		if a.root != "" {
-			r.Found["Android SDK"] = a.root
-		}
+		r.inspectAndroid(ctx, cfg)
 	case protocol.TargetIOS:
 		cmd, udid := simulator(ctx, cfg.IOSTemplateUDID)
-		check("simctl", cmd)
-		check("iOS simulator", udid)
+		r.check("simctl", cmd)
+		r.check("iOS simulator", udid)
+		r.setTasks(capability("simctl", r.Missing...), "boot", "deploy", "screenshot", "sqlite")
+		if axe := executable("axe"); axe != "" {
+			r.Optional["axe"] = axe
+		}
+		if strings.TrimSpace(os.Getenv("CLIVM_IOS_WDA_URL")) != "" {
+			r.Tasks["interact"] = capability("WDA")
+		} else {
+			r.Tasks["interact"] = capability("WDA", "WebDriverAgent (set CLIVM_IOS_WDA_URL)")
+		}
 	case protocol.TargetMacOS, protocol.TargetWindows:
 		dir, staged := findTemplate(target, cfg)
 		if target == protocol.TargetMacOS {
-			check("macOS template", dir)
-			if dir == "" || file(filepath.Join(dir, "Disk.img")) == "" {
-				check("qemu-system-aarch64", executable("qemu-system-aarch64"))
+			r.check("macOS template", dir)
+			backend := "unixnu-virt"
+			if dir != "" && file(filepath.Join(dir, "Disk.img")) != "" {
+				backend = "apple-vz"
+				r.check("clivm-vz-runner", macHelper("clivm-vz-runner"))
+			} else {
+				r.checkQEMU(ctx, "qemu-system-aarch64")
+				r.Optional["clivm-vz-runner"] = first(macHelper("clivm-vz-runner"), "not installed")
 			}
-			for _, name := range []string{"clivm-vz-runner", "clivm-macos-helper"} {
-				r.Optional[name] = first(macHelper(name), "not installed")
+			r.Tasks["boot"] = capability(backend, r.Missing...)
+			helper := macHelper("clivm-macos-helper")
+			r.Optional["clivm-macos-helper"] = first(helper, "not installed")
+			var need string
+			if helper == "" {
+				need = "clivm-macos-helper"
 			}
+			task := r.guestTask("clivm-macos-helper", need)
+			r.setTasks(task, "deploy", "screenshot", "interact", "sqlite")
 		} else {
-			check("Windows template", dir)
-			bin := windowsQEMU()
-			check(bin, executable(bin))
-			check("qemu-img", executable("qemu-img"))
-			check("swtpm", executable("swtpm"))
+			r.check("Windows template", dir)
+			r.checkQEMU(ctx, windowsQEMU())
+			r.checkQEMU(ctx, "qemu-img")
+			r.check("swtpm", executable("swtpm"))
 			firmware := cfg.WindowsFirmware
 			if firmware == "" {
 				firmware = WindowsFirmware(first(dir, staged, cfg.WindowsTemplate))
 			}
-			check("UEFI firmware", file(firmware))
+			r.check("UEFI firmware", file(firmware))
+			r.Tasks["boot"] = capability("QEMU / swtpm", r.Missing...)
+			// The Windows helper runs inside the guest and cannot be checked offline.
+			task := r.guestTask("ClivmWinHelper", "interactive guest helper (ClivmWinHelper.exe)")
+			r.setTasks(task, "screenshot", "interact")
+			r.setTasks(capability("windows-uia", "unsupported by Windows adapter"), "deploy", "sqlite")
 		}
 		if dir == "" {
 			r.Setup = templateGuide(target)

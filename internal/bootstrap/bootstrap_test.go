@@ -34,7 +34,7 @@ func host(t *testing.T) string {
 	t.Setenv("HOME", root)
 	t.Setenv("CLIVM_HOST_CONFIG", filepath.Join(root, ".clivm/host.json"))
 	t.Setenv("ANDROID_HOME", root)
-	for _, key := range []string{"ANDROID_AVD_HOME", "ANDROID_USER_HOME", "ANDROID_EMULATOR_HOME", "ANDROID_SDK_HOME", "JAVA_HOME"} {
+	for _, key := range []string{"ANDROID_AVD_HOME", "ANDROID_USER_HOME", "ANDROID_EMULATOR_HOME", "ANDROID_SDK_HOME", "JAVA_HOME", "CLIVM_IOS_WDA_URL", "DEVECO_SDK_HOME"} {
 		t.Setenv(key, "")
 	}
 	t.Setenv("PATH", filepath.Join(root, "bin"))
@@ -134,6 +134,7 @@ func emulatorArchive(t *testing.T) []byte {
 func TestSetupAndDoctorOffline(t *testing.T) {
 	root := host(t)
 	ctx := t.Context()
+	t.Setenv("CLIVM_HDC_PATH", filepath.Join(root, "absent"))
 	o := SetupOptions{Target: protocol.TargetHarmonyOS, Dir: filepath.Join(root, "local"), DryRun: true}
 	r, err := Setup(ctx, o)
 	must(t, err)
@@ -143,6 +144,7 @@ func TestSetupAndDoctorOffline(t *testing.T) {
 	if _, err := os.Stat(o.Dir); !os.IsNotExist(err) {
 		t.Fatal("dry run wrote files")
 	}
+	t.Setenv("CLIVM_HDC_PATH", "")
 	o.DryRun = false
 	o.FromSDKArchive = filepath.Join(root, "sdk.tar.gz")
 	write(t, o.FromSDKArchive, sdkArchive(t))
@@ -180,7 +182,7 @@ func TestSetupAndDoctorOffline(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"qemu-system-aarch64", "qemu-img"} {
-		write(t, "bin/"+name, []byte("#!/bin/sh\nexit 1"))
+		script(t, "bin/"+name, `[ "$*" = "--version" ]`)
 	}
 	report, err := Doctor(ctx, o.Target)
 	must(t, err)
@@ -212,8 +214,10 @@ func TestSetupAndDoctorOffline(t *testing.T) {
 
 func TestOfflineDiscovery(t *testing.T) {
 	root := host(t)
-	for _, name := range []string{"adb", "qemu-img", "qemu-system-aarch64", "swtpm", "clivm-fastui.jar", "ffmpeg"} {
-		write(t, "bin/"+name, []byte("#!/bin/sh\nexit 1"))
+	t.Setenv("CLIVM_HDC_PATH", filepath.Join(root, "absent"))
+	script(t, "bin/adb", `[ "$*" = "-s emulator-5554 version" ]`)
+	for _, name := range []string{"qemu-img", "qemu-system-aarch64", "swtpm", "clivm-fastui.jar", "ffmpeg"} {
+		script(t, "bin/"+name, `[ "$*" = "--version" ]`)
 	}
 	write(t, "bin/emulator", []byte("#!/bin/sh\n[ \"$1\" = -list-avds ] || exit 1\necho Phone"))
 	write(t, "bin/xcrun", []byte(`#!/bin/sh
@@ -287,19 +291,18 @@ type archiveTransport func(*http.Request) (*http.Response, error)
 func (f archiveTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 func TestDownloadOptIn(t *testing.T) {
-	host(t)
+	root := host(t)
+	t.Setenv("CLIVM_HDC_PATH", filepath.Join(root, "absent"))
 	emu, sdk := defaultURLs()
 	archives := map[string][]byte{emu: emulatorArchive(t), sdk: sdkArchive(t)}
-	old := http.DefaultClient
-	t.Cleanup(func() { http.DefaultClient = old })
-	http.DefaultClient = &http.Client{Transport: archiveTransport(func(req *http.Request) (*http.Response, error) {
+	mockDownloads(t, func(req *http.Request) (*http.Response, error) {
 		data, ok := archives[req.URL.String()]
 		if !ok {
 			t.Fatalf("unexpected request %v", req.URL)
 		}
 		delete(archives, req.URL.String())
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(data))}, nil
-	})}
+	})
 	for _, o := range []SetupOptions{{}, {Target: "all", Download: true, DryRun: true}} {
 		_, err := Setup(t.Context(), o)
 		must(t, err)
@@ -318,6 +321,7 @@ func TestDownloadOptIn(t *testing.T) {
 
 func TestAllLocalAndCached(t *testing.T) {
 	root := host(t)
+	t.Setenv("CLIVM_HDC_PATH", filepath.Join(root, "absent"))
 	script(t, "bin/emulator", `[ "$*" = "-list-avds" ] && echo Existing`)
 	write(t, ".clivm/android/clivm-fastui.jar", []byte("jar"))
 	write(t, ".clivm/templates/win11-arm64/disk.raw", []byte("disk"))
@@ -553,7 +557,7 @@ printf signed >> "$6"`)
 func TestWindowsFirmware(t *testing.T) {
 	root := host(t)
 	for _, tool := range []string{"qemu-system-x86_64", "qemu-img", "swtpm"} {
-		script(t, "bin/"+tool, "exit 1")
+		script(t, "bin/"+tool, `[ "$*" = "--version" ]`)
 	}
 	fw := filepath.Join(root, "share/qemu/OVMF_CODE.fd")
 	write(t, fw, []byte("fw"))
