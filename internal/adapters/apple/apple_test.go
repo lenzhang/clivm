@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +16,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -89,6 +92,89 @@ func TestSimulatorDeploy(t *testing.T) {
 	}
 	if !reflect.DeepEqual(calls, []string{"xcrun simctl install device " + path, "xcrun simctl launch device dev.demo", "xcrun simctl terminate device dev.demo", "xcrun simctl get_app_container device dev.demo data"}) {
 		t.Fatal(calls)
+	}
+}
+
+func TestSimulatorCaptureFrame(t *testing.T) {
+	t.Chdir(t.TempDir())
+	var pngData bytes.Buffer
+	if err := png.Encode(&pngData, image.NewRGBA(image.Rect(0, 0, 8, 13))); err != nil {
+		t.Fatal(err)
+	}
+	const count = 8
+	paths := make(chan string, count)
+	s := Simulator{UDID: "sim", SessionID: "session"}
+	s.Run = func(_ context.Context, bin string, args ...string) ([]byte, error) {
+		if bin != "xcrun" || len(args) != 6 || strings.Join(args[:5], " ") != "simctl io sim screenshot --type=png" {
+			return nil, fmt.Errorf("unexpected command %s %v", bin, args)
+		}
+		path := args[len(args)-1]
+		dir := filepath.Dir(path)
+		if filepath.Base(path) != "frame.png" || !strings.HasPrefix(filepath.Base(dir), "clivm-simshot-") {
+			return nil, fmt.Errorf("unexpected screenshot path %q", path)
+		}
+		if info, err := os.Stat(dir); err != nil || info.Mode().Perm()&0077 != 0 {
+			return nil, fmt.Errorf("expected private directory: %v %v", info, err)
+		}
+		paths <- dir
+		return nil, os.WriteFile(path, pngData.Bytes(), 0600)
+	}
+	var wg sync.WaitGroup
+	for range count {
+		wg.Go(func() {
+			frame, err := s.CaptureFrame(t.Context(), 42)
+			if err != nil || frame == nil || frame.Width != 8 || frame.Height != 13 || frame.Format != "png" ||
+				frame.Epoch != 42 || frame.SessionID != "session" || !bytes.Equal(frame.Data, pngData.Bytes()) {
+				t.Errorf("capture: %+v, %v", frame, err)
+			}
+		})
+	}
+	wg.Wait()
+	close(paths)
+	seen := map[string]bool{}
+	for dir := range paths {
+		seen[dir] = true
+		if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("capture directory %q not removed: %v", dir, err)
+		}
+	}
+	if len(seen) != count {
+		t.Errorf("got %d distinct directories for %d captures", len(seen), count)
+	}
+	if _, err := os.Lstat("-"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("unexpected screenshot in working directory: %v", err)
+	}
+}
+
+func TestSimulatorCaptureFrameFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name, data string
+		err        error
+	}{
+		{"empty", "", nil},
+		{"corrupt", "bad png", nil},
+		{"simctl failed", "partial", errors.New("simctl failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var dir string
+			s := Simulator{Run: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+				path := args[len(args)-1]
+				if filepath.Base(path) != "frame.png" {
+					t.Fatal(path)
+				}
+				dir = filepath.Dir(path)
+				if err := os.WriteFile(path, []byte(tc.data), 0600); err != nil {
+					t.Fatal(err)
+				}
+				return nil, tc.err
+			}}
+			if frame, err := s.CaptureFrame(t.Context(), 1); err == nil || frame != nil {
+				t.Fatal(frame, err)
+			}
+			if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(dir, err)
+			}
+		})
 	}
 }
 
