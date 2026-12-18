@@ -71,11 +71,14 @@ export PATH="$PWD/bin:$PATH"</code></pre>
       <pre><code>(cd native/macos-helper &amp;&amp; swift build &amp;&amp; cp .build/debug/clivm-macos-helper ../../bin/)
 (cd native/macos-vz-runner &amp;&amp; swift build &amp;&amp; cp .build/debug/clivm-vz-runner ../../bin/ &amp;&amp; codesign --force --sign - --entitlements clivm-vz.entitlements ../../bin/clivm-vz-runner)</code></pre>
       <h3 data-en="Check your host and set up OpenHarmony">检查本机环境并配置 OpenHarmony</h3>
-      <p data-en="After installation, run clivm doctor to check which tools are available on your host and which dependencies are missing.">安装完成后，运行 clivm doctor 检查本机已有的工具和缺失的依赖。</p>
-      <pre><code>clivm doctor</code></pre>
+      <p data-en="Run clivm doctor to check boot, deploy, screenshot, interact and sqlite for each target. Each task shows ready, partial or missing. Check the listed prerequisites for the tasks you need.">运行 clivm doctor，按平台查看 boot、deploy、screenshot、interact 和 sqlite 五项任务的状态。每项任务标为 ready（就绪）、partial（部分可用）或 missing（不可用）。请按需补齐列出的依赖。</p>
+      <pre><code>clivm doctor
+clivm doctor --target ios --json</code></pre>
+      <p data-en="On iOS, a missing CLIVM_IOS_WDA_URL affects UI interaction through WebDriverAgent. You can still use deploy, screenshot and act launch through simctl. On Android, clivm-fastui.jar is optional. UI reads fall back to UI Automator.">在 iOS 上，未设置 CLIVM_IOS_WDA_URL 会影响通过 WebDriverAgent 操作界面，但仍可通过 simctl 执行 deploy、screenshot 和 act launch。Android 上的 clivm-fastui.jar 为可选组件，缺少时用 UI Automator 读取控件树。</p>
       <p data-en="To test standard .hap apps locally, run the following command. You don’t need to install DevEco Studio or sign in with a Huawei ID.">如需在本机测试标准 .hap 应用，运行以下命令即可，无需安装 DevEco Studio 或登录华为账号。</p>
       <pre><code>clivm setup --target harmonyos</code></pre>
-      <p data-en="CLIVM downloads the prebuilt OpenHarmony QEMU image and the open-source hdc toolchain to ~/.clivm/openharmony and saves the host configuration in ~/.clivm/host.json. Run clivm doctor --target harmonyos to check that QEMU and qemu-img are on PATH.">CLIVM 将预构建的 OpenHarmony QEMU 镜像和开源 hdc 工具链下载到 ~/.clivm/openharmony，并将主机配置写入 ~/.clivm/host.json。再运行 clivm doctor --target harmonyos，确认 PATH 中有 QEMU 和 qemu-img，即可使用 openharmony-qemu。</p>
+      <p data-en="Setup installs OpenHarmony QEMU images under ~/.clivm/openharmony and saves settings in ~/.clivm/host.json. It reuses a verified hdc from DevEco Studio or CLIVM_HDC_PATH, skipping the SDK download. If the SDK download is needed and fails, the images stay in place. Set CLIVM_HDC_PATH or retry with --from-sdk-archive PATH.">配置命令将 OpenHarmony QEMU 镜像安装到 ~/.clivm/openharmony，并将配置写入 ~/.clivm/host.json。如果 DevEco Studio 自带或 CLIVM_HDC_PATH 指定的 hdc 通过验证，配置命令会直接复用它，跳过 SDK 下载。若 SDK 下载失败，已安装的镜像会保留。设置 CLIVM_HDC_PATH 或添加 --from-sdk-archive PATH 后重试即可。</p>
+      <p data-en="Run clivm doctor --target harmonyos to check that QEMU and qemu-img are on PATH.">运行 clivm doctor --target harmonyos，确认 PATH 中有 QEMU 和 qemu-img。</p>
       <h3 data-en="Set up your app project">初始化应用项目</h3>
       <p data-en="Switch to your app’s root directory and run clivm init. It reads the project files and writes a suggested app ID and build path to clivm.yaml. Check app_id and artifact_path against your debug build, especially if it uses a different ID from the release build.">在应用根目录运行 clivm init。该命令根据项目文件推断应用 ID 和安装包路径，写入 clivm.yaml。请对照本地调试包核对 app_id 和 artifact_path，尤其注意调试版与正式版的包名差异。</p>
       <pre><code>clivm init</code></pre>
@@ -130,7 +133,21 @@ export CLIVM_ANDROID_FASTUI_JAR=/tmp/clivm-android-fastui/clivm-fastui.jar</code
 clivm ps
 clivm capabilities
 clivm proc</code></pre>
-      <p data-en="If you’re testing several builds, use clivm ps to list sessions and clivm proc to check the process and build. Run clivm capabilities to see which operations are available and what dependencies are missing.">测试多个版本时，使用 clivm ps 列出会话，通过 clivm proc 核对应用进程和构建版本。clivm capabilities 列出当前会话支持的操作及缺失的依赖。</p>
+      <p data-en="Use clivm capabilities to check which operations the session supports and clivm proc to inspect the current process. In SessionInfo, LEASED means the device lease is active. The app_status field records the last startup check. Values include none (empty device), running, crashed_on_launch, exited (normal exit) and unknown (unverified).">用 clivm capabilities 查看会话支持的操作，用 clivm proc 检查当前进程。SessionInfo 中的 LEASED 仅表示设备租约有效。app_status 记录最近一次启动检查的结果，取值为 none（空设备）、running（运行中）、crashed_on_launch（启动时崩溃）、exited（正常退出）或 unknown（无法确认）。</p>
+      <h3 data-en="Verify the build and app startup">核对构建版本与启动结果</h3>
+      <p data-en="Both clivm up and clivm deploy accept these flags. For Android Verify Lab, replace the plain clivm up above with this command. It watches the main process for two seconds, then waits for the app to be in the foreground with Add Task in the UI tree. The default --wait-stable is 1s. Use 0 for a single process check.">clivm up 和 clivm deploy 均支持以下参数。使用 Android 版 Verify Lab 时，可将上面的 clivm up 换成以下命令。它先观察主进程两秒，再等待应用进入前台且控件树中出现 Add Task。--wait-stable 默认为 1s，设为 0 时只检查一次进程。</p>
+      <pre><code>clivm up --artifact-source local-debug --wait-stable 2s \
+  --wait-foreground com.clivm.verifylab --wait-visible "Add Task" --json</code></pre>
+      <p data-en="To distinguish builds with the same app ID, compare artifact_sha256 and artifact_source in the JSON output. The source defaults to the artifact path. Use --artifact-source to record a label such as a CI build number.">应用 ID 相同时，可对比 JSON 输出中的 SHA-256 摘要 artifact_sha256 和构建来源 artifact_source 来区分版本。来源默认为安装包路径，可通过 --artifact-source 指定 CI 构建号等标签。</p>
+      <p data-en="A launch crash or failed startup check returns exit code 2 and keeps the session live. Even with app_status set to running, a UI check can fail. Check stage and failure_reason under app_check in the JSON output. When available, crash_summary contains a sanitized summary and last_screenshot_path points to a diagnostic screenshot. Save it before ending the session.">应用启动时崩溃或启动检查失败，命令会返回退出码 2 并保留会话。即使 app_status 为 running，界面检查仍可能失败。查看 JSON 输出中 app_check 下的 stage 和 failure_reason，定位失败阶段和原因。若采集成功，crash_summary 提供脱敏后的崩溃摘要，last_screenshot_path 指向诊断截图。请在结束会话前另存截图。</p>
+      <p data-en="Inspect the session, capture the current screen and deploy a corrected build when it’s ready.">在原会话中检查进程、截取当前画面，修复并重新构建后再部署。</p>
+      <pre><code>clivm proc
+clivm screenshot launch.png
+clivm deploy build/verify-lab.apk --artifact-source fix-42 --wait-visible "Add Task"</code></pre>
+      <h3 data-en="Find a session across workspaces">跨工作目录查找会话</h3>
+      <p data-en="clivm ps queries the selected daemon. clivm ps --all lists active sessions across working directories and local clivmd sockets. Each row shows the target, workspace directory, app status, SHA-256 prefix, source and lease expiry. Use --json for full values and socket paths.">clivm ps 查询当前守护进程。clivm ps --all 汇总不同工作目录和本机各个 clivmd 套接字上的活跃会话，列出目标平台、工作目录、应用状态、SHA-256 摘要前缀、构建来源和租约到期时间。添加 --json 可查看完整字段和套接字路径。</p>
+      <pre><code>clivm ps --all
+clivm ps --all --json</code></pre>
       <p data-en="To test iOS alongside Android, start another session. It becomes the directory default. An explicit ID or --session takes precedence over CLIVM_SESSION, which in turn overrides the saved ID.">如需同时测试 iOS，可启动另一个会话。新会话将成为当前目录的默认会话。命令中直接指定的 ID 或 --session 优先级最高，其次为环境变量 CLIVM_SESSION，最后为当前目录保存的 ID。</p>
       <pre><code>clivm up recipes/ios.yaml</code></pre>
       <p data-en="On the default local socket, clivm starts clivmd on first use. Set CLIVM_NO_AUTOSTART=1 to manage the service yourself. If you set a custom CLIVM_SOCKET, enable automatic startup explicitly with CLIVM_AUTOSTART=1.">默认情况下，clivm 首次连接本机套接字时会自动启动 clivmd。若需手动管理后台服务，可设置 CLIVM_NO_AUTOSTART=1。通过 CLIVM_SOCKET 自定义套接字路径后，需显式设置 CLIVM_AUTOSTART=1 才能启用自动启动。</p>

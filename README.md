@@ -39,15 +39,15 @@ export PATH="$PWD/bin:$PATH"
 
 ## Set up the host
 
-Run `clivm doctor` to check dependencies. Choose a target below and run its setup command. These examples use an Apple silicon Mac. Guest support depends on the host, installed tools and available images.
+`clivm doctor` reports readiness and missing prerequisites for each task on each target. Check `boot`, `deploy`, `screenshot`, `interact` and `sqlite` before choosing a setup command. These examples use an Apple silicon Mac.
 
 | Target | Command | What to prepare |
 | --- | --- | --- |
-| Android | `clivm setup --target android` | Android SDK, a test AVD (`CLIVM_ANDROID_AVD`) and optionally [FastUI](native/android-fastui/) |
-| iOS | `clivm setup --target ios` | Xcode Simulator runtime, `CLIVM_IOS_TEMPLATE_UDID` and WebDriverAgent for UI actions |
+| Android | `clivm setup --target android` | Android SDK and a test AVD (`CLIVM_ANDROID_AVD`). [`clivm-fastui.jar`](native/android-fastui/) is optional. UI reads fall back to UI Automator. |
+| iOS | `clivm setup --target ios` | Xcode Simulator runtime and `CLIVM_IOS_TEMPLATE_UDID`. Point `CLIVM_IOS_WDA_URL` at WebDriverAgent for UI interaction. `deploy`, `screenshot` and `act launch` work through `simctl` alone. |
 | macOS | `clivm setup --target macos --dir ./templates/macos` | A UniXNU template for `unixnu-virt`. The default `apple-vz` uses a [VZ runner](native/macos-vz-runner/) and a [guest helper](native/macos-helper/), included in the Apple silicon archive |
 | Windows | `clivm setup --target windows --dir ./templates/windows` | QEMU, swtpm, `CLIVM_WIN_FIRMWARE` and a Windows ARM64 image with the guest helper |
-| HarmonyOS / OpenHarmony | `clivm setup --target harmonyos` | QEMU and `qemu-img`. Setup downloads the OpenHarmony image and `hdc` tools |
+| HarmonyOS / OpenHarmony | `clivm setup --target harmonyos` | QEMU and `qemu-img`. Setup reuses a verified `hdc` from DevEco Studio or `CLIVM_HDC_PATH`. If the SDK download fails, setup keeps the downloaded QEMU images for the next run. |
 
 For standard `.hap` builds, **`openharmony-qemu` needs neither DevEco Studio nor a Huawei ID**. To test commercial HMS Kits, configure a DevEco emulator and use `clivm up --provider deveco-emu`. See the [platform guide](https://lenzhang.github.io/clivm/docs.html#install) for configuration details.
 
@@ -63,7 +63,20 @@ clivm capabilities
 clivm ui --interactive
 ```
 
-**Verify a write.** In [Android Verify Lab](apps/verify-lab/android/), enter a task and tap **Add Task**. Replace `@e1` and `@e3` with the field and button references from each fresh UI read. The last query should return `Demo`. This example uses a debuggable APK, `sqlite3` on the host and emulator, and FFmpeg with libx264 for MP4 output.
+**Verify startup.** Both `clivm up` and `clivm deploy` can label a build, watch its main process (default `1s`, `0` for one check) and wait for a foreground app and visible text. After rebuilding Android Verify Lab, deploy to the same session.
+
+```sh
+clivm deploy build/verify-lab.apk --artifact-source local-debug --wait-stable 2s \
+  --wait-foreground com.clivm.verifylab --wait-visible "Add Task" --json
+```
+
+In `SessionInfo`, `LEASED` means the device lease is active. Read `app_status` for the last startup check. It can be `none` (empty device), `running`, `crashed_on_launch`, `exited` (normal exit) or `unknown` (unverified). Compare the SHA-256 digest (`artifact_sha256`) and source label or path (`artifact_source`) to distinguish builds with the same app ID.
+
+If the app crashes on launch or a startup check fails, **the command exits with code 2 and keeps the session live**. Check `app_check` in the JSON output for the failure stage and reason, plus a sanitized crash summary and diagnostic screenshot path when available. Run `clivm proc` and `clivm screenshot launch.png` before deploying a fix with `clivm deploy`.
+
+**Find a session.** `clivm ps --all` lists active sessions across working directories and local `clivmd` sockets. Each row shows the target, workspace directory, app status, shortened SHA-256 digest, source and lease expiry. Add `--json` for full values and socket paths.
+
+**Verify a write.** Refresh references with `clivm ui --interactive` after deployment. In [Android Verify Lab](apps/verify-lab/android/), enter a task and tap **Add Task**. Replace `@e1` and `@e3` with the field and button references from each fresh UI read. The last query should return `Demo`. This example uses a debuggable APK, `sqlite3` on the host and emulator, and FFmpeg with libx264 for MP4 output.
 
 ```sh
 clivm record start --fps 15

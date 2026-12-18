@@ -14,9 +14,11 @@ Use `clivm setup --target <os>` for one platform. Explicit Android and
 HarmonyOS setup can download missing images. To allow large downloads for
 both, run `clivm setup --target all --download`.
 
-- `clivm setup --target harmonyos` installs the `openharmony-qemu` images and
-  `hdc` without DevEco. Put QEMU and `qemu-img` on PATH. For offline setup,
-  supply `--from-emulator-zip PATH --from-sdk-archive PATH`.
+- `clivm setup --target harmonyos` installs the `openharmony-qemu` images.
+  Put QEMU and `qemu-img` on PATH. Setup skips the SDK download if it verifies
+  an existing `hdc`, including one from DevEco Studio or `CLIVM_HDC_PATH`.
+  If the SDK download fails, retry with `--from-sdk-archive PATH` to reuse
+  the installed images. For offline setup, also supply `--from-emulator-zip PATH`.
 - `clivm setup --target android` uses an existing AVD or `--avd NAME`.
   With an empty AVD list, it creates `clivm_api35` using a compatible local
   system image or downloads API 35 via `sdkmanager`. The provider runs the
