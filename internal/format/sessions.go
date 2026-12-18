@@ -37,11 +37,11 @@ func sessionDetail(s p.SessionInfo) string {
 		if c.FailureReason != "" {
 			lines = append(lines, "FAILURE="+clean(c.FailureReason))
 		}
-		if c.CrashSummary != "" {
-			lines = append(lines, "CRASH="+clean(c.CrashSummary))
+		if c.CrashSummary != "" || s.AppStatus == p.AppStatusCrashedOnLaunch {
+			lines = append(lines, "CRASH="+clean(cmp.Or(c.CrashSummary, "unavailable")))
 		}
-		if c.LastScreenshotPath != "" {
-			lines = append(lines, "SCREENSHOT="+clean(c.LastScreenshotPath))
+		if c.LastScreenshotPath != "" || c.FailureReason != "" {
+			lines = append(lines, "SCREENSHOT="+clean(cmp.Or(c.LastScreenshotPath, "unavailable")))
 		}
 	}
 	return strings.Join(lines, "\n")

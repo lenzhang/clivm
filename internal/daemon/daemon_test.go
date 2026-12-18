@@ -608,3 +608,34 @@ func TestArtifactProvenance(t *testing.T) {
 		t.Fatal("missing executable or build fallback")
 	}
 }
+
+func TestCrashWhileWaitingForForeground(t *testing.T) {
+	d, dev := launchRig(t)
+	dev.liveSamples = 1
+	s, err := d.Up(t.Context(), p.UpRequest{AppID: "app", WaitForeground: "app.other"})
+	if err != nil || s.Phase != p.PhaseLeased || s.AppStatus != p.AppStatusCrashedOnLaunch || s.AppCheck.Stage != "stability" || s.AppCheck.Alive {
+		t.Fatal(s, s.AppCheck, err)
+	}
+}
+
+func TestCanceledDeployDoesNotPassStability(t *testing.T) {
+	d, dev := launchRig(t)
+	dev.liveSamples = 1000
+	info, err := d.Up(t.Context(), p.UpRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := d.lookup(info.Identity.SessionID)
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	_, err = s.run(ctx, func(ctx context.Context) (any, error) {
+		return s.deploy(ctx, p.DeployRequest{ArtifactPath: "test.app", WaitStableMS: 1000})
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+	got := d.List()[0]
+	if got.AppStatus != p.AppStatusUnknown || got.AppCheck == nil || got.AppCheck.Alive || got.AppCheck.FailureReason == "" {
+		t.Fatal(got, got.AppCheck)
+	}
+}

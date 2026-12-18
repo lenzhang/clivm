@@ -43,27 +43,38 @@ func (s *session) verifyAppHealth(ctx context.Context, stableMS int, foreground,
 	s.info.AppCheck = check
 	defer func() {
 		check.CheckedAt = time.Now().UTC()
-		if check.FailureReason != "" && ctx.Err() == nil {
+		if ctx.Err() != nil {
+			// A canceled deploy leaves its lease behind. An incomplete window
+			// must not appear as a successful startup on a later ps.
+			if s.info.AppStatus == p.AppStatusRunning {
+				s.info.AppStatus = p.AppStatusUnknown
+				check.Alive = false
+				check.FailureReason = "startup verification interrupted"
+			}
+			return
+		}
+		if check.FailureReason != "" {
 			check.LastScreenshotPath = s.launchScreenshot(ctx)
 		}
 	}()
 	window := time.Duration(stableMS) * time.Millisecond
 	for {
+		// A slow probe may have sampled the process before the window ended.
+		sampledAfter := time.Since(start)
 		if !s.sampleProcess(ctx, check) || ctx.Err() != nil {
 			return
 		}
 		if !check.Alive { // Unsupported process probe. Still honor explicit UI assertions.
 			break
 		}
-		elapsed := time.Since(start)
-		check.StableMS = elapsed.Milliseconds()
-		if elapsed >= window {
+		check.StableMS = sampledAfter.Milliseconds()
+		if sampledAfter >= window {
 			break
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(min(window-elapsed, appPollInterval)):
+		case <-time.After(min(window-time.Since(start), appPollInterval)):
 		}
 	}
 	if foreground != "" || visible != "" {
@@ -122,18 +133,23 @@ func (s *session) waitForUI(ctx context.Context, check *p.AppHealthReport, foreg
 	defer cancel()
 	// Polling must not leave internal handles bound for subsequent actions.
 	defer s.exec.InvalidateUI()
+	check.Stage = "visible"
+	if foreground != "" {
+		check.Stage = "foreground"
+	}
 	for {
 		ui, err := s.exec.InspectUI(probe, p.UIQuery{Scope: "focused"})
 		if err == nil {
 			check.ForegroundApp = ui.FocusedWindow
-		}
-		if foreground != "" && (err != nil || (ui.FocusedWindow != foreground && !strings.HasPrefix(ui.FocusedWindow, foreground+"/"))) {
-			check.Stage = "foreground"
-		} else if visible != "" && (err != nil || !visibleText(ui.Nodes, visible)) {
-			check.Stage = "visible"
-		} else {
-			check.VisibleText = visible
-			return true
+			switch {
+			case foreground != "" && ui.FocusedWindow != foreground && !strings.HasPrefix(ui.FocusedWindow, foreground+"/"):
+				check.Stage = "foreground"
+			case visible != "" && !hasVisibleText(ui, visible):
+				check.Stage = "visible"
+			default:
+				check.VisibleText = visible
+				return true
+			}
 		}
 		if errors.Is(err, errors.ErrUnsupported) {
 			check.FailureReason = "UI inspection unsupported"
@@ -153,6 +169,13 @@ func (s *session) waitForUI(ctx context.Context, check *p.AppHealthReport, foreg
 			}
 		}
 	}
+}
+
+func hasVisibleText(ui *p.UISnapshot, text string) bool {
+	if m := ui.SystemModal; m != nil && (strings.Contains(m.Title, text) || strings.Contains(m.Message, text) || visibleText(m.Actions, text)) {
+		return true
+	}
+	return visibleText(ui.Nodes, text)
 }
 
 func visibleText(nodes []p.UINode, text string) bool {
