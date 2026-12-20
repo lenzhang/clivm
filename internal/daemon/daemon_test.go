@@ -679,3 +679,28 @@ func TestRecordingDisplaySource(t *testing.T) {
 		t.Fatal("hid display error")
 	}
 }
+
+type unavailableStub struct{ *runtimeStub }
+
+func (unavailableStub) Name() string     { return "unavailable" }
+func (unavailableStub) Available() error { return errors.New("no runner in this build") }
+
+// An unavailable provider is skipped for the next one, and named when it is
+// the only candidate.
+func TestUnavailableProviderFallsThrough(t *testing.T) {
+	ok := &runtimeStub{report: providers.BarrierReport{ChannelOK: true, NetworkResetOK: true, GraphicsCanaryOK: true}}
+	reg := Registry{}
+	device := func(context.Context, *providers.InstanceHandle) (adapters.DeviceAdapter, error) { return &devStub{}, nil }
+	reg.Register(func() providers.RuntimeProvider { return unavailableStub{&runtimeStub{}} }, device, nil)
+	reg.Register(func() providers.RuntimeProvider { return ok }, device, nil)
+	d := New(reg)
+	defer d.Close()
+	info, err := d.Up(t.Context(), p.UpRequest{Target: p.TargetIOS})
+	if err != nil || info.Provider != "test" {
+		t.Fatal(info, err)
+	}
+	_, err = d.Up(t.Context(), p.UpRequest{Target: p.TargetIOS, Provider: "unavailable"})
+	if err == nil || !strings.Contains(err.Error(), "no runner in this build") {
+		t.Fatal(err)
+	}
+}

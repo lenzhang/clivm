@@ -85,6 +85,13 @@ func (r tieredProvider) SaveWarmSnapshot(ctx context.Context, id, name string) e
 	return saver.SaveWarmSnapshot(ctx, id, name)
 }
 
+func (r tieredProvider) Available() error {
+	if a, ok := r.RuntimeProvider.(providers.Availability); ok {
+		return a.Available()
+	}
+	return nil
+}
+
 func (r tieredProvider) CaptureFrame(ctx context.Context, id string) ([]byte, int, int, error) {
 	display, ok := r.RuntimeProvider.(providers.DisplayCapturer)
 	if !ok {

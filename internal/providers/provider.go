@@ -54,6 +54,13 @@ type RuntimeProvider interface {
 	Destroy(ctx context.Context, instanceID string) error
 }
 
+// Availability is optional. A provider that cannot start any instance on
+// this host or build explains why, so the daemon can try the next provider
+// registered for the target instead of failing inside Start.
+type Availability interface {
+	Available() error
+}
+
 // DisplayCapturer is optional. It reads the virtual display from the
 // hypervisor, such as a QEMU screendump, without involving the guest. It
 // returns PNG data and the frame size.

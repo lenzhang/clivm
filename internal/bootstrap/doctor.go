@@ -265,6 +265,9 @@ func inspect(ctx context.Context, target protocol.TargetOS, cfg HostConfig) (Tar
 			if dir != "" && file(filepath.Join(dir, "Disk.img")) != "" {
 				backend = "apple-vz"
 				r.check("clivm-vz-runner", macHelper("clivm-vz-runner"))
+				// clivmd registers apple-vz without a runner, so Start always
+				// fails. Do not report a VZ bundle as bootable.
+				r.Missing = append(r.Missing, "VZ runner in clivmd (use a UniXNU template with --provider unixnu-virt)")
 			} else {
 				r.checkQEMU(ctx, "qemu-system-aarch64")
 				r.Optional["clivm-vz-runner"] = first(macHelper("clivm-vz-runner"), "not installed")
