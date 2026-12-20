@@ -17,11 +17,20 @@ jobs:
       matrix:
         runner: [ubuntu-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache-dependency-path: go.mod
+      - name: Check formatting
+        if: runner.os == 'Linux'
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "$unformatted"
+            echo "::error::Run gofmt -w on the files above."
+            exit 1
+          fi
       - run: go vet ./...
       - run: go test -race -count=1 ./...
       - name: Cross-compile ARM64 targets
@@ -33,7 +42,7 @@ jobs:
     name: Site & Hygiene Audit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: node --check site/assets/app.js
       - name: Check tracked text for local home paths and LAN addresses
         run: |
