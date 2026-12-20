@@ -21,6 +21,12 @@ VerifyRestoreBarrier resets the NIC and waits for the guest helper to check
 time and display health. Verify application readiness before handing out a
 lease.
 
+clivmd takes screenshots and recordings from QEMU's display, which needs no
+guest helper and also shows the UAC prompt and the lock screen. Reset
+supports only the whole machine. clivmd handles `reset process` by stopping
+and launching the app through the helper, and refuses `reset app-data` with
+501 while the session keeps running.
+
 Checkpoint requires a running guest that honors ACPI powerdown or a stopped
 clone. It waits for both processes to exit, flattens the disk and publishes
 the bundle with a SHA-256 manifest in a new directory. Restart the source

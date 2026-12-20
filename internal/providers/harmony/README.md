@@ -13,8 +13,17 @@ port, or an explicit loopback or emulator serial with a valid port.
 After Create and Start, construct the adapter with
 `harmony.HDC{Path: handle.Metadata["hdc"], Target: handle.ControlEndpoint}`.
 Every command selects this target. Debug sandbox export requires a running
-debug-signed bundle. Launch uses EntryAbility. For other entry points, start
-the app through the image's own setup.
+debug-signed bundle. Launch starts the main ability that `bm dump` reports,
+such as `CalculatorAbility` for com.ohos.calculator, and falls back to
+EntryAbility, the DevEco template's name. These providers reset only the
+whole device. clivmd handles `reset process` by stopping and launching the
+app, and refuses `reset app-data` with 501 while the session keeps running.
+
+The OpenHarmony QEMU images boot to a swipe lock screen that turns the
+display off after 10 seconds without input. The restore barrier swipes the
+lock screen away and overrides the screen-off time, so screendumps stay lit
+and taps reach the launcher. A PIN lock stays, and the graphics canary or
+the next action shows it.
 
 Provide Config.VerifyGuest to reset guest-specific network connections and
 verify a graphics canary. clivmd accepts one fresh screenshot that is not a
