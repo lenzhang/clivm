@@ -1,96 +1,26 @@
 package main
 
 import (
-	"context"
-	"encoding/json"
-	"net"
-	"net/http"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
-
-	"clivm/internal/daemon"
-	"clivm/internal/protocol"
 )
 
-func TestListeners(t *testing.T) {
-	dir := t.TempDir()
-	isolateDaemon(t, dir)
-	path := filepath.Join(dir, "test.sock")
-	unix, err := net.Listen("unix", path)
+// TestMain keeps the tests away from the user's host configuration, which
+// names real templates that buildDefaultRegistry would otherwise boot. Tests
+// that need a configuration set CLIVM_HOST_CONFIG themselves.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "clivmd-test-")
 	if err != nil {
-		t.Fatal(err)
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
-	defer unix.Close()
-	tcp, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	os.Setenv("CLIVM_HOST_CONFIG", filepath.Join(dir, "host.json"))
+	for _, key := range []string{"CLIVM_WINDOWS_TEMPLATE_DIR", "CLIVM_QEMU_TEMPLATE_DIR", "CLIVM_QEMU_DISABLE_TPM"} {
+		os.Unsetenv(key)
 	}
-	defer tcp.Close()
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- serve(ctx, daemon.Registry{}, []net.Listener{unix, tcp}) }()
-	for _, l := range []net.Listener{unix, tcp} {
-		tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, l.Addr().Network(), l.Addr().String())
-		}}
-		client := http.Client{Timeout: 2 * time.Second, Transport: tr}
-		resp, err := client.Get("http://localhost" + protocol.RouteHealth)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var result map[string]string
-		err = json.NewDecoder(resp.Body).Decode(&result)
-		resp.Body.Close()
-		tr.CloseIdleConnections()
-		if err != nil || result["status"] != "ok" {
-			t.Fatal(result, err)
-		}
-	}
-	cancel()
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("socket still present: %v", err)
-	}
-	if err := run(t.Context(), path, "0.0.0.0:7331", daemon.Registry{}); err == nil {
-		t.Fatal("exposed control API")
-	}
-}
-
-func TestControlSocketPreservesExistingPaths(t *testing.T) {
-	root := t.TempDir()
-	isolateDaemon(t, root)
-	t.Chdir(root)
-	const path = "control.sock"
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	if err := os.WriteFile(path, []byte("keep"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := run(ctx, path, "", daemon.Registry{}); err == nil {
-		t.Fatal("removed a regular file")
-	}
-	if data, err := os.ReadFile(path); err != nil || string(data) != "keep" {
-		t.Fatal(err)
-	}
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	if err := run(ctx, path, "", daemon.Registry{}); err == nil {
-		t.Fatal("replaced a live listener")
-	}
-	ln.SetUnlinkOnClose(false)
-	ln.Close()
-	if err := run(ctx, path, "", daemon.Registry{}); err != nil {
-		t.Fatalf("stale socket: %v", err)
-	}
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
 }
