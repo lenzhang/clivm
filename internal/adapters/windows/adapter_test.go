@@ -218,3 +218,46 @@ func TestSyncGuestClock(t *testing.T) {
 		t.Fatal(offset, err)
 	}
 }
+
+// A target the engine resolved stays valid when the tree then changes
+// elsewhere: the adapter finds the same element by its fingerprint, and
+// only a unique one.
+func TestTargetAfterUnrelatedChange(t *testing.T) {
+	var reads, twins atomic.Int32
+	client := helper(t, func(req rpcRequest) (any, *RPCError) {
+		switch req.Method {
+		case "uia":
+			save := protocol.UINode{Role: "Button", Name: "Save", Interactive: true, Enabled: true, Bounds: protocol.Rect{X: 10, Y: 20, W: 40, H: 80}}
+			children := []protocol.UINode{save}
+			if reads.Add(1)%2 == 0 {
+				children = append(children, protocol.UINode{Role: "Text", Name: "12:01"})
+			}
+			if twins.Load() == 1 {
+				children = append(children, save)
+			}
+			return protocol.UISnapshot{FocusedWindow: "123", Nodes: []protocol.UINode{{Role: "Window", Children: children}}}, nil
+		case "input":
+			return true, nil
+		default:
+			t.Error(req.Method)
+			return nil, nil
+		}
+	})
+	a := NewWindowsAdapter(client, protocol.EnvironmentRecipe{AppID: "demo"})
+	ctx := t.Context()
+	fp := protocol.NodeFingerprint{Role: "Button", Label: "Save"}
+	for _, tc := range []struct {
+		twins  int32
+		status protocol.ExecutionStatus
+	}{{0, protocol.ExecApplied}, {1, protocol.ExecStaleRef}} {
+		twins.Store(tc.twins)
+		reads.Store(0)
+		if _, err := a.InspectUI(ctx, 3, protocol.UIQuery{}); err != nil {
+			t.Fatal(err)
+		}
+		rep, err := a.PerformAction(ctx, 3, protocol.ActionRequest{Kind: protocol.ActionTap, Target: protocol.Selector{Ref: "@e2", Fingerprint: &fp}})
+		if err != nil || rep.Status != tc.status {
+			t.Fatal(tc, rep, err)
+		}
+	}
+}
