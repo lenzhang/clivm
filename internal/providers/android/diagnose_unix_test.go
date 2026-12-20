@@ -211,3 +211,49 @@ done
 		})
 	}
 }
+
+func TestEmulatorToldSDKRoot(t *testing.T) {
+	t.Setenv("CLIVM_ANDROID_SNAPSHOT", "")
+	t.Setenv("CLIVM_ANDROID_GPU", "")
+	t.Setenv("CLIVM_ANDROID_EMULATOR_ARGS", "")
+	home := t.TempDir()
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("ANDROID_SDK_ROOT", "")
+	t.Setenv("ANDROID_HOME", "")
+	t.Setenv("HOME", home)
+	// The emulator directory links to another volume, so the emulator
+	// cannot guess the SDK from its resolved path.
+	sdk := filepath.Join(home, "Library", "Android", "sdk")
+	volume := filepath.Join(t.TempDir(), "emulator")
+	env := filepath.Join(home, "env")
+	stub := "#!/bin/sh\necho \"root=$ANDROID_SDK_ROOT\" > '" + env + "'\nexit 3\n"
+	if err := os.MkdirAll(sdk, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(volume, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(volume, filepath.Join(sdk, "emulator")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(volume, "emulator"), []byte(stub), 0700); err != nil {
+		t.Fatal(err)
+	}
+	r := NewProvider("Pixel", 5566)
+	startFake(t, r, func(string) ([]byte, error) { return nil, errors.New("adb: device offline") })
+	for i, want := range []string{"root=" + sdk + "\n", "root=\n"} {
+		if i == 1 {
+			// An SDK named in the environment is left to the emulator.
+			t.Setenv("ANDROID_HOME", sdk)
+			if err := r.Start(t.Context(), "diag"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := r.VerifyRestoreBarrier(t.Context(), "diag"); err == nil || !strings.Contains(err.Error(), "exit status 3") {
+			t.Fatal(err)
+		}
+		if b, err := os.ReadFile(env); err != nil || string(b) != want {
+			t.Fatalf("%q %v, want %q", b, err, want)
+		}
+	}
+}
