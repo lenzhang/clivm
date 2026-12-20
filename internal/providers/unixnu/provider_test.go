@@ -906,7 +906,9 @@ func TestStartupErrorsIncludeLog(t *testing.T) {
 	}{
 		{"exit", `echo "qemu-system-aarch64: -device droidvm-gpu: 'droidvm-gpu' is not a valid device model name" >&2; exit 1`, 10 * time.Second,
 			[]string{"start qemu: VM process exited: exit status 1", "runtime.log:\nqemu-system-aarch64: -device droidvm-gpu"}},
-		{"silent", `echo "qemu-system-aarch64: warning: host does not support a requested feature" >&2; exec sleep 30`, 500 * time.Millisecond,
+		// The deadline leaves a loaded host time to start the script and
+		// write the warning the error must include.
+		{"silent", `echo "qemu-system-aarch64: warning: host does not support a requested feature" >&2; exec sleep 30`, 2 * time.Second,
 			[]string{"start qemu: QEMU monitor ", "did not answer within", "last error: ", "context deadline exceeded", "runtime.log:\nqemu-system-aarch64: warning"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
