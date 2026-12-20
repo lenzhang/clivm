@@ -3,14 +3,16 @@
 # usable without a person: no sleep, screen saver, lock or update prompts.
 # clivm template prepare runs it as root over SSH:
 #
-#   setup.sh SEED_DIR USER
+#   setup.sh SEED_DIR USER [TIME_ZONE]
 #
 # SEED_DIR holds clivm-macos-helper and, optionally, a password file used
-# to turn the screen lock off. The script can run again on a prepared guest.
+# to turn the screen lock off. TIME_ZONE is the host's, such as
+# Asia/Singapore. The script can run again on a prepared guest.
 set -eu
 
 seed=$1
 user=$2
+zone=${3:-}
 uid=$(id -u "$user")
 home=$(dscl . -read "/Users/$user" NFSHomeDirectory | awk '{print $2}')
 helper=/usr/local/bin/clivm-macos-helper
@@ -83,6 +85,19 @@ for key in AutomaticCheckEnabled AutomaticDownload CriticalUpdateInstall ConfigD
   defaults write /Library/Preferences/com.apple.SoftwareUpdate "$key" -bool false
 done
 defaults write /Library/Preferences/com.apple.commerce AutoUpdate -bool false
+
+# The host's time zone, so the menu bar clock in screenshots and the dates
+# an app shows read as they do on the host. Without location services the
+# guest would keep Cupertino's.
+case $zone in
+  "" | *..*) ;;
+  *)
+    if [ -f "/var/db/timezone/zoneinfo/$zone" ]; then
+      ln -sf "/var/db/timezone/zoneinfo/$zone" /etc/localtime
+      defaults write /Library/Preferences/com.apple.timezone.auto Active -bool false
+    fi
+    ;;
+esac
 
 # Spotlight indexing would use the CPU after every clone boots.
 mdutil -a -i off >/dev/null 2>&1 || true

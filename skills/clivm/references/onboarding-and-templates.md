@@ -53,8 +53,9 @@ A macOS template needs no staging or console. On an Apple silicon Mac with
 macOS 27 or later, `clivm template prepare --target macos --name macos
 --download` downloads the newest restore image this Mac supports (about
 25 GB, resumable, cached in `~/.clivm/cache`), installs it, creates a
-`clivm` user through guest provisioning, installs the guest helper over
-SSH and grants its TCC permissions in the powered-off disk. It then boots
+`clivm` user through guest provisioning, gives the guest the host's time
+zone, installs the guest helper over SSH and grants its TCC permissions in
+the powered-off disk. It then boots
 the template once so the helper clears what macOS shows on a first login,
 such as the screen capture confirmation and notification banners, and
 boots a clone to check it. The install takes about 3 minutes and the rest
