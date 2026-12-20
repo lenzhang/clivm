@@ -380,6 +380,19 @@ func (s *session) reset(ctx context.Context, req p.ResetRequest) (p.SessionInfo,
 		req.Scope = p.ResetDevice
 	}
 	err := s.provider.Reset(ctx, s.info.Identity.InstanceID, req.Scope)
+	if errors.Is(err, errors.ErrUnsupported) {
+		// A provider without app-level resets still has an adapter that can
+		// stop and launch the app. An unsupported scope leaves the session
+		// running instead of failing it.
+		if req.Scope != p.ResetProcess || s.info.AppID == "" {
+			return s.info, unsupported(fmt.Sprintf("%s does not support reset %s; the session is still running", s.info.Provider, req.Scope))
+		}
+		if err = s.device.StopApp(ctx, s.info.AppID); err == nil {
+			s.info.AppPID = 0
+			err = s.launchAndVerify(ctx, p.DeployRequest{})
+		}
+		return s.info, err
+	}
 	if err == nil {
 		err = s.restoreBarrier(ctx, p.DeployRequest{})
 	}
