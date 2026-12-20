@@ -152,25 +152,25 @@ func PrepareMacOS(ctx context.Context, spec PrepareSpec) (report *PrepareReport,
 	}()
 
 	var record *PreparedRecord
+	source := spec.Source
 	if spec.IPSW != "" {
-		say("Installing macOS from " + spec.IPSW + " (about 10 minutes)")
-		if err := installBundle(ctx, spec, say); err != nil {
+		installed, reused, err := installBundle(ctx, spec, say)
+		if err != nil {
 			return nil, err
 		}
+		if reused {
+			say("Using the macOS install in " + installed)
+		}
+		source = installed
 	} else {
 		if !IsVZBundle(spec.Source) {
 			return nil, fmt.Errorf("%s is not a VZ macOS bundle", spec.Source)
 		}
 		record = ReadPrepared(spec.Source)
-		say("Cloning " + spec.Source)
-		if err := os.MkdirAll(spec.Output, 0700); err != nil {
-			return nil, err
-		}
-		for _, name := range []string{BundleDisk, BundleAux, BundleModel, BundleIdentity} {
-			if err := exec.CommandContext(ctx, "/bin/cp", "-c", filepath.Join(spec.Source, name), filepath.Join(spec.Output, name)).Run(); err != nil {
-				return nil, fmt.Errorf("clone %s: %w", name, err)
-			}
-		}
+	}
+	say("Cloning " + source)
+	if err := cloneBundle(ctx, source, spec.Output); err != nil {
+		return nil, err
 	}
 	var provision *Provisioning
 	if record == nil {
@@ -261,7 +261,11 @@ func PrepareMacOS(ctx context.Context, spec PrepareSpec) (report *PrepareReport,
 	}
 	keep = true
 
-	report = &PrepareReport{Template: spec.Output, OSVersion: record.OSVersion, OSBuild: record.OSBuild, User: record.User, TCC: record.TCC}
+	report = &PrepareReport{Template: spec.Output, OSVersion: record.OSVersion, OSBuild: record.OSBuild, User: record.User, TCC: record.TCC,
+		Notes: map[string]string{}}
+	if spec.IPSW != "" {
+		report.Notes["install"] = source + " keeps the fresh install for the next prepare from this restore image. Delete it to free space"
+	}
 	say("Booting a clone of the template the way clivmd does")
 	shot := ""
 	if spec.DiagnosticsDir != "" {
@@ -275,7 +279,7 @@ func PrepareMacOS(ctx context.Context, spec PrepareSpec) (report *PrepareReport,
 			report.Screenshot = shot
 		}
 	} else {
-		report.Notes = map[string]string{"verify": verr.Error()}
+		report.Notes["verify"] = verr.Error()
 	}
 	if err := writeRecord(spec.Output, record); err != nil {
 		return report, err
@@ -318,20 +322,41 @@ func randomPassword() (string, error) {
 	return string(b), nil
 }
 
-func installBundle(ctx context.Context, spec PrepareSpec, say func(string)) error {
+// InstallsDir holds fresh macOS installs, one per restore image, next to
+// the templates. They never boot: prepare clones them, so a failed prepare
+// can run again without installing again.
+const InstallsDir = ".installs"
+
+const installedMarker = "installed"
+
+// installBundle installs the restore image once into the templates'
+// .installs directory and returns that bundle.
+func installBundle(ctx context.Context, spec PrepareSpec, say func(string)) (dir string, reused bool, err error) {
+	name := strings.TrimSuffix(filepath.Base(spec.IPSW), filepath.Ext(spec.IPSW))
 	gib := spec.DiskGiB
 	if gib == 0 {
 		gib = 64
 	}
-	cmd := exec.CommandContext(ctx, spec.Runner, "install", "--ipsw", spec.IPSW, "--bundle", spec.Output, "--disk-gib", strconv.Itoa(gib))
+	dir = filepath.Join(filepath.Dir(spec.Output), InstallsDir, fmt.Sprintf("%s-%dg", name, gib))
+	if _, err := os.Stat(filepath.Join(dir, installedMarker)); err == nil && IsVZBundle(dir) {
+		return dir, true, nil
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return "", false, err
+	}
+	if err := os.MkdirAll(filepath.Dir(dir), 0700); err != nil {
+		return "", false, err
+	}
+	say("Installing macOS from " + spec.IPSW + " (a few minutes)")
+	cmd := exec.CommandContext(ctx, spec.Runner, "install", "--ipsw", spec.IPSW, "--bundle", dir, "--disk-gib", strconv.Itoa(gib))
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.StdoutPipe()
 	if err != nil {
-		return err
+		return "", false, err
 	}
 	if err := cmd.Start(); err != nil {
-		return err
+		return "", false, err
 	}
 	scanner := bufio.NewScanner(out)
 	for scanner.Scan() {
@@ -350,7 +375,26 @@ func installBundle(ctx context.Context, spec PrepareSpec, say func(string)) erro
 		}
 	}
 	if err := cmd.Wait(); err != nil {
-		return fmt.Errorf("clivm-vz-runner install: %v%s", err, (&tail{buf: stderr.Bytes(), limit: 4096}).suffix())
+		os.RemoveAll(dir)
+		return "", false, fmt.Errorf("clivm-vz-runner install: %v%s", err, (&tail{buf: stderr.Bytes(), limit: 4096}).suffix())
+	}
+	return dir, false, os.WriteFile(filepath.Join(dir, installedMarker), []byte(spec.IPSW+"\n"), 0600)
+}
+
+// cloneBundle copies a bundle's four files with APFS clonefile, or plainly
+// across volumes.
+func cloneBundle(ctx context.Context, src, dst string) error {
+	if err := os.MkdirAll(dst, 0700); err != nil {
+		return err
+	}
+	for _, name := range []string{BundleDisk, BundleAux, BundleModel, BundleIdentity} {
+		from, to := filepath.Join(src, name), filepath.Join(dst, name)
+		if exec.CommandContext(ctx, "/bin/cp", "-c", from, to).Run() == nil {
+			continue
+		}
+		if out, err := exec.CommandContext(ctx, "/bin/cp", from, to).CombinedOutput(); err != nil {
+			return fmt.Errorf("copy %s: %w: %s", name, err, strings.TrimSpace(string(out)))
+		}
 	}
 	return nil
 }

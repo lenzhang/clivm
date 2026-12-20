@@ -99,3 +99,39 @@ func TestSSHAskpassOutlivesClose(t *testing.T) {
 		}
 	}
 }
+
+// A finished install is reused. One without its marker, from an install
+// that stopped partway, is installed again.
+func TestInstallBundleReusesFinishedInstall(t *testing.T) {
+	root := t.TempDir()
+	spec := PrepareSpec{IPSW: "/media/UniversalMac_27.3_26C62_Restore.ipsw", Output: filepath.Join(root, "macos"),
+		Runner: filepath.Join(root, "no-runner")}
+	dir := filepath.Join(root, InstallsDir, "UniversalMac_27.3_26C62_Restore-64g")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{BundleDisk, BundleAux, BundleModel, BundleIdentity} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	say := func(string) {}
+	if _, _, err := installBundle(t.Context(), spec, say); err == nil {
+		t.Fatal("an install without its marker was reused")
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatal("the unfinished install was kept", err)
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{BundleDisk, BundleAux, BundleModel, BundleIdentity, installedMarker} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, reused, err := installBundle(t.Context(), spec, say)
+	if err != nil || !reused || got != dir {
+		t.Fatal(got, reused, err)
+	}
+}
