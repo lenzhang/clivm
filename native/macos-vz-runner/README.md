@@ -21,8 +21,7 @@ codesign --force --sign - --entitlements clivm-vz.entitlements "$runner"
 `version` prints the command protocol and whether the binary has the
 entitlement. clivmd refuses a runner with an older protocol. `inspect-host`
 reports the VM limits and the newest restore image this Mac supports. It
-also says whether the host offers guest provisioning (macOS 27) and
-host-side screenshots.
+also says whether the host offers guest provisioning (macOS 27).
 
 ## Bundles
 
@@ -36,6 +35,7 @@ template.
 | `Aux.img` | Auxiliary storage (NVRAM) |
 | `HardwareModel.bin` | Hardware model from the restore image |
 | `MachineIdentifier.bin` | Machine identifier |
+| `MACAddress` | The network MAC address the bundle last ran with, written by clivmd |
 
 ```sh
 "$runner" install --ipsw UniversalMac_27.3_26C62_Restore.ipsw --bundle macos27 --disk-gib 64
@@ -71,7 +71,9 @@ To create the first user on a fresh install's first boot, pass
 host and guest.
 
 `--restore-state FILE` restores a saved VM instead of booting. Use it with
-the bundle that was saved with the state.
+the bundle that was saved with the state, and pass that VM's MAC address
+with `--mac`: Virtualization restores a state only into the same
+configuration. Without `--mac`, each run gets a random address.
 
 ## Control socket
 
@@ -81,12 +83,12 @@ and an optional `error`.
 | Request | Effect |
 | --- | --- |
 | `{"command":"status"}` | Report the state and MAC address |
-| `{"command":"screenshot","path":"f.png"}` | Write the display to a PNG and report its size |
 | `{"command":"pause"}` / `{"command":"resume"}` | Pause or resume the VM |
 | `{"command":"save-state","path":"s.vzvmsave"}` | Pause the VM and save it. The VM stays paused |
 | `{"command":"request-stop"}` | Ask the guest to shut down |
 | `{"command":"stop"}` | Stop the VM at once |
 
-`screenshot` reads the VM display from the host, so it works at the login
-window and needs no permission in the guest. If the host cannot provide
-screenshots, it replies with `"error":"unsupported"`.
+The runner does not read the display. Virtualization has no public way to
+capture a VM without a window, and its private screenshot call puts a
+headless macOS 27 VM into its error state. The guest helper captures the
+screen with ScreenCaptureKit instead.

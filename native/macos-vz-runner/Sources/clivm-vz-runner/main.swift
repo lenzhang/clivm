@@ -1,9 +1,6 @@
 import AppKit
-import CoreImage
 import Foundation
 import Security
-import ImageIO
-import UniformTypeIdentifiers
 import Virtualization
 
 struct Failure: LocalizedError {
@@ -90,7 +87,6 @@ func inspectHost() async {
         "max_memory_mib": VZVirtualMachineConfiguration.maximumAllowedMemorySize >> 20,
         "fetch_latest_supported": false,
         "guest_provisioning": provisioningSupported,
-        "screenshot": screenshotSupported,
     ]
     if supported {
         // This queries Apple's catalog only. Never download the restore payload.
@@ -112,10 +108,6 @@ func inspectHost() async {
 var provisioningSupported: Bool {
     if #available(macOS 27, *) { return true }
     return false
-}
-
-var screenshotSupported: Bool {
-    VZGraphicsDisplay.instancesRespond(to: screenshotSelector)
 }
 
 @MainActor
@@ -336,52 +328,6 @@ func pump(_ from: Int32, _ to: Int32) {
     shutdown(to, SHUT_WR)
 }
 
-let screenshotSelector = NSSelectorFromString("_takeScreenshotWithCompletionHandler:")
-
-func cgImage(_ object: AnyObject) throws -> CGImage {
-    if let image = object as? NSImage, let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
-        return cg
-    }
-    if let image = object as? CIImage, let cg = CIContext().createCGImage(image, from: image.extent) {
-        return cg
-    }
-    let type = CFGetTypeID(object)
-    if type == CGImage.typeID { return object as! CGImage }
-    if type == IOSurfaceGetTypeID() {
-        let image = CIImage(ioSurface: object as! IOSurfaceRef)
-        if let cg = CIContext().createCGImage(image, from: image.extent) { return cg }
-    }
-    throw Failure("Unexpected screenshot object \(String(describing: Swift.type(of: object)))")
-}
-
-/// Read the guest display through the framework's own screenshot call. It
-/// is not public API, so callers treat a failure as "unsupported".
-@MainActor
-func screenshot(_ vm: VZVirtualMachine, to path: String) async throws -> (Int, Int) {
-    guard let display = vm.graphicsDevices.first?.displays.first else { throw Failure("VM has no display") }
-    guard display.responds(to: screenshotSelector) else { throw Failure("unsupported: no VZ screenshot call on this macOS") }
-    let object = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Unchecked<AnyObject>, Error>) in
-        let done: @convention(block) (AnyObject?, AnyObject?) -> Void = { first, second in
-            if let error = first as? NSError ?? second as? NSError {
-                continuation.resume(throwing: error)
-            } else if let image = first ?? second {
-                continuation.resume(returning: Unchecked(value: image))
-            } else {
-                continuation.resume(throwing: Failure("Screenshot returned nothing"))
-            }
-        }
-        _ = display.perform(screenshotSelector, with: done)
-    }
-    let image = try cgImage(object.value)
-    let url = URL(fileURLWithPath: path) as CFURL
-    guard let destination = CGImageDestinationCreateWithURL(url, UTType.png.identifier as CFString, 1, nil) else {
-        throw Failure("Cannot write \(path)")
-    }
-    CGImageDestinationAddImage(destination, image, nil)
-    guard CGImageDestinationFinalize(destination) else { throw Failure("Cannot encode \(path)") }
-    return (image.width, image.height)
-}
-
 struct Request: Decodable {
     let command: String
     let path: String?
@@ -404,7 +350,7 @@ final class Controller {
         var reply: [String: Any] = [:]
         do {
             let request = try JSONDecoder().decode(Request.self, from: line)
-            let mutating = request.command != "status" && request.command != "screenshot"
+            let mutating = request.command != "status"
             guard !busy || !mutating else { throw Failure("VM busy") }
             if mutating { busy = true }
             defer { if mutating { busy = false } }
@@ -419,11 +365,6 @@ final class Controller {
                 try await vm.saveMachineStateTo(url: URL(fileURLWithPath: path))
             case "request-stop":
                 try vm.requestStop()
-            case "screenshot":
-                guard let path = request.path, !path.isEmpty else { throw Failure("Missing screenshot path") }
-                let (width, height) = try await screenshot(vm, to: path)
-                reply["width"] = width
-                reply["height"] = height
             case "stop":
                 stopping = true
                 do { try await vm.stop() } catch { stopping = false; throw error }
@@ -452,7 +393,13 @@ final class Controller {
     func serve(_ fd: Int32) async {
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         var buffer = Data()
-        while let chunk = await blocking({ try? file.read(upToCount: 4096) }), !chunk.isEmpty {
+        // read(2), not FileHandle.read(upToCount:), which waits for the
+        // whole count and would hold each request until the client closes.
+        while let chunk = await blocking({ () -> Data? in
+            var bytes = [UInt8](repeating: 0, count: 4096)
+            let n = read(fd, &bytes, bytes.count)
+            return n > 0 ? Data(bytes[..<n]) : nil
+        }) {
             buffer.append(chunk)
             while let end = buffer.firstIndex(of: 10) {
                 let response = await execute(buffer.prefix(upTo: end))
@@ -485,7 +432,8 @@ final class Controller {
                     group.leave()
                 }
             }
-            group.notify(queue: .global()) {
+            // Virtualization objects belong to the main thread.
+            group.notify(queue: .main) {
                 connection.close()
                 close(client)
             }
@@ -533,7 +481,19 @@ func run(_ args: Arguments) async throws {
         throw Failure("Machine identifier already in use")
     }
     guard let port = UInt32(args.flags["--guest-port"] ?? "7733"), port > 0 else { throw Failure("Invalid --guest-port") }
-    let config = try machine.configuration()
+    // The VM service of a run that just ended, such as the install, can
+    // hold the auxiliary storage lock for a few seconds after its process
+    // exits.
+    var config: VZVirtualMachineConfiguration
+    let deadline = Date().addingTimeInterval(30)
+    while true {
+        do {
+            config = try machine.configuration()
+            break
+        } catch where "\(error)".localizedCaseInsensitiveContains("lock") && Date() < deadline {
+            try await Task.sleep(for: .seconds(1))
+        }
+    }
     let controller = Controller(VZVirtualMachine(configuration: config), guestPort: port)
     controller.macAddress = (config.networkDevices.first?.macAddress.string) ?? ""
     let options = try startOptions(args)
