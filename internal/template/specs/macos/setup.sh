@@ -87,6 +87,11 @@ defaults write /Library/Preferences/com.apple.commerce AutoUpdate -bool false
 # Spotlight indexing would use the CPU after every clone boots.
 mdutil -a -i off >/dev/null 2>&1 || true
 
+# Desktop widgets (Calendar, Weather asking for location, Photos) would
+# share the screen with the app under test.
+as_user defaults write com.apple.WindowManager StandardHideWidgets -int 1 || true
+as_user defaults write com.apple.WindowManager StageManagerHideWidgets -int 1 || true
+
 # Start each session with no windows restored from the template.
 as_user defaults write com.apple.loginwindow TALLogoutSavesState -bool false || true
 as_user defaults write NSGlobalDomain NSQuitAlwaysKeepsWindows -bool false || true

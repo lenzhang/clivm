@@ -230,26 +230,24 @@ func PrepareMacOS(ctx context.Context, spec PrepareSpec) (report *PrepareReport,
 		return nil, fmt.Errorf("the helper did not answer on vsock port %d after setup: %w%s", GuestHelperPort, err, diag("helper"))
 	}
 	record.HelperVersion = version.Version
-	if out, err := ssh.run(ctx, nil, "sw_vers -productVersion; sw_vers -buildVersion"); err == nil {
-		if lines := strings.Fields(out); len(lines) == 2 {
-			record.OSVersion, record.OSBuild = lines[0], lines[1]
-		}
+	if out, err := ssh.run(ctx, nil, "sw_vers -productVersion; sw_vers -buildVersion"); err != nil {
+		say("Could not read the guest's macOS version: " + err.Error())
+	} else if lines := strings.Fields(out); len(lines) == 2 {
+		record.OSVersion, record.OSBuild = lines[0], lines[1]
 	}
-	say("Shutting the guest down")
-	_, _ = ssh.run(ctx, []byte(record.Password+"\n"), "sudo -S -p '' /sbin/shutdown -h now")
-	stopped, stop := context.WithTimeout(ctx, 3*time.Minute)
-	err = runner.Wait(stopped, prepareID)
-	stop()
-	if err != nil {
-		say("The guest did not power off in 3 minutes; stopping it")
-		_ = runner.Stop(ctx, prepareID)
-	}
+	powerOff(ctx, runner, ssh, record.Password, say)
 
 	say("Granting the helper's TCC permissions in the powered-off disk")
 	if err := GrantTCC(ctx, filepath.Join(spec.Output, BundleDisk), record.User, HelperPath, TCCServices); err != nil {
 		return nil, err
 	}
 	record.TCC = TCCServices
+
+	say("Booting the template once more so the helper clears first-login prompts")
+	cleared, err := settleTemplate(ctx, runner, spec, record, say)
+	if err != nil {
+		return nil, err
+	}
 	sum, err := fileSHA256(spec.Helper)
 	if err != nil {
 		return nil, err
@@ -266,6 +264,9 @@ func PrepareMacOS(ctx context.Context, spec PrepareSpec) (report *PrepareReport,
 	if spec.IPSW != "" {
 		report.Notes["install"] = source + " keeps the fresh install for the next prepare from this restore image. Delete it to free space"
 	}
+	if len(cleared) > 0 {
+		report.Notes["first-login"] = "the helper cleared: " + strings.Join(cleared, "; ")
+	}
 	say("Booting a clone of the template the way clivmd does")
 	shot := ""
 	if spec.DiagnosticsDir != "" {
@@ -280,12 +281,101 @@ func PrepareMacOS(ctx context.Context, spec PrepareSpec) (report *PrepareReport,
 		}
 	} else {
 		report.Notes["verify"] = verr.Error()
+		verr = fmt.Errorf("%s was built but failed its verification boot. It is kept for inspection and marked unverified; remove it before preparing again under that name: %w", spec.Output, verr)
 	}
 	if err := writeRecord(spec.Output, record); err != nil {
 		return report, err
 	}
 	report.Seconds = int(time.Since(start).Seconds())
 	return report, verr
+}
+
+// powerOff shuts the guest down from inside, which flushes its disk, and
+// waits for the VM to stop.
+func powerOff(ctx context.Context, runner *ProcessRunner, ssh *sshSession, password string, say func(string)) {
+	say("Shutting the guest down")
+	_, _ = ssh.run(ctx, []byte(password+"\n"), "sudo -S -p '' /sbin/shutdown -h now")
+	stopped, stop := context.WithTimeout(ctx, 3*time.Minute)
+	err := runner.Wait(stopped, prepareID)
+	stop()
+	if err != nil {
+		say("The guest did not power off in 3 minutes; stopping it")
+		_ = runner.Stop(ctx, prepareID)
+	}
+}
+
+// settleTemplate boots the template once with its permissions in place.
+// macOS shows a few things on the first login that only a person would
+// clear: the confirmation that the helper may capture the screen, and
+// banners such as App Background Activity that come back at every login
+// until closed. The helper clears them here, so clones start with a clear
+// screen. It returns what was cleared.
+func settleTemplate(ctx context.Context, runner *ProcessRunner, spec PrepareSpec, record *PreparedRecord, say func(string)) ([]string, error) {
+	bridge, err := runner.StartWithOptions(ctx, prepareID, spec.Output, VZStartOptions{})
+	if err != nil {
+		return nil, err
+	}
+	defer runner.Stop(context.WithoutCancel(ctx), prepareID)
+	diag := func(step string) string {
+		if spec.DiagnosticsDir == "" {
+			return ""
+		}
+		shot, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		data, err := GuestScreen(shot, bridge)
+		cancel()
+		if err != nil {
+			return ""
+		}
+		_ = os.MkdirAll(spec.DiagnosticsDir, 0700)
+		path := filepath.Join(spec.DiagnosticsDir, filepath.Base(spec.Output)+"-"+step+".png")
+		if os.WriteFile(path, data, 0600) != nil {
+			return ""
+		}
+		return "\n  screen: " + path
+	}
+	var reply barrierReply
+	deadline := time.Now().Add(4 * time.Minute)
+	for {
+		call, cancel := context.WithTimeout(ctx, time.Minute)
+		reply = barrierReply{}
+		err = bridge.Call(call, "POST", "/barrier", apple.BarrierBody(), &reply)
+		cancel()
+		if err == nil && reply.settled() {
+			break
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if time.Now().After(deadline) {
+			if err == nil {
+				err = errors.New(firstNonEmpty(reply.FailureReason, "the helper's barrier did not pass"))
+			}
+			return nil, fmt.Errorf("the template's first boot with its permissions: %w%s", err, diag("settle"))
+		}
+		time.Sleep(time.Second)
+	}
+	if reply.FailureReason != "" {
+		return nil, fmt.Errorf("the template's first boot with its permissions: %s%s", reply.FailureReason, diag("settle"))
+	}
+	cleared := reply.ClearedPrompts
+	// Banners arrive a few seconds into the login session.
+	for range 5 {
+		time.Sleep(2 * time.Second)
+		var more struct {
+			Cleared []string `json:"cleared"`
+		}
+		if err := bridge.Call(ctx, "POST", "/prompts/clear", nil, &more); err == nil {
+			cleared = append(cleared, more.Cleared...)
+		}
+	}
+	ip, err := waitForSSH(ctx, runner.MAC(prepareID), say)
+	if err != nil {
+		return nil, fmt.Errorf("%w%s", err, diag("settle-ssh"))
+	}
+	ssh := &sshSession{host: ip, user: record.User, password: record.Password}
+	defer ssh.close()
+	powerOff(ctx, runner, ssh, record.Password, say)
+	return cleared, nil
 }
 
 func writeRecord(dir string, r *PreparedRecord) error {
