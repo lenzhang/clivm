@@ -488,7 +488,7 @@ func openHarmonyConfigFromEnv(hdcPath string) harmonyprov.OpenHarmonyQEMUConfig 
 		}
 		return n
 	}
-	cfg.CPUs = number("CLIVM_OPENHARMONY_CPUS", 1, 256)
+	cfg.CPUs = number("CLIVM_OPENHARMONY_CPUS", 2, 256)
 	cfg.MemoryMiB = number("CLIVM_OPENHARMONY_MEMORY_MIB", 1024, 1<<20)
 	if v := strings.TrimSpace(os.Getenv("CLIVM_OPENHARMONY_BOOT_TIMEOUT")); v != "" {
 		// Accept a Go duration such as 10m, or whole seconds.

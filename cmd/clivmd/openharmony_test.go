@@ -82,7 +82,7 @@ func TestOpenHarmonyConfigFromEnv(t *testing.T) {
 		t.Fatal(c.BootTimeout)
 	}
 	// Invalid values keep the provider defaults.
-	for _, bad := range [][4]string{{"720", "0", "512", "5s"}, {"10x10", "-2", "8g", "soon"}, {"720x1280x2", "1000", "", "-1m"}} {
+	for _, bad := range [][4]string{{"720", "0", "512", "5s"}, {"10x10", "-2", "8g", "soon"}, {"720x1280x2", "1000", "", "-1m"}, {"", "1", "", ""}} {
 		set(bad[0], bad[1], bad[2], bad[3])
 		if c := openHarmonyConfigFromEnv(""); !unset(c) {
 			t.Fatalf("%q accepted: %+v", bad, c)
