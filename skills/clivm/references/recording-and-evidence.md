@@ -40,7 +40,9 @@ For a demo video, record at a higher rate, for example
 encoder while it runs, so its length is not limited. A slow capture repeats
 the previous frame rather than shortening the video. QEMU guests such as
 Windows are recorded from the virtual display, which includes the pointer
-and the UAC secure desktop. Without FFmpeg only the contact strip is written.
+and the UAC secure desktop. macOS guests are recorded from a screen stream
+in the guest, with the pointer, at up to 60 fps. Without FFmpeg only the
+contact strip is written.
 
 Check the video and strip for sensitive data before sharing. Report the
 failed step, expected and observed state, SQL consistency and relevant event

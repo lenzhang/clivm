@@ -444,14 +444,13 @@ func (r *VZProvider) screen(ctx context.Context, id string) ([]byte, error) {
 
 // GuestScreen asks the guest helper for a PNG of the screen.
 func GuestScreen(ctx context.Context, bridge apple.GuestBridge) ([]byte, error) {
-	var frame struct {
-		Data []byte `json:"data"`
+	capture := bridge.CaptureFrame
+	if providers.LatestFrame(ctx) {
+		capture = bridge.CaptureLatestFrame
 	}
-	if err := bridge.Call(ctx, "GET", "/frame", nil, &frame); err != nil {
+	frame, err := capture(ctx, 0)
+	if err != nil {
 		return nil, err
-	}
-	if len(frame.Data) == 0 {
-		return nil, errors.New("the guest helper returned an empty frame")
 	}
 	return frame.Data, nil
 }

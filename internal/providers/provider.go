@@ -68,6 +68,21 @@ type DisplayCapturer interface {
 	CaptureFrame(ctx context.Context, instanceID string) (data []byte, width, height int, err error)
 }
 
+type latestFrameKey struct{}
+
+// WithLatestFrame marks a capture that may return the newest frame the
+// display already has. A recorder polls again a frame later, so it need not
+// wait for a frame newer than its request, as a screenshot after input does.
+func WithLatestFrame(ctx context.Context) context.Context {
+	return context.WithValue(ctx, latestFrameKey{}, true)
+}
+
+// LatestFrame reports whether ctx came from WithLatestFrame.
+func LatestFrame(ctx context.Context) bool {
+	latest, _ := ctx.Value(latestFrameKey{}).(bool)
+	return latest
+}
+
 // ResetScoper is optional. A provider that resets only some scopes lists
 // them, so the daemon can refuse another scope before it ends shares and
 // recordings. Other providers return ErrUnsupported from Reset.

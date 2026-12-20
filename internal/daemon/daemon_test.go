@@ -642,14 +642,35 @@ func TestCanceledDeployDoesNotPassStability(t *testing.T) {
 
 type displayStub struct {
 	*runtimeStub
-	err error
+	err    error
+	latest *[]bool
 }
 
-func (d displayStub) CaptureFrame(_ context.Context, id string) ([]byte, int, int, error) {
+func (d displayStub) CaptureFrame(ctx context.Context, id string) ([]byte, int, int, error) {
 	if id != "vm" {
 		return nil, 0, 0, errors.New("wrong instance")
 	}
+	if d.latest != nil {
+		*d.latest = append(*d.latest, providers.LatestFrame(ctx))
+	}
 	return []byte("qmp"), 2, 1, d.err
+}
+
+// A recording may take the newest frame the display has. A screenshot,
+// often taken right after input, waits for one that shows it.
+func TestRecordingTakesLatestFrame(t *testing.T) {
+	var latest []bool
+	s := &session{provider: displayStub{runtimeStub: &runtimeStub{}, latest: &latest}, device: &devStub{}}
+	s.info.Identity = p.IdentityTuple{InstanceID: "vm", Epoch: 3}
+	if _, err := (recordingDevice{s}).CaptureFrame(t.Context(), 3); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.capture(t.Context(), 3); err != nil {
+		t.Fatal(err)
+	}
+	if len(latest) != 2 || !latest[0] || latest[1] {
+		t.Fatalf("latest-frame marks: %v", latest)
+	}
 }
 
 // Recording prefers the hypervisor display and falls back to the device.
@@ -660,7 +681,7 @@ func TestRecordingDisplaySource(t *testing.T) {
 		want     string
 	}{
 		{"hypervisor", displayStub{runtimeStub: &runtimeStub{}}, "qmp"},
-		{"unsupported", displayStub{&runtimeStub{}, errors.ErrUnsupported}, "\x01"},
+		{"unsupported", displayStub{runtimeStub: &runtimeStub{}, err: errors.ErrUnsupported}, "\x01"},
 		{"device", &runtimeStub{}, "\x01"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -678,7 +699,7 @@ func TestRecordingDisplaySource(t *testing.T) {
 			}
 		})
 	}
-	s := &session{provider: displayStub{&runtimeStub{}, errors.New("monitor busy")}, device: &devStub{}}
+	s := &session{provider: displayStub{runtimeStub: &runtimeStub{}, err: errors.New("monitor busy")}, device: &devStub{}}
 	s.info.Identity = p.IdentityTuple{InstanceID: "vm", Epoch: 3}
 	if _, err := (recordingDevice{s}).CaptureFrame(t.Context(), 3); err == nil {
 		t.Fatal("hid display error")

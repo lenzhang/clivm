@@ -672,6 +672,59 @@ func TestMacOSCaptureFrame(t *testing.T) {
 	}
 }
 
+// Helpers from protocol 4 send the image itself with its metadata in
+// headers. Older helpers ignore raw=1 and send JSON with base64.
+func TestGuestBridgeCaptureFrameRawAndJSON(t *testing.T) {
+	captured := time.Date(2026, 12, 21, 3, 4, 5, 678e6, time.UTC)
+	for _, raw := range []bool{true, false} {
+		bridge := macosGuest(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/frame" || r.URL.Query().Get("raw") != "1" {
+				http.Error(w, `{"error":"unexpected request"}`, 400)
+				return
+			}
+			if raw {
+				w.Header().Set("Content-Type", "image/png")
+				w.Header().Set("X-Clivm-Epoch", "9")
+				w.Header().Set("X-Clivm-Width", "2880")
+				w.Header().Set("X-Clivm-Height", "1800")
+				w.Header().Set("X-Clivm-Scale", "2")
+				w.Header().Set("X-Clivm-Captured", "2026-12-21T03:04:05.678Z")
+				w.Write([]byte("\x89PNG raw"))
+				return
+			}
+			fmt.Fprint(w, `{"epoch":9,"format":"png","width":2880,"height":1800,"scale":2,"data":"iVBORyByYXc=","captured":"2026-12-21T03:04:05.678Z"}`)
+		})
+		frame, err := bridge.CaptureFrame(t.Context(), 9)
+		if err != nil || string(frame.Data) != "\x89PNG raw" || frame.Format != "png" || frame.Epoch != 9 ||
+			frame.Width != 2880 || frame.Height != 1800 || frame.Scale != 2 || !frame.Captured.Equal(captured) {
+			t.Fatalf("raw=%v: %+v %v", raw, frame, err)
+		}
+		if _, err := bridge.CaptureFrame(t.Context(), 8); err == nil {
+			t.Fatalf("raw=%v: a frame for another epoch was accepted", raw)
+		}
+	}
+}
+
+// A recorder takes the newest frame without the wait after input.
+func TestGuestBridgeCaptureLatestFrame(t *testing.T) {
+	var fresh []string
+	bridge := macosGuest(t, func(w http.ResponseWriter, r *http.Request) {
+		fresh = append(fresh, r.URL.Query().Get("fresh"))
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("X-Clivm-Epoch", "1")
+		w.Write([]byte("png"))
+	})
+	if _, err := bridge.CaptureLatestFrame(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bridge.CaptureFrame(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if len(fresh) != 2 || fresh[0] != "0" || fresh[1] != "" {
+		t.Fatalf("fresh queries: %q", fresh)
+	}
+}
+
 // simctl terminate of an app that is not running, as Xcode 27 reports it.
 const notRunningText = `xcrun: exit status 3: An error was encountered processing the command (domain=NSPOSIXErrorDomain, code=3):
 Simulator device failed to terminate dev.demo.

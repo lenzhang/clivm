@@ -17,8 +17,8 @@ import (
 
 // TestLocalMacOSVZSession runs a macOS guest from a template that clivm
 // template prepare --target macos wrote, through the daemon. It deploys the
-// Verify Lab app, drives it, reads its database, resets it, and saves and
-// restores a snapshot. Set CLIVM_TEST_MACOS_VZ_TEMPLATE to the template,
+// Verify Lab app, drives it, reads its database, records it, resets it, and
+// saves and restores a snapshot. Set CLIVM_TEST_MACOS_VZ_TEMPLATE to the template,
 // CLIVM_TEST_MACOS_APP to CLIVMVerifyLabMac.app and CLIVM_VZ_RUNNER to a
 // signed clivm-vz-runner. The VM has no window.
 func TestLocalMacOSVZSession(t *testing.T) {
@@ -114,6 +114,23 @@ func TestLocalMacOSVZSession(t *testing.T) {
 	if img, err := png.DecodeConfig(bytes.NewReader(shot.Data)); err != nil || img.Width < 800 {
 		t.Fatalf("screenshot %dx%d: %v", img.Width, img.Height, err)
 	}
+
+	// The helper streams the screen, so a recording keeps its rate.
+	if _, err := c.RecordStart(ctx, sid, p.RecordStartRequest{FPS: 30}); err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		act(p.ActionRequest{Kind: p.ActionTap, Target: p.Selector{TestID: "btn_inc1"}})
+		time.Sleep(400 * time.Millisecond)
+	}
+	rec, err := c.RecordStop(ctx, sid, p.RecordStopRequest{MP4Path: filepath.Join(root, "demo.mp4"), StripPath: filepath.Join(root, "strip.png")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fps := float64(rec.Frames) * 1000 / float64(max(rec.DurationMS, 1)); rec.UniqueFrames < 4 || fps < 25 {
+		t.Fatalf("recording %+v: %.1f fps", rec, fps)
+	}
+	t.Logf("recorded %d frames, %d unique, in %d ms", rec.Frames, rec.UniqueFrames, rec.DurationMS)
 
 	if _, err := c.Reset(ctx, sid, p.ResetRequest{Scope: p.ResetProcess}); err != nil {
 		t.Fatal(err)

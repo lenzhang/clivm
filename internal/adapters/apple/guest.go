@@ -96,7 +96,38 @@ func (g GuestBridge) do(ctx context.Context, timeout time.Duration, method, path
 	if output == nil {
 		return nil
 	}
+	if raw, ok := output.(*rawReply); ok {
+		raw.Header = resp.Header
+		raw.Body, err = io.ReadAll(io.LimitReader(resp.Body, 256<<20))
+		return err
+	}
 	return json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(output)
+}
+
+// rawReply receives a reply as it came, for replies that need not be JSON.
+type rawReply struct {
+	Header http.Header
+	Body   []byte
+}
+
+// frame reads an image reply, whose metadata is in X-Clivm headers, or the
+// JSON frame of a helper older than protocol 4.
+func (r rawReply) frame() (*p.FramePacket, error) {
+	format, ok := strings.CutPrefix(r.Header.Get("Content-Type"), "image/")
+	if !ok {
+		var frame p.FramePacket
+		if err := json.Unmarshal(r.Body, &frame); err != nil {
+			return nil, fmt.Errorf("guest frame: %w", err)
+		}
+		return &frame, nil
+	}
+	frame := &p.FramePacket{Format: format, Data: r.Body}
+	frame.Epoch, _ = strconv.ParseUint(r.Header.Get("X-Clivm-Epoch"), 10, 64)
+	frame.Width, _ = strconv.Atoi(r.Header.Get("X-Clivm-Width"))
+	frame.Height, _ = strconv.Atoi(r.Header.Get("X-Clivm-Height"))
+	frame.Scale, _ = strconv.ParseFloat(r.Header.Get("X-Clivm-Scale"), 64)
+	frame.Captured, _ = time.Parse(time.RFC3339Nano, r.Header.Get("X-Clivm-Captured"))
+	return frame, nil
 }
 
 type AXNode struct {
@@ -124,15 +155,36 @@ func (g GuestBridge) Tree(ctx context.Context, pid int) (AXNode, error) {
 	return tree, err
 }
 
+// CaptureFrame asks for the image itself, without base64 and JSON. Helpers
+// before protocol 4 ignore raw=1 and answer with JSON.
 func (g GuestBridge) CaptureFrame(ctx context.Context, epoch uint64) (*p.FramePacket, error) {
-	var frame p.FramePacket
-	if err := g.Call(ctx, "GET", "/frame?epoch="+strconv.FormatUint(epoch, 10), nil, &frame); err != nil {
+	return g.captureFrame(ctx, epoch, false)
+}
+
+// CaptureLatestFrame takes the newest frame the helper has. After input,
+// CaptureFrame waits briefly for a frame that shows it. A recorder polls
+// again a frame later and need not.
+func (g GuestBridge) CaptureLatestFrame(ctx context.Context, epoch uint64) (*p.FramePacket, error) {
+	return g.captureFrame(ctx, epoch, true)
+}
+
+func (g GuestBridge) captureFrame(ctx context.Context, epoch uint64, latest bool) (*p.FramePacket, error) {
+	path := "/frame?raw=1&epoch=" + strconv.FormatUint(epoch, 10)
+	if latest {
+		path += "&fresh=0"
+	}
+	var reply rawReply
+	if err := g.do(ctx, 60*time.Second, "GET", path, nil, nil, -1, &reply); err != nil {
+		return nil, err
+	}
+	frame, err := reply.frame()
+	if err != nil {
 		return nil, err
 	}
 	if frame.Epoch != epoch || len(frame.Data) == 0 {
 		return nil, errors.New("invalid guest frame")
 	}
-	return &frame, nil
+	return frame, nil
 }
 
 // MeasureClock returns how far the guest clock is ahead of the host's, in
