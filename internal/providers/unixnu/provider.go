@@ -399,11 +399,14 @@ func (i *instance) waitReady(ctx context.Context, backend Backend) error {
 			return errors.Join(ctx.Err(), i.alive())
 		}
 		// An attempt the deadline cut short fails with a timeout of its
-		// own, so report the attempt before it.
-		if ctx.Err() != nil {
+		// own, so report the attempt before it. A dial compares the
+		// deadline with the clock and can time out a moment before the
+		// context's timer ends it.
+		if deadline, ok := ctx.Deadline(); ctx.Err() != nil || ok && !time.Now().Before(deadline) {
 			if last == nil {
 				last = err
 			}
+			<-ctx.Done()
 			return timedOut()
 		}
 		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ECONNREFUSED) {

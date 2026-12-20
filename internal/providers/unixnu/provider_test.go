@@ -906,7 +906,9 @@ func TestStartupErrorsIncludeLog(t *testing.T) {
 	}{
 		{"exit", `echo "qemu-system-aarch64: -device droidvm-gpu: 'droidvm-gpu' is not a valid device model name" >&2; exit 1`, 10 * time.Second,
 			[]string{"start qemu: VM process exited: exit status 1", "runtime.log:\nqemu-system-aarch64: -device droidvm-gpu"}},
-		{"silent", `echo "qemu-system-aarch64: warning: host does not support a requested feature" >&2; exec sleep 30`, 500 * time.Millisecond,
+		// The deadline leaves a loaded host time to start the script and
+		// write the warning the error must include.
+		{"silent", `echo "qemu-system-aarch64: warning: host does not support a requested feature" >&2; exec sleep 30`, 2 * time.Second,
 			[]string{"start qemu: QEMU monitor ", "did not answer within", "last error: ", "context deadline exceeded", "runtime.log:\nqemu-system-aarch64: warning"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -939,16 +941,29 @@ func TestStartupErrorsIncludeLog(t *testing.T) {
 	}
 }
 
+// lateTimer is a context whose deadline has passed but whose timer has not
+// fired yet, as happens on a busy host.
+type lateTimer struct {
+	context.Context
+	deadline time.Time
+}
+
+func (c lateTimer) Deadline() (time.Time, bool) { return c.deadline, true }
+
 // A monitor attempt that starts after the deadline fails with a timeout of
 // its own. waitReady still reports the deadline, not that dial error.
 func TestWaitReadyAfterDeadline(t *testing.T) {
-	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	passed, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer cancel()
-	i := &instance{paths: InstancePaths{SocketPath: filepath.Join(t.TempDir(), "qmp.sock")}}
-	err := i.waitReady(ctx, BackendQEMUHVF)
-	if err == nil || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "QEMU monitor ") ||
-		!strings.Contains(err.Error(), "did not answer within") {
-		t.Fatal(err)
+	late, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	for name, ctx := range map[string]context.Context{"passed": passed, "late timer": lateTimer{late, time.Now().Add(-time.Second)}} {
+		i := &instance{paths: InstancePaths{SocketPath: filepath.Join(t.TempDir(), "qmp.sock")}}
+		err := i.waitReady(ctx, BackendQEMUHVF)
+		if err == nil || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "QEMU monitor ") ||
+			!strings.Contains(err.Error(), "did not answer within") {
+			t.Fatal(name, err)
+		}
 	}
 }
 
