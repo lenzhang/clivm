@@ -2,11 +2,13 @@ import AppKit
 import ApplicationServices
 import Foundation
 
-let helperVersion = "0.4.0"
+let helperVersion = "0.5.0"
 /// Bumped when a route or field changes meaning. The host checks it.
 /// 3: POST /clock steps the clock by an offset the host measured, and a
 /// barrier with "clock": "host" leaves the clock to it.
-let protocolVersion = 3
+/// 4: GET /frame?raw=1 sends the image itself with its fields in headers,
+/// and fresh=0 takes the newest frame without waiting after input.
+let protocolVersion = 4
 
 func emit(_ object: [String: Any]) throws {
     let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
@@ -117,7 +119,20 @@ func barrier(_ body: BarrierBody) -> [String: Any] {
 struct CanaryBody: Decodable { var color: String }
 struct AppBody: Decodable { var app_id: String? }
 
+/// Routes that change the screen. A frame right after them waits for the
+/// change.
+let screenChangingRoutes: Set<String> = ["/input", "/launch", "/stop", "/deploy", "/reset", "/canary",
+                                         "/prompts/clear", "/barrier"]
+
 func route(_ request: HTTPRequest) throws -> HTTPResponse {
+    if request.method == "POST", screenChangingRoutes.contains(request.path) {
+        defer { ScreenStream.shared.noteInput() }
+        return try dispatch(request)
+    }
+    return try dispatch(request)
+}
+
+func dispatch(_ request: HTTPRequest) throws -> HTTPResponse {
     switch (request.method, request.path) {
     case ("GET", "/version"):
         let (onConsole, locked) = sessionState()
@@ -152,12 +167,35 @@ func route(_ request: HTTPRequest) throws -> HTTPResponse {
         return .json(Canary.shared.show(red: Double(rgb >> 16 & 255) / 255, green: Double(rgb >> 8 & 255) / 255,
                                         blue: Double(rgb & 255) / 255))
     case ("GET", "/frame"):
-        let (image, scale) = try captureScreen()
-        return .json([
-            "epoch": UInt64(request.query["epoch"] ?? "0") ?? 0, "format": "png", "width": image.width,
-            "height": image.height, "scale": scale, "data": try png(image).base64EncodedString(),
-            "captured": ISO8601DateFormatter().string(from: Date()),
+        let epoch = UInt64(request.query["epoch"] ?? "0") ?? 0
+        var frame: ScreenFrame
+        if request.query["source"] == "screenshot" {
+            let began = DispatchTime.now().uptimeNanoseconds
+            let (image, scale) = try captureScreen()
+            let data = try png(image)
+            frame = ScreenFrame(data: data, width: image.width, height: image.height, scale: scale, captured: Date(),
+                                encodeMS: Double(DispatchTime.now().uptimeNanoseconds - began) / 1e6, source: "screenshot")
+        } else {
+            let fresh = Double(request.query["fresh"] ?? "").map { $0 / 1000 }
+            frame = try ScreenStream.shared.frame(fresh: fresh)
+        }
+        let captured = ISO8601DateFormatter.withFractions.string(from: frame.captured)
+        let headers = [
+            "X-Clivm-Epoch": String(epoch), "X-Clivm-Width": String(frame.width), "X-Clivm-Height": String(frame.height),
+            "X-Clivm-Scale": String(frame.scale), "X-Clivm-Captured": captured, "X-Clivm-Source": frame.source,
+            "X-Clivm-Wait-Ms": String(format: "%.1f", frame.waitMS), "X-Clivm-Encode-Ms": String(format: "%.1f", frame.encodeMS),
+            "X-Clivm-Callbacks": String(ScreenStream.shared.callbackCount),
+        ]
+        // raw=1 sends the image itself, without base64 and JSON.
+        if request.query["raw"] == "1" {
+            return HTTPResponse(body: frame.data, contentType: "image/\(frame.format)", headers: headers)
+        }
+        var response = HTTPResponse.json([
+            "epoch": epoch, "format": frame.format, "width": frame.width, "height": frame.height, "scale": frame.scale,
+            "data": frame.data.base64EncodedString(), "captured": captured,
         ])
+        response.headers = headers
+        return response
     case ("GET", "/tree"):
         guard let pid = pid_t(request.query["pid"] ?? ""), pid > 0 else { throw HTTPError(400, "expected pid") }
         return .json(try applicationTree(pid: pid))

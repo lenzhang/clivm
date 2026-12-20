@@ -32,6 +32,7 @@ struct HTTPResponse {
     var status = 200
     var body = Data()
     var contentType = "application/json"
+    var headers: [String: String] = [:]
 
     static func json(_ value: Any, status: Int = 200) -> HTTPResponse {
         let data = (try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .fragmentsAllowed])) ?? Data("{}".utf8)
@@ -187,7 +188,11 @@ final class Connection {
         let reason = [200: "OK", 400: "Bad Request", 404: "Not Found", 409: "Conflict", 413: "Payload Too Large",
                       431: "Request Header Fields Too Large", 500: "Internal Server Error", 501: "Not Implemented",
                       503: "Service Unavailable"][response.status] ?? "Error"
-        var data = Data("HTTP/1.1 \(response.status) \(reason)\r\nContent-Type: \(response.contentType)\r\nContent-Length: \(response.body.count)\r\nConnection: close\r\n\r\n".utf8)
+        var head = "HTTP/1.1 \(response.status) \(reason)\r\nContent-Type: \(response.contentType)\r\nContent-Length: \(response.body.count)\r\nConnection: close\r\n"
+        for (name, value) in response.headers.sorted(by: { $0.key < $1.key }) {
+            head += "\(name): \(value)\r\n"
+        }
+        var data = Data((head + "\r\n").utf8)
         data.append(response.body)
         data.withUnsafeBytes { raw in
             var offset = 0
