@@ -26,6 +26,13 @@ import (
 
 func labServer(t *testing.T, profile string) (*windows.Client, apple.GuestBridge, string) {
 	t.Helper()
+	_, c, g, path := labApp(t, profile)
+	return c, g, path
+}
+
+// labApp is labServer that also returns the app behind it.
+func labApp(t *testing.T, profile string) (*app, *windows.Client, apple.GuestBridge, string) {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "state.json")
 	a, err := newApp(path, profile)
 	check(t, err)
@@ -35,7 +42,7 @@ func labServer(t *testing.T, profile string) (*windows.Client, apple.GuestBridge
 	go func() { done <- a.serve(listener) }()
 	t.Cleanup(func() { listener.Close(); <-done })
 	addr := listener.Addr().String()
-	return &windows.Client{Address: addr}, apple.GuestBridge{Dial: func(ctx context.Context) (net.Conn, error) {
+	return a, &windows.Client{Address: addr}, apple.GuestBridge{Dial: func(ctx context.Context) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp4", addr)
 	}}, path
 }
@@ -147,7 +154,7 @@ func TestVerifyLabProtocols(t *testing.T) {
 }
 
 func TestRecording(t *testing.T) {
-	c, g, _ := labServer(t, "mobile")
+	a, c, g, _ := labApp(t, "mobile")
 	ctx := t.Context()
 	var result struct{ Frames, FPS int }
 	check(t, g.Call(ctx, "POST", "/record/start", nil, &result))
@@ -155,7 +162,16 @@ func TestRecording(t *testing.T) {
 		t.Fatal(result)
 	}
 	check(t, g.InjectRemoteInput(ctx, p.RemoteInputEvent{Kind: "text", Text: "test typing animation"}))
-	time.Sleep(650 * time.Millisecond)
+	// Frames come at 15 fps at most. Under the race detector on a busy CI
+	// runner, rendering and encoding one can take longer than a tick.
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
+		a.rec.mu.Lock()
+		frames := len(a.rec.frames)
+		a.rec.mu.Unlock()
+		if frames >= 2 {
+			break
+		}
+	}
 	check(t, g.Call(ctx, "POST", "/record/stop", nil, &result))
 	if result.Frames < 2 {
 		t.Fatal(result)
