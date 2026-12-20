@@ -133,7 +133,7 @@ func (w *WDAClient) request(ctx context.Context, method, path string, body any) 
 	var result wdaResponse
 	u, err := url.Parse(w.BaseURL)
 	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.User != nil {
-		return result, errors.New("expected http://127.0.0.1:<port>")
+		return result, fmt.Errorf("WebDriverAgent URL %q: expected http://127.0.0.1:<port>", w.BaseURL)
 	}
 	var reader io.Reader
 	if body != nil {
@@ -177,11 +177,13 @@ func (w *WDAClient) request(ctx context.Context, method, path string, body any) 
 		resp.StatusCode == 400 && string(result.Value) == `"unknownRoute"`) {
 		return result, errors.ErrUnsupported
 	}
+	// Name the route and status: another service on the port answers with
+	// a body such as "404 page not found", which is not WebDriverAgent JSON.
 	if err != nil {
-		return result, err
+		return result, fmt.Errorf("WDA %s %s: %s, not a WebDriverAgent reply: %q", method, path, resp.Status, data[:min(len(data), 120)])
 	}
 	if resp.StatusCode/100 != 2 || result.Status != 0 {
-		return result, fmt.Errorf("WDA %s: %s", resp.Status, result.Value)
+		return result, fmt.Errorf("WDA %s %s: %s: %s", method, path, resp.Status, result.Value)
 	}
 	return result, nil
 }

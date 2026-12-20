@@ -257,9 +257,13 @@ func TestWaitForWDAReportsLastError(t *testing.T) {
 	defer busy.Close()
 	closed := httptest.NewServer(http.NotFoundHandler())
 	closed.Close()
+	other := httptest.NewServer(http.NotFoundHandler())
+	defer other.Close()
 	for _, tc := range []struct{ url, want string }{
 		{busy.URL, `last error: /status replied {"ready":false} without ready=true`},
 		{closed.URL, "last error: Get \"" + closed.URL + "/status\""},
+		{other.URL, `last error: WDA GET /status: 404 Not Found, not a WebDriverAgent reply: "404 page not found\n"`},
+		{"http://localhost:8100", `last error: WebDriverAgent URL "http://localhost:8100": expected http://127.0.0.1:<port>`},
 	} {
 		s := Simulator{WDA: &WDAClient{BaseURL: tc.url}}
 		if err := s.WaitForWDA(t.Context()); err != nil {
