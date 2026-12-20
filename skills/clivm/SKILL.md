@@ -73,7 +73,8 @@ Confirm the target and app match the task.
 - Run `clivm up --snapshot app-v1.2` or set `snapshot: app-v1.2` in `clivm.yaml`
   to use the pre-installed app directly. Each session gets a fresh CoW clone
   or qcow2 overlay and runs the Restore Barrier. Concurrent sessions leave
-  the saved snapshot unchanged.
+  the saved snapshot unchanged. A macOS snapshot, clones included, runs in
+  one session at a time; `clivm up` answers `host_busy` while another runs it.
 - For an upgrade test, run `clivm up --snapshot app-v1.2 --artifact build/new.hap`.
   Check the running build with `clivm proc` before testing.
 - Use `clivm snapshot clone app-v1.2 app-v1.2-experiment` for a local zero-copy

@@ -733,6 +733,51 @@ func TestUnavailableProviderFallsThrough(t *testing.T) {
 	}
 }
 
+// busyStub refuses to make an instance while another session holds what it
+// needs, or starts one that it then cannot run.
+type busyStub struct {
+	*runtimeStub
+	inCreate bool
+}
+
+func (b busyStub) Create(ctx context.Context, s providers.InstanceSpec) (*providers.InstanceHandle, error) {
+	if b.inCreate {
+		return nil, providers.Busy("the snapshot runs in another session")
+	}
+	return b.runtimeStub.Create(ctx, s)
+}
+
+func (b busyStub) Start(context.Context, string) error {
+	return providers.Busy("two VMs run already")
+}
+
+func (b busyStub) Destroy(ctx context.Context, id string) error {
+	b.destroyed.Add(1)
+	return errors.New("unknown instance")
+}
+
+// A start held up by other sessions is a conflict, and a refused Create
+// leaves no cleanup error behind.
+func TestUpBusy(t *testing.T) {
+	for _, inCreate := range []bool{true, false} {
+		rt := &runtimeStub{}
+		reg := Registry{}
+		reg.Register(func() providers.RuntimeProvider { return busyStub{rt, inCreate} }, func(context.Context, *providers.InstanceHandle) (adapters.DeviceAdapter, error) {
+			return &devStub{}, nil
+		}, nil)
+		d := New(reg)
+		_, err := d.Up(t.Context(), p.UpRequest{Target: p.TargetIOS})
+		var api *apiError
+		if !errors.As(err, &api) || api.status != 409 || api.code != "host_busy" {
+			t.Fatal(inCreate, err)
+		}
+		if strings.Contains(err.Error(), "unknown instance") != !inCreate || rt.destroyed.Load() == 0 {
+			t.Fatal(inCreate, err, rt.destroyed.Load())
+		}
+		d.Close()
+	}
+}
+
 // appResetStub is a provider that resets only the whole device, like the
 // QEMU and HarmonyOS providers.
 type appResetStub struct{ *runtimeStub }

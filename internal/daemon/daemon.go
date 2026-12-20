@@ -76,10 +76,12 @@ type session struct {
 	recorder          *vision.SessionRecorder
 	network           sessionNetwork
 	launchScreenshots []string
-	ctx               context.Context
-	cancel            context.CancelFunc
-	done              chan struct{}
-	err               error
+	// created is set once the provider returns a handle to destroy.
+	created bool
+	ctx     context.Context
+	cancel  context.CancelFunc
+	done    chan struct{}
+	err     error
 }
 
 func New(registry Registry) *Daemon {
@@ -225,7 +227,16 @@ func (d *Daemon) Up(parent context.Context, req p.UpRequest) (p.SessionInfo, err
 			WaitStableMS: req.WaitStableMS, WaitForeground: req.WaitForeground, WaitVisible: req.WaitVisible,
 		}
 		if err = s.allocate(ctx, spec, f, startup); err != nil {
-			return p.SessionInfo{}, errors.Join(err, s.destroy())
+			if errors.Is(err, providers.ErrBusy) {
+				err = &apiError{409, "host_busy", err.Error()}
+			}
+			cleanup := s.destroy()
+			if !s.created {
+				// Without a handle there is seldom anything to destroy, and
+				// the attempt reports only an unknown instance.
+				cleanup = nil
+			}
+			return p.SessionInfo{}, errors.Join(err, cleanup)
 		}
 		if s.info.AppBuildID == "" && recipe.ArtifactPath == "" {
 			s.info.AppBuildID = snap.AppBuildID
@@ -252,6 +263,7 @@ func (d *Daemon) Up(parent context.Context, req p.UpRequest) (p.SessionInfo, err
 
 func (s *session) allocate(ctx context.Context, spec providers.InstanceSpec, f factories, startup p.DeployRequest) error {
 	handle, err := s.provider.Create(ctx, spec)
+	s.created = handle != nil
 	if handle != nil && handle.InstanceID != "" {
 		s.info.Identity.InstanceID = handle.InstanceID
 	}

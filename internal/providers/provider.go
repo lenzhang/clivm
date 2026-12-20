@@ -2,9 +2,22 @@ package providers
 
 import (
 	"context"
+	"errors"
 
 	"clivm/internal/protocol"
 )
+
+// ErrBusy matches a start that other sessions hold up. It succeeds once one
+// of them ends.
+var ErrBusy = errors.New("held by another session")
+
+// Busy returns an error that reads msg and matches ErrBusy.
+func Busy(msg string) error { return busyError(msg) }
+
+type busyError string
+
+func (e busyError) Error() string      { return string(e) }
+func (busyError) Is(target error) bool { return target == ErrBusy }
 
 // InstanceSpec specifies how a RuntimeProvider allocates or clones a target instance.
 type InstanceSpec struct {

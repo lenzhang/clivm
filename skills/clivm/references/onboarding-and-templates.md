@@ -164,6 +164,14 @@ clivm up --snapshot app-v1.2 --artifact build/new.hap
 
 Each session writes to its own copy-on-write (CoW) clone or qcow2 overlay.
 Multiple sessions can run concurrently without modifying the saved snapshot.
+macOS is the exception: a macOS snapshot saves the running VM, and a restore
+brings back that VM with its machine identity. macOS runs one copy of it at
+a time, so while one session runs a macOS snapshot or a clone of it, another
+`clivm up --snapshot` answers `host_busy` at once. Run it after `clivm down`,
+or start the second session from the template and deploy the app. The first
+restore after clivmd starts checks the snapshot's SHA-256 digests, about 40
+seconds for a 64 GB disk; later restores reuse them while the files stay
+unchanged.
 After the Restore Barrier completes, check `clivm capabilities` and `clivm proc`,
 then read fresh UI refs. Use explicit session IDs when switching between runs.
 
