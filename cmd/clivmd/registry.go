@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -352,8 +351,10 @@ func buildTieredRegistry(shareMgr *share.Manager, cfg unixnu.Config, tiers stora
 	return reg
 }
 
-// DevEco does not expose QMP. Reconnect only this emulator and require
-// changing guest pixels, as required by HarmonyProvider's restore barrier.
+// DevEco does not expose QMP or a guest helper that could paint a marker.
+// Reconnect only this emulator, then require a fresh uitest capture that
+// decodes and is not one flat color, as HarmonyProvider's restore barrier
+// requires. Pixels need not change: an idle home screen is static.
 func probeDevEcoGuest(ctx context.Context, h harmonyprov.HDC) (bool, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -364,18 +365,21 @@ func probeDevEcoGuest(ctx context.Context, h harmonyprov.HDC) (bool, bool, error
 	if err != nil {
 		return false, false, err
 	}
-	var last []byte
+	var last error
 	for {
 		frame, err := a.CaptureFrame(ctx, 0)
 		if err == nil {
-			if last != nil && !bytes.Equal(frame.Data, last) {
+			if err = harmonyprov.CheckCanaryFrame(frame.Data); err == nil {
 				return true, true, nil
 			}
-			last = frame.Data
+		}
+		// A capture cut short by the deadline says nothing about the display.
+		if ctx.Err() == nil || last == nil {
+			last = err
 		}
 		select {
 		case <-ctx.Done():
-			return true, false, errors.Join(errors.New("DevEco display did not change"), ctx.Err(), err)
+			return true, false, fmt.Errorf("DevEco graphics canary: no usable uitest screenCap frame: %w, last capture: %v", ctx.Err(), last)
 		case <-time.After(300 * time.Millisecond):
 		}
 	}

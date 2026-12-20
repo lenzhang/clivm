@@ -2,9 +2,11 @@
 package harmony
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"image/png"
 	"io"
 	"net"
 	"os"
@@ -119,8 +121,35 @@ type Config struct {
 	Tools                   Tools
 	Name, Target, ImageRoot string
 	// A guest-specific implementation must reset stale connections and
-	// check a changing frame. A static screenshot is insufficient.
+	// capture a fresh guest frame that passes CheckCanaryFrame. The frame
+	// need not change: an idle home screen is static.
 	VerifyGuest func(context.Context, HDC) (network, graphics bool, err error)
+}
+
+// CheckCanaryFrame reports why a captured PNG does not show a working
+// display: it does not decode, or every pixel has the same color, as on a
+// black screen or an unpainted framebuffer. Channels within 8 of the first
+// pixel (out of 255) count as the same color.
+func CheckCanaryFrame(data []byte) error {
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return fmt.Errorf("undecodable frame: %w", err)
+	}
+	r := img.Bounds()
+	if r.Empty() {
+		return errors.New("empty frame")
+	}
+	r0, g0, b0, a0 := img.At(r.Min.X, r.Min.Y).RGBA()
+	far := func(a, b uint32) bool { return a > b+8*0x101 || b > a+8*0x101 }
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		for x := r.Min.X; x < r.Max.X; x++ {
+			r1, g1, b1, a1 := img.At(x, y).RGBA()
+			if far(r1, r0) || far(g1, g0) || far(b1, b0) || far(a1, a0) {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("blank %dx%d frame: every pixel is #%02x%02x%02x", r.Dx(), r.Dy(), r0>>8, g0>>8, b0>>8)
 }
 
 type HarmonyProvider struct {

@@ -1,8 +1,13 @@
 package harmony
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -364,5 +369,33 @@ esac
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestCheckCanaryFrame(t *testing.T) {
+	encode := func(paint func(*image.NRGBA)) []byte {
+		img := image.NewNRGBA(image.Rect(0, 0, 8, 8))
+		draw.Draw(img, img.Rect, image.NewUniform(color.NRGBA{20, 20, 20, 255}), image.Point{}, draw.Src)
+		paint(img)
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, img); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	for _, tc := range []struct {
+		name  string
+		data  []byte
+		blank bool
+	}{
+		{"one bright pixel", encode(func(img *image.NRGBA) { img.Set(7, 7, color.NRGBA{200, 200, 200, 255}) }), false},
+		{"flat", encode(func(*image.NRGBA) {}), true},
+		{"noise within tolerance", encode(func(img *image.NRGBA) { img.Set(3, 3, color.NRGBA{28, 12, 20, 255}) }), true},
+		{"transparent", encode(func(img *image.NRGBA) { draw.Draw(img, img.Rect, image.Transparent, image.Point{}, draw.Src) }), true},
+		{"not a PNG", []byte("garbage"), true},
+	} {
+		if err := CheckCanaryFrame(tc.data); (err != nil) != tc.blank {
+			t.Errorf("%s: %v", tc.name, err)
+		}
 	}
 }
