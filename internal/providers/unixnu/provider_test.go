@@ -138,10 +138,14 @@ func TestBuildCrosvmArgs(t *testing.T) {
 
 func TestInvalidArgs(t *testing.T) {
 	for _, c := range []Config{{Backend: BackendCrosvmKVM}, {Backend: BackendQEMUHVF, EnableKSM: true},
-		{Backend: BackendQEMUKVM, GPU: "bad"}, {Backend: BackendQEMUHVF, CPUs: -1}} {
+		{Backend: BackendQEMUKVM, GPU: "bad"}, {Backend: BackendQEMUHVF, CPUs: -1}, {Backend: BackendQEMUHVF, GPU: "droidvm-gpu"}} {
 		if _, err := BuildQEMUArgs(c, paths()); err == nil {
 			t.Fatal(c)
 		}
+	}
+	// DroidVM's crosvm accepts its own GPU name.
+	if a, err := BuildCrosvmArgs(Config{Backend: BackendCrosvmGunyah, GPU: "droidvm-gpu"}, paths()); err != nil || !slices.Contains(a, "--gpu") {
+		t.Fatal(a, err)
 	}
 	x := paths()
 	x.ControlPort = x.AppBridgePort

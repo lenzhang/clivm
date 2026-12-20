@@ -76,7 +76,7 @@ type Config struct {
 	Template                         TemplateBundle // explicit paths override directory discovery
 	CPUs, MemoryMiB                  int
 	EnableKSM                        bool
-	GPU                              string // virtio-gpu (default), droidvm-gpu or ramfb
+	GPU                              string // virtio-gpu (default), ramfb or, with crosvm only, droidvm-gpu
 	CPUAffinity                      bool   // pin each Gunyah vCPU to the same numbered pCPU
 	GuestHelperPort, GuestBridgePort int
 	// CrosvmNet selects a host-managed --net device (e.g. tap-name=tap0).

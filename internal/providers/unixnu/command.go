@@ -34,9 +34,14 @@ func (c Config) validate(i InstancePaths) error {
 		return errors.New("invalid vCPU count or memory size")
 	}
 	switch c.GPU {
-	case "virtio-gpu", "droidvm-gpu", "ramfb":
+	case "virtio-gpu", "ramfb":
+	case "droidvm-gpu":
+		// QEMU has no device of that name and would exit at startup.
+		if c.Backend.qemu() {
+			return errors.New("GPU droidvm-gpu requires a crosvm backend: QEMU supports virtio-gpu or ramfb")
+		}
 	default:
-		return fmt.Errorf("unknown GPU %q", c.GPU)
+		return fmt.Errorf("unknown GPU %q: use virtio-gpu, ramfb or, with crosvm, droidvm-gpu", c.GPU)
 	}
 	if c.EnableKSM && c.Backend != BackendQEMUKVM {
 		return errors.New("KSM requires qemu-kvm")
