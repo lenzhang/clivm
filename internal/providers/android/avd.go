@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -35,26 +36,18 @@ func EmulatorArgsWithSnapshot(name string, port int, snapshot string) ([]string,
 }
 
 func EmulatorArgsForInstance(name string, port int, snapshot string, readOnly bool) ([]string, error) {
-	if !avdName.MatchString(name) || port < 5554 || port > 5682 || port%2 != 0 {
-		return nil, errors.New("expected AVD name and even console port 5554..5682")
-	}
-	args := []string{"-avd", name, "-no-window", "-no-audio"}
-	if readOnly {
-		args = append(args, "-read-only")
-	}
-	if snapshot == "" {
-		args = append(args, "-no-snapshot")
-	} else {
-		if !avdName.MatchString(snapshot) {
-			return nil, errors.New("invalid snapshot name")
-		}
-		args = append(args, "-snapshot", snapshot, "-no-snapshot-save")
-	}
-	return append(args, "-gpu", "swiftshader_indirect", "-no-boot-anim", "-port", strconv.Itoa(port)), nil
+	return EmulatorCommand(name, port, EmulatorOptions{Snapshot: snapshot, ReadOnly: readOnly})
 }
 
 type Provider struct {
 	Snapshot string
+	// GPU is the -gpu mode, DefaultGPU when empty (CLIVM_ANDROID_GPU).
+	GPU string
+	// ExtraArgs follow the emulator options CLIVM sets
+	// (CLIVM_ANDROID_EMULATOR_ARGS).
+	ExtraArgs []string
+	// envErr reports a CLIVM_ANDROID_EMULATOR_ARGS value that does not parse.
+	envErr   error
 	warmBoot bool
 	readOnly bool
 	mu       sync.Mutex
@@ -70,7 +63,19 @@ type Provider struct {
 var _ providers.RuntimeProvider = (*Provider)(nil)
 
 func NewProvider(name string, port int) *Provider {
-	return &Provider{name: name, port: port, Snapshot: os.Getenv("CLIVM_ANDROID_SNAPSHOT")}
+	r := &Provider{name: name, port: port, Snapshot: os.Getenv("CLIVM_ANDROID_SNAPSHOT"), GPU: strings.TrimSpace(os.Getenv("CLIVM_ANDROID_GPU"))}
+	var err error
+	if r.ExtraArgs, err = SplitArgs(os.Getenv("CLIVM_ANDROID_EMULATOR_ARGS")); err != nil {
+		r.envErr = fmt.Errorf("CLIVM_ANDROID_EMULATOR_ARGS: %w", err)
+	}
+	return r
+}
+
+func (r *Provider) emulatorArgs() ([]string, error) {
+	if r.envErr != nil {
+		return nil, r.envErr
+	}
+	return EmulatorCommand(r.name, r.port, EmulatorOptions{Snapshot: r.Snapshot, ReadOnly: r.readOnly, GPU: r.GPU, ExtraArgs: r.ExtraArgs})
 }
 
 func (*Provider) Name() string { return "android-avd" }
@@ -89,7 +94,7 @@ func (r *Provider) Create(ctx context.Context, s providers.InstanceSpec) (*provi
 	if r.id != "" || s.InstanceID == "" {
 		return nil, errors.New("missing ID or AVD already allocated")
 	}
-	if _, err := EmulatorArgsWithSnapshot(r.name, r.port, r.Snapshot); err != nil {
+	if _, err := r.emulatorArgs(); err != nil {
 		return nil, err
 	}
 	serial := fmt.Sprintf("emulator-%d", r.port)
@@ -149,7 +154,7 @@ func (r *Provider) Start(ctx context.Context, id string) error {
 			return errors.New("AVD already started")
 		}
 	}
-	args, err := EmulatorArgsForInstance(r.name, r.port, r.Snapshot, r.readOnly)
+	args, err := r.emulatorArgs()
 	if err != nil {
 		return err
 	}

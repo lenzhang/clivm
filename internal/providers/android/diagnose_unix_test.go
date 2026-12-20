@@ -120,3 +120,25 @@ func TestEmulatorStartFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestEmulatorOptionsReachProcess(t *testing.T) {
+	t.Setenv("CLIVM_ANDROID_SNAPSHOT", "")
+	t.Setenv("CLIVM_ANDROID_GPU", "lavapipe")
+	t.Setenv("CLIVM_ANDROID_EMULATOR_ARGS", `-memory 4096 -prop "persist.sys.timezone=Asia/Shanghai"`)
+	dir := fakeSDK(t, "")
+	argv := filepath.Join(dir, "argv")
+	stub := "#!/bin/sh\nfor a in \"$@\"; do echo \"$a\"; done > '" + argv + "'\nexit 2\n"
+	if err := os.WriteFile(filepath.Join(dir, "emulator"), []byte(stub), 0700); err != nil {
+		t.Fatal(err)
+	}
+	r := NewProvider("Pixel", 5562)
+	startFake(t, r, func(string) ([]byte, error) { return []byte("0"), nil })
+	if _, err := r.VerifyRestoreBarrier(t.Context(), "diag"); err == nil || !strings.Contains(err.Error(), "exit status 2") {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(argv)
+	want := "-avd\nPixel\n-no-window\n-no-audio\n-no-snapshot\n-gpu\nlavapipe\n-no-boot-anim\n-port\n5562\n-memory\n4096\n-prop\npersist.sys.timezone=Asia/Shanghai\n"
+	if err != nil || string(b) != want {
+		t.Fatalf("%q %v", b, err)
+	}
+}
