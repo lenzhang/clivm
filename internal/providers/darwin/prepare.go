@@ -529,7 +529,7 @@ func installHelper(ctx context.Context, ssh *sshSession, spec PrepareSpec) error
 	if _, err := ssh.run(ctx, []byte(ssh.password), "umask 077; cat > "+seed+"/password"); err != nil {
 		return err
 	}
-	out, err := ssh.run(ctx, []byte(ssh.password+"\n"), fmt.Sprintf("sudo -S -p '' /bin/sh %s/setup.sh %s %s; status=$?; rm -rf %s; exit $status", seed, seed, ssh.user, seed))
+	out, err := ssh.run(ctx, []byte(ssh.password+"\n"), fmt.Sprintf("sudo -S -p '' /bin/sh %s/setup.sh %s %s; rc=$?; rm -rf %s; exit $rc", seed, seed, ssh.user, seed))
 	if err != nil {
 		return fmt.Errorf("setup.sh failed: %w", err)
 	}
