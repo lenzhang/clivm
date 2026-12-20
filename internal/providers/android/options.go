@@ -12,10 +12,12 @@ import (
 // the emulator can use.
 const DefaultGPU = "swiftshader_indirect"
 
-// GPUModes lists the -gpu modes the emulator accepts. Recent releases take
-// software, lavapipe, swiftshader and swangle. Older ones take the
-// *_indirect names, guest and auto-no-window.
-var GPUModes = []string{"auto", "auto-no-window", "host", "software", "lavapipe", "swiftshader", "swiftshader_indirect", "swangle", "swangle_indirect", "angle_indirect", "guest"}
+// GPUModes lists the -gpu modes the emulator accepts. Emulator 37.4 takes
+// auto, host, software, lavapipe, swiftshader, swangle and guest, and still
+// maps the older swiftshader_indirect and swangle_indirect names. For any
+// other name, including the older auto-no-window and angle_indirect, it
+// logs an error and quietly renders with auto, so those are refused here.
+var GPUModes = []string{"auto", "host", "software", "lavapipe", "swiftshader", "swiftshader_indirect", "swangle", "swangle_indirect", "guest"}
 
 // EmulatorOptions are the parts of the emulator command line that vary by
 // instance or host.

@@ -34,6 +34,9 @@ func TestEmulatorOptionsRejected(t *testing.T) {
 	for _, c := range []struct{ gpu, args, want string }{
 		{gpu: "opengl", want: `unsupported emulator GPU mode "opengl" (CLIVM_ANDROID_GPU)`},
 		{gpu: "host -no-window", want: "CLIVM_ANDROID_GPU"},
+		// Emulator 37.4 replaces these with auto.
+		{gpu: "auto-no-window", want: `unsupported emulator GPU mode "auto-no-window"`},
+		{gpu: "angle_indirect", want: `unsupported emulator GPU mode "angle_indirect"`},
 		{args: `-prop 'x`, want: "CLIVM_ANDROID_EMULATOR_ARGS: unterminated quote"},
 		{args: "-port 5600", want: "would move the console and adb ports"},
 		{args: "--ports=5600,5601", want: "would move the console and adb ports"},
