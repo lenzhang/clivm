@@ -67,7 +67,7 @@ var _ providers.RuntimeProvider = (*Provider)(nil)
 func NewProvider(name string, port int) *Provider {
 	r := &Provider{name: name, port: port, Snapshot: os.Getenv("CLIVM_ANDROID_SNAPSHOT"), GPU: strings.TrimSpace(os.Getenv("CLIVM_ANDROID_GPU")), readyWait: 180 * time.Second}
 	var err error
-	if r.ExtraArgs, err = SplitArgs(os.Getenv("CLIVM_ANDROID_EMULATOR_ARGS")); err != nil {
+	if r.ExtraArgs, err = providers.SplitArgs(os.Getenv("CLIVM_ANDROID_EMULATOR_ARGS")); err != nil {
 		r.envErr = fmt.Errorf("CLIVM_ANDROID_EMULATOR_ARGS: %w", err)
 	}
 	return r

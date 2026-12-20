@@ -42,7 +42,13 @@ func (c Config) validate() error {
 			return errors.New("set the resolution either in the display device or separately, not both")
 		}
 	}
-	for _, arg := range c.ExtraArgs {
+	return CheckExtraArgs(c.ExtraArgs)
+}
+
+// CheckExtraArgs rejects user-supplied QEMU arguments that would open a
+// window, take over the terminal or replace an endpoint CLIVM manages.
+func CheckExtraArgs(args []string) error {
+	for _, arg := range args {
 		if name, ok := strings.CutPrefix(arg, "-"); ok {
 			name, _, _ = strings.Cut(strings.TrimPrefix(name, "-"), "=")
 			if reservedArgs[name] {
@@ -80,56 +86,4 @@ func (c Config) diskDevice() string {
 		return "nvme,drive=os,serial=clivm-os,bootindex=0"
 	}
 	return "virtio-blk-pci,drive=os,bootindex=0"
-}
-
-// SplitArgs splits a shell-style argument string such as the value of
-// CLIVM_QEMU_EXTRA_ARGS. Single and double quotes group words and a
-// backslash escapes the next character. Nothing is expanded.
-func SplitArgs(s string) ([]string, error) {
-	var (
-		args    []string
-		word    strings.Builder
-		inWord  bool
-		quote   rune
-		escaped bool
-	)
-	for _, r := range s {
-		switch {
-		case escaped:
-			word.WriteRune(r)
-			escaped = false
-		case quote == '\'':
-			if r == quote {
-				quote = 0
-			} else {
-				word.WriteRune(r)
-			}
-		case r == '\\':
-			escaped, inWord = true, true
-		case quote == '"':
-			if r == quote {
-				quote = 0
-			} else {
-				word.WriteRune(r)
-			}
-		case r == '\'' || r == '"':
-			quote, inWord = r, true
-		case unicode.IsSpace(r):
-			if inWord {
-				args = append(args, word.String())
-				word.Reset()
-				inWord = false
-			}
-		default:
-			word.WriteRune(r)
-			inWord = true
-		}
-	}
-	if quote != 0 || escaped {
-		return nil, errors.New("unterminated quote or trailing backslash")
-	}
-	if inWord {
-		args = append(args, word.String())
-	}
-	return args, nil
 }

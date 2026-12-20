@@ -690,7 +690,9 @@ func (unavailableStub) Available() error { return errors.New("no runner in this 
 func TestUnavailableProviderFallsThrough(t *testing.T) {
 	ok := &runtimeStub{report: providers.BarrierReport{ChannelOK: true, NetworkResetOK: true, GraphicsCanaryOK: true}}
 	reg := Registry{}
-	device := func(context.Context, *providers.InstanceHandle) (adapters.DeviceAdapter, error) { return &devStub{}, nil }
+	device := func(context.Context, *providers.InstanceHandle) (adapters.DeviceAdapter, error) {
+		return &devStub{}, nil
+	}
 	reg.Register(func() providers.RuntimeProvider { return unavailableStub{&runtimeStub{}} }, device, nil)
 	reg.Register(func() providers.RuntimeProvider { return ok }, device, nil)
 	d := New(reg)

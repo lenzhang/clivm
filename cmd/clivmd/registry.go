@@ -432,7 +432,7 @@ func qemuConfigFromEnv(template string) (qemu.Config, string) {
 		cfg.DisplayDevice = "virtio-gpu-pci"
 	}
 	if extra := os.Getenv("CLIVM_QEMU_EXTRA_ARGS"); strings.TrimSpace(extra) != "" {
-		args, err := qemu.SplitArgs(extra)
+		args, err := providers.SplitArgs(extra)
 		if err != nil {
 			log.Printf("Ignoring CLIVM_QEMU_EXTRA_ARGS: %v", err)
 		}
@@ -485,7 +485,7 @@ func unixnuConfigFromEnv() unixnu.Config {
 		Resolution: strings.TrimSpace(os.Getenv("CLIVM_UNIXNU_RESOLUTION")),
 	}
 	if extra := os.Getenv("CLIVM_UNIXNU_EXTRA_ARGS"); strings.TrimSpace(extra) != "" {
-		args, err := qemu.SplitArgs(extra)
+		args, err := providers.SplitArgs(extra)
 		if err != nil {
 			log.Printf("Ignoring CLIVM_UNIXNU_EXTRA_ARGS: %v", err)
 		}

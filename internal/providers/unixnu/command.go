@@ -31,14 +31,6 @@ func (i InstancePaths) socket(b Backend) string {
 
 func validPort(n int) bool { return n > 0 && n <= 65535 }
 
-// QEMU options that would open a window, take over the terminal or replace
-// the loopback VNC and QMP endpoints that CLIVM manages. The Windows QEMU
-// provider rejects the same options in CLIVM_QEMU_EXTRA_ARGS.
-var reservedQEMUArgs = map[string]bool{
-	"display": true, "vnc": true, "spice": true, "nographic": true, "curses": true,
-	"qmp": true, "qmp-pretty": true, "monitor": true, "mon": true, "daemonize": true,
-}
-
 func (c Config) validate(i InstancePaths) error {
 	if c.CPUs < 1 || c.CPUs > 256 || c.MemoryMiB < 1 {
 		return errors.New("invalid vCPU count or memory size")
@@ -64,13 +56,8 @@ func (c Config) validate(i InstancePaths) error {
 	if len(c.ExtraArgs) > 0 && !c.Backend.qemu() {
 		return errors.New("extra arguments require a QEMU backend")
 	}
-	for _, arg := range c.ExtraArgs {
-		if name, ok := strings.CutPrefix(arg, "-"); ok {
-			name, _, _ = strings.Cut(strings.TrimPrefix(name, "-"), "=")
-			if reservedQEMUArgs[name] {
-				return fmt.Errorf("extra QEMU argument %s is managed by CLIVM", arg)
-			}
-		}
+	if err := qemu.CheckExtraArgs(c.ExtraArgs); err != nil {
+		return err
 	}
 	if c.EnableKSM && c.Backend != BackendQEMUKVM {
 		return errors.New("KSM requires qemu-kvm")

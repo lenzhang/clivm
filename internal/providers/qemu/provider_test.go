@@ -255,19 +255,6 @@ func TestDeviceOptions(t *testing.T) {
 	}
 }
 
-func TestSplitArgs(t *testing.T) {
-	got, err := SplitArgs(` -drive "if=none,id=iso,media=cdrom,file=/Volumes/My Disk/virtio-win.iso"  -device 'usb-storage,drive=iso' a\ b `)
-	want := []string{"-drive", "if=none,id=iso,media=cdrom,file=/Volumes/My Disk/virtio-win.iso", "-device", "usb-storage,drive=iso", "a b"}
-	if err != nil || !slices.Equal(got, want) {
-		t.Fatalf("%q %v", got, err)
-	}
-	for _, bad := range []string{`-drive "x`, `-drive 'x`, `x\`} {
-		if _, err := SplitArgs(bad); err == nil {
-			t.Errorf("accepted %q", bad)
-		}
-	}
-}
-
 func TestTemplateNotes(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name string, data []byte) {
