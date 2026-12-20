@@ -8,7 +8,9 @@ import (
 
 func TestGesture(t *testing.T) {
 	var g Gesture
-	ev := func(kind string, x, y int) protocol.RemoteInputEvent { return protocol.RemoteInputEvent{Kind: kind, X: x, Y: y} }
+	ev := func(kind string, x, y int) protocol.RemoteInputEvent {
+		return protocol.RemoteInputEvent{Kind: kind, X: x, Y: y}
+	}
 	if _, _, drag := g.Pointer(ev("pointer_up", 50, 50)); drag {
 		t.Fatal("release without press dragged")
 	}
