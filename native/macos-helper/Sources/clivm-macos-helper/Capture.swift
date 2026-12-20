@@ -82,7 +82,9 @@ final class Canary {
             window.orderFrontRegardless()
             window.display()
             let top = (NSScreen.screens.first?.frame.maxY ?? screen.frame.maxY) - frame.maxY
-            return ["x": frame.minX, "y": top, "w": frame.width, "h": frame.height, "scale": screen.backingScaleFactor]
+            // Doubles, not CGFloats: a CGFloat in Any does not cast to Double.
+            return ["x": Double(frame.minX), "y": Double(top), "w": Double(frame.width), "h": Double(frame.height),
+                    "scale": Double(screen.backingScaleFactor)]
         }
     }
 
@@ -101,8 +103,8 @@ func guestCanary() throws -> Bool {
         for _ in 0..<10 {
             usleep(100_000)
             let (image, scale) = try captureScreen()
-            let x = Int(((rect["x"] as? Double ?? 0) + 32) * scale)
-            let y = Int(((rect["y"] as? Double ?? 0) + 32) * scale)
+            let x = Int(((rect["x"] as? Double ?? 0) + (rect["w"] as? Double ?? 0) / 2) * scale)
+            let y = Int(((rect["y"] as? Double ?? 0) + (rect["h"] as? Double ?? 0) / 2) * scale)
             if let pixel = sample(image, x: x, y: y),
                abs(pixel.0 - r * 255) < 48, abs(pixel.1 - g * 255) < 48, abs(pixel.2 - b * 255) < 48 {
                 matched = true
