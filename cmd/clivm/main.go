@@ -46,7 +46,7 @@ Session precedence is explicit ID or --session, CLIVM_SESSION, .clivm/current_se
   up [recipe] [--target OS --provider NAME --snapshot NAME --app-id ID --artifact PATH]
   ps [--all] | capabilities | proc | down
   ui [--interactive --find TEXT --within REF --since N --budget N]
-  act [SESSION] tap REF | type REF TEXT | key KEY | back | launch [APP]
+  act [SESSION] tap REF|X,Y | type REF TEXT | key KEY | back | launch [APP]
   act [SESSION] swipe|scroll X1,Y1 X2,Y2
   act [SESSION] swipe|scroll (--from X,Y | --ref REF | --test-id ID | --name NAME) --to X,Y
       [--wait ack|settle --budget 300ms | --until kind:expr --timeout 5s]

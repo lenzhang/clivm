@@ -48,6 +48,8 @@ func TestCLI(t *testing.T) {
 		{[]string{"act", "scroll", "--test-id", "list", "--to", "5,10"}, "POST " + path + "act", `"target":{"test_id":"list"},"to":{"x":5,"y":10`, action, "RESULT applied", 0},
 		{[]string{"act", "scroll", "--from", "1,2", "--to", "3,4"}, "POST " + path + "act", `"from":{"x":1,"y":2,"w":0,"h":0},"to":{"x":3,"y":4`, action, "RESULT applied", 0},
 		{[]string{"act", "swipe", "1,2", "3,4"}, "POST " + path + "act", `"to":{"x":3,"y":4`, action, "ACTION save", 0},
+		{[]string{"act", "tap", "180,400"}, "POST " + path + "act", `"kind":"tap","target":{},"from":{"x":180,"y":400,"w":0,"h":0}`, action, "RESULT applied", 0},
+		{[]string{"act", "s2", "tap", "--from", "5,6"}, "POST /v1/sessions/s2/act", `"kind":"tap","target":{},"from":{"x":5,"y":6`, action, "RESULT applied", 0},
 		{[]string{"act", "launch", "demo"}, "POST " + path + "act", `"text":"demo"`, strings.Replace(action, "passed", "inconclusive", 1), "ASSERT inconclusive", 2},
 		{[]string{"do", "-", "--fail-fast=false"}, "POST " + path + "do", `"fail_fast":false`, `{"completed":1,"total":1,"step_results":[` + action + `]}`, "BATCH 1/1", 0},
 		{[]string{"events", "--since", "3"}, "GET " + path + "events?since=3", "", `{"cursor":5}`, "cursor=5", 0},

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,6 +17,8 @@ import (
 	"clivm/internal/client"
 	p "clivm/internal/protocol"
 )
+
+var pointArg = regexp.MustCompile(`^\d+,\d+$`)
 
 func point(s string) (*p.Rect, error) {
 	if s == "" {
@@ -69,11 +72,15 @@ func (c *command) act() (any, error) {
 	}
 	switch a.Kind {
 	case p.ActionTap, p.ActionType:
-		if a.Target.TestID == "" && a.Target.Role == "" && a.Target.Name == "" {
+		// A tap also takes guest screen coordinates, as in tap 180,400.
+		if a.Kind == p.ActionTap && len(pos) > 0 && *from == "" && pointArg.MatchString(pos[0]) {
+			take(from)
+		}
+		if a.Target.TestID == "" && a.Target.Role == "" && a.Target.Name == "" && *from == "" {
 			take(&a.Target.Ref)
 		}
-		if a.Target == (p.Selector{}) {
-			return nil, errors.New("specify a ref or semantic selector")
+		if a.Target == (p.Selector{}) && (a.Kind == p.ActionType || *from == "") {
+			return nil, errors.New("specify a ref or semantic selector, or for tap the screen point x,y")
 		}
 		if a.Kind == p.ActionType {
 			take(&a.Text)

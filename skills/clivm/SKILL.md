@@ -90,7 +90,9 @@ Confirm the target and app match the task.
 3. Combine an action with a business check in one call. For example,
    `clivm act tap @e1 --epoch 5 --until visible:Saved --timeout 3s --observe ui,network`.
    Substitute the observed epoch and ref. Use `--wait ack` for input confirmation
-   or `--wait settle --budget 300ms` for bounded observation.
+   or `--wait settle --budget 300ms` for bounded observation. When the UI tree
+   lacks a target, such as an unlabeled button in a screenshot, tap guest
+   screen pixels with `clivm act tap 180,400`.
 4. For known flows, prefer one fail-fast batch using semantic selectors.
    Use JSON or the same fields in indented YAML. Set a unique action ID for
    each new intent and preserve it if recovering that intent.
