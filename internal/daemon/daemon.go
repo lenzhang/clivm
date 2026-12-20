@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -186,12 +187,22 @@ func (d *Daemon) Up(parent context.Context, req p.UpRequest) (p.SessionInfo, err
 	if err != nil {
 		return p.SessionInfo{}, err
 	}
+	var unavailable []string
 	for _, f := range d.registry.entries {
 		provider := f.runtime()
 		if req.Provider != "" && req.Provider != provider.Name() {
 			continue
 		}
 		targets := provider.SupportedTargets()
+		// Try the next provider for the target rather than fail in Start.
+		if a, ok := provider.(providers.Availability); ok {
+			if err := a.Available(); err != nil {
+				if recipe.Target == "" || slices.Contains(targets, recipe.Target) {
+					unavailable = append(unavailable, err.Error())
+				}
+				continue
+			}
+		}
 		if recipe.Target == "" && len(targets) > 0 {
 			recipe.Target = targets[0]
 		}
@@ -232,6 +243,9 @@ func (d *Daemon) Up(parent context.Context, req p.UpRequest) (p.SessionInfo, err
 		go d.reap(s, identity.SessionID)
 		d.mu.Unlock()
 		return info, nil
+	}
+	if len(unavailable) > 0 {
+		return p.SessionInfo{}, unsupported(strings.Join(unavailable, "; "))
 	}
 	return p.SessionInfo{}, unsupported("no registered provider for requested target")
 }

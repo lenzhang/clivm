@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"clivm/internal/protocol"
+	"clivm/internal/providers/qemu"
 	"clivm/internal/providers/unixnu"
 	"clivm/internal/template"
 )
@@ -44,6 +45,37 @@ func WindowsFirmware(dir string) string {
 		}
 	}
 	return ""
+}
+
+// windowsDevices describes the display and disk bus clivmd passes to QEMU
+// for Windows, and the guest drivers they need.
+func windowsDevices() (display, bus string) {
+	device := strings.TrimSpace(os.Getenv("CLIVM_QEMU_DISPLAY"))
+	resolution := strings.TrimSpace(os.Getenv("CLIVM_QEMU_RESOLUTION"))
+	if device == "" && resolution != "" {
+		device = "virtio-gpu-pci"
+	}
+	switch {
+	case device == "" || device == "ramfb":
+		display = "ramfb: Basic Display Adapter at a fixed 1024x768. After installing viogpudo in the guest, set CLIVM_QEMU_DISPLAY=virtio-gpu-pci and CLIVM_QEMU_RESOLUTION=1920x1080"
+	case resolution != "":
+		if _, _, err := qemu.ParseResolution(resolution); err != nil {
+			display = "invalid CLIVM_QEMU_RESOLUTION: " + err.Error()
+		} else {
+			display = device + " " + resolution + ": needs the virtio-win viogpudo driver in the guest"
+		}
+	default:
+		display = device + ": needs a matching guest display driver (viogpudo for virtio-gpu-pci)"
+	}
+	switch b := strings.ToLower(strings.TrimSpace(os.Getenv("CLIVM_QEMU_DISK_BUS"))); b {
+	case "", qemu.DiskBusVirtio:
+		bus = "virtio-blk: needs the virtio-win viostor driver in the guest, otherwise Windows stops at INACCESSIBLE_BOOT_DEVICE. CLIVM_QEMU_DISK_BUS=nvme boots without it"
+	case qemu.DiskBusNVMe:
+		bus = "nvme: uses the driver built into Windows"
+	default:
+		bus = "unsupported CLIVM_QEMU_DISK_BUS=" + b + ": use virtio or nvme"
+	}
+	return display, bus
 }
 
 func templateGuide(target protocol.TargetOS) string {

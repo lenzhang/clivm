@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -312,17 +313,19 @@ func TestDoctorDesktopTasks(t *testing.T) {
 	}
 	d, err := Doctor(t.Context(), protocol.TargetMacOS)
 	must(t, err)
-	checkTask(t, d.Targets[0], "boot", "missing", "apple-vz", "clivm-vz-runner")
+	checkTask(t, d.Targets[0], "boot", "missing", "apple-vz", "clivm-vz-runner", "VZ runner in clivmd (use a UniXNU template with --provider unixnu-virt)")
 	script(t, "bin/clivm-vz-runner", "exit 1")
 	d, err = Doctor(t.Context(), protocol.TargetMacOS)
 	must(t, err)
-	checkTask(t, d.Targets[0], "boot", "ready", "apple-vz")
-	checkTask(t, d.Targets[0], "interact", "partial", "clivm-macos-helper", "clivm-macos-helper")
+	// clivmd cannot start VZ guests, whatever the host has installed.
+	checkTask(t, d.Targets[0], "boot", "missing", "apple-vz", "VZ runner in clivmd (use a UniXNU template with --provider unixnu-virt)")
+	vz := "VZ runner in clivmd (use a UniXNU template with --provider unixnu-virt)"
+	checkTask(t, d.Targets[0], "interact", "missing", "clivm-macos-helper", vz, "clivm-macos-helper")
 	script(t, "bin/clivm-macos-helper", "exit 1")
 	d, err = Doctor(t.Context(), protocol.TargetMacOS)
 	must(t, err)
 	for _, name := range []string{"deploy", "screenshot", "interact", "sqlite"} {
-		checkTask(t, d.Targets[0], name, "ready", "clivm-macos-helper")
+		checkTask(t, d.Targets[0], name, "missing", "clivm-macos-helper", vz)
 	}
 
 	write(t, ".clivm/templates/windows/disk.qcow2", []byte("disk"))
@@ -344,5 +347,20 @@ func TestDoctorDesktopTasks(t *testing.T) {
 	}
 	for _, name := range []string{"deploy", "sqlite"} {
 		checkTask(t, d.Targets[0], name, "missing", "windows-uia", "unsupported by Windows adapter")
+	}
+	// Template problems and device choices are visible before the first boot.
+	win := d.Targets[0]
+	if !strings.Contains(win.Optional["display"], "ramfb") || !strings.Contains(win.Optional["disk bus"], "viostor") || win.Optional["template boot entry"] != "" {
+		t.Fatal(win.Optional)
+	}
+	write(t, ".clivm/templates/windows/uefi_nvram.fd", make([]byte, 64))
+	t.Setenv("CLIVM_QEMU_RESOLUTION", "1920x1080")
+	t.Setenv("CLIVM_QEMU_DISK_BUS", "nvme")
+	d, err = Doctor(t.Context(), protocol.TargetWindows)
+	must(t, err)
+	win = d.Targets[0]
+	if !strings.Contains(win.Optional["template boot entry"], "Windows Boot Manager") || win.Optional["display"] != "virtio-gpu-pci 1920x1080: needs the virtio-win viogpudo driver in the guest" ||
+		!strings.HasPrefix(win.Optional["disk bus"], "nvme") || !regexp.MustCompile(`warning +template boot entry`).MatchString(d.String()) {
+		t.Fatal(win.Optional, d)
 	}
 }

@@ -639,3 +639,70 @@ func TestCanceledDeployDoesNotPassStability(t *testing.T) {
 		t.Fatal(got, got.AppCheck)
 	}
 }
+
+type displayStub struct {
+	*runtimeStub
+	err error
+}
+
+func (d displayStub) CaptureFrame(_ context.Context, id string) ([]byte, int, int, error) {
+	if id != "vm" {
+		return nil, 0, 0, errors.New("wrong instance")
+	}
+	return []byte("qmp"), 2, 1, d.err
+}
+
+// Recording prefers the hypervisor display and falls back to the device.
+func TestRecordingDisplaySource(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		provider providers.RuntimeProvider
+		want     string
+	}{
+		{"hypervisor", displayStub{runtimeStub: &runtimeStub{}}, "qmp"},
+		{"unsupported", displayStub{&runtimeStub{}, errors.ErrUnsupported}, "\x01"},
+		{"device", &runtimeStub{}, "\x01"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dev := &devStub{}
+			s := &session{provider: tc.provider, device: dev}
+			s.info.Identity = p.IdentityTuple{InstanceID: "vm", Epoch: 3}
+			frame, err := recordingDevice{s}.CaptureFrame(t.Context(), 3)
+			if err != nil || string(frame.Data) != tc.want || frame.Epoch != 3 {
+				t.Fatal(frame, err)
+			}
+		})
+	}
+	s := &session{provider: displayStub{&runtimeStub{}, errors.New("monitor busy")}, device: &devStub{}}
+	s.info.Identity = p.IdentityTuple{InstanceID: "vm", Epoch: 3}
+	if _, err := (recordingDevice{s}).CaptureFrame(t.Context(), 3); err == nil {
+		t.Fatal("hid display error")
+	}
+}
+
+type unavailableStub struct{ *runtimeStub }
+
+func (unavailableStub) Name() string     { return "unavailable" }
+func (unavailableStub) Available() error { return errors.New("no runner in this build") }
+
+// An unavailable provider is skipped for the next one, and named when it is
+// the only candidate.
+func TestUnavailableProviderFallsThrough(t *testing.T) {
+	ok := &runtimeStub{report: providers.BarrierReport{ChannelOK: true, NetworkResetOK: true, GraphicsCanaryOK: true}}
+	reg := Registry{}
+	device := func(context.Context, *providers.InstanceHandle) (adapters.DeviceAdapter, error) {
+		return &devStub{}, nil
+	}
+	reg.Register(func() providers.RuntimeProvider { return unavailableStub{&runtimeStub{}} }, device, nil)
+	reg.Register(func() providers.RuntimeProvider { return ok }, device, nil)
+	d := New(reg)
+	defer d.Close()
+	info, err := d.Up(t.Context(), p.UpRequest{Target: p.TargetIOS})
+	if err != nil || info.Provider != "test" {
+		t.Fatal(info, err)
+	}
+	_, err = d.Up(t.Context(), p.UpRequest{Target: p.TargetIOS, Provider: "unavailable"})
+	if err == nil || !strings.Contains(err.Error(), "no runner in this build") {
+		t.Fatal(err)
+	}
+}

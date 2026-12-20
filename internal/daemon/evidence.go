@@ -120,9 +120,21 @@ func (s *session) screenshot(ctx context.Context, som bool) (p.ScreenshotRespons
 
 type recordingDevice struct{ s *session }
 
+// Record from the hypervisor's display when the provider offers it, as QEMU
+// does. That costs the guest nothing, leaves its helper free for input,
+// shows the pointer and keeps working on the UAC secure desktop.
 func (v recordingDevice) CaptureFrame(ctx context.Context, epoch uint64) (*p.FramePacket, error) {
 	v.s.mu.Lock()
 	defer v.s.mu.Unlock()
+	if display, ok := v.s.provider.(providers.DisplayCapturer); ok && epoch == v.s.info.Identity.Epoch {
+		data, w, h, err := display.CaptureFrame(ctx, v.s.info.Identity.InstanceID)
+		if err == nil {
+			return &p.FramePacket{Epoch: epoch, Format: "png", Width: w, Height: h, Scale: 1, Data: data, Captured: time.Now()}, nil
+		}
+		if !errors.Is(err, errors.ErrUnsupported) {
+			return nil, err
+		}
+	}
 	return v.s.capture(ctx, epoch)
 }
 

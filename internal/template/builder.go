@@ -196,7 +196,7 @@ func planInstall(ctx context.Context, dir string, m *TemplateManifest) error {
 		return nil
 	}
 	m.InstallDisk.Path, m.InstallDisk.Format = "disk.qcow2", "qcow2"
-	m.FirstBoot = "Boot install.iso with UEFI and TPM, a writable copy of disk.qcow2 and provisioning/autounattend.xml at the root of removable media. Select the edition and disk. Stage the helper per provisioning/provision.json before first logon, then detach the ISO."
+	m.FirstBoot = "Boot install.iso with UEFI and TPM, a writable copy of disk.qcow2 and provisioning/autounattend.xml at the root of removable media. Select the edition and disk. Stage the helper per provisioning/provision.json before first logon, then detach the ISO. To prepare an already installed image, run provisioning/setup.ps1 in an elevated PowerShell in the guest."
 	bin, err := exec.LookPath("qemu-img")
 	if errors.Is(err, exec.ErrNotFound) {
 		m.FirstBoot = "Create the disk with qemu-img create -f qcow2 disk.qcow2 64G. " + m.FirstBoot

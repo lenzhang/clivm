@@ -64,7 +64,7 @@ func TestAppSimulator(t *testing.T) {
 		t.Fatal(err)
 	}
 	s, err := r.Adapter("one")
-	if err != nil || s.WDA == nil || s.WDA.BaseURL != server.URL || s.WDA.Scale != 1 {
+	if err != nil || s.WDA == nil || s.WDA.BaseURL != server.URL || s.WDA.Scale != 0 {
 		t.Fatal(s, err)
 	}
 	if err := r.Reset(ctx, "one", p.ResetAppData); err != nil {

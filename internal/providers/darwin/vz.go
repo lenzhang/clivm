@@ -67,6 +67,16 @@ var _ providers.RuntimeProvider = (*VZProvider)(nil)
 
 func NewVZProvider(runner VZRunner) *VZProvider { return &VZProvider{Runner: runner, Clone: CloneAPFS} }
 
+// ErrNoVZRunner explains why apple-vz cannot start a guest without a runner.
+var ErrNoVZRunner = errors.New("apple-vz: this clivmd has no Virtualization.framework runner, so it cannot start VZ guests. Use a UniXNU template with --provider unixnu-virt (CLIVM_UNIXNU_TEMPLATE_DIR)")
+
+func (r *VZProvider) Available() error {
+	if r.Runner == nil {
+		return ErrNoVZRunner
+	}
+	return nil
+}
+
 // Clone the entire powered-off template, including auxiliary storage.
 func CloneAPFS(ctx context.Context, src, dst string) error {
 	abs, err := filepath.Abs(src)
@@ -145,7 +155,7 @@ func (r *VZProvider) Start(ctx context.Context, id string) error {
 		return errors.New("expected a stopped macOS VM")
 	}
 	if r.Runner == nil {
-		return errors.New("entitled headless VZ runner required")
+		return ErrNoVZRunner
 	}
 	if err := ctx.Err(); err != nil {
 		return err

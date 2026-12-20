@@ -14,6 +14,7 @@ import (
 
 	"clivm/internal/protocol"
 	"clivm/internal/providers/harmony"
+	"clivm/internal/providers/qemu"
 )
 
 type TaskCapability struct {
@@ -59,8 +60,11 @@ func (r DoctorReport) String() string {
 		}
 		for _, key := range slices.Sorted(maps.Keys(t.Optional)) {
 			label := "optional"
-			if strings.HasSuffix(key, " source") || strings.HasSuffix(key, " check") {
+			switch {
+			case strings.HasSuffix(key, " source") || strings.HasSuffix(key, " check") || key == "display" || key == "disk bus":
 				label = "info"
+			case strings.HasPrefix(key, "template "):
+				label = "warning"
 			}
 			fmt.Fprintf(w, "\t%s\t%s  %s\n", label, key, t.Optional[key])
 		}
@@ -261,6 +265,9 @@ func inspect(ctx context.Context, target protocol.TargetOS, cfg HostConfig) (Tar
 			if dir != "" && file(filepath.Join(dir, "Disk.img")) != "" {
 				backend = "apple-vz"
 				r.check("clivm-vz-runner", macHelper("clivm-vz-runner"))
+				// clivmd registers apple-vz without a runner, so Start always
+				// fails. Do not report a VZ bundle as bootable.
+				r.Missing = append(r.Missing, "VZ runner in clivmd (use a UniXNU template with --provider unixnu-virt)")
 			} else {
 				r.checkQEMU(ctx, "qemu-system-aarch64")
 				r.Optional["clivm-vz-runner"] = first(macHelper("clivm-vz-runner"), "not installed")
@@ -284,6 +291,12 @@ func inspect(ctx context.Context, target protocol.TargetOS, cfg HostConfig) (Tar
 				firmware = WindowsFirmware(first(dir, staged, cfg.WindowsTemplate))
 			}
 			r.check("UEFI firmware", file(firmware))
+			if dir != "" {
+				for key, note := range qemu.TemplateNotes(dir) {
+					r.Optional["template "+key] = note
+				}
+			}
+			r.Optional["display"], r.Optional["disk bus"] = windowsDevices()
 			r.Tasks["boot"] = capability("QEMU / swtpm", r.Missing...)
 			// The Windows helper runs inside the guest and cannot be checked offline.
 			task := r.guestTask("ClivmWinHelper", "interactive guest helper (ClivmWinHelper.exe)")

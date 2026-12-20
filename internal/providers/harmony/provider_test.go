@@ -1,8 +1,13 @@
 package harmony
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -207,6 +212,81 @@ esac`)
 	}
 }
 
+// fakeDevEco returns a started-ready instance whose emulator and hdc are
+// shell scripts. Nothing here reaches a real emulator or USB device.
+func fakeDevEco(t *testing.T, emulator, hdc string) (*HarmonyProvider, string) {
+	t.Helper()
+	root := t.TempDir()
+	dir := filepath.Join(root, "harmony-test")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, body string) string {
+		path := filepath.Join(root, name)
+		if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0700); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	p := NewHarmonyProvider(Config{Name: "Phone"})
+	p.instances["dev"] = &instance{dir: dir, emulator: write("Emulator", emulator),
+		hdc: HDC{Path: write("hdc", hdc), Target: "127.0.0.1:9020"}}
+	return p, dir
+}
+
+func TestDevEcoEarlyExitKeepsLog(t *testing.T) {
+	p, dir := fakeDevEco(t, `echo "loading $2"
+echo "error: system image not found" >&2
+exit 3`, `exit 1`)
+	err := p.Start(t.Context(), "dev")
+	if err == nil {
+		t.Fatal("started")
+	}
+	for _, part := range []string{`"Phone" exited before boot completed: exit status 3`, "loading Phone", "error: system image not found", "hint: CLIVM_HARMONY_EMULATOR"} {
+		if !strings.Contains(err.Error(), part) {
+			t.Errorf("missing %q in %v", part, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, emulatorLog)); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Destroy(t.Context(), "dev"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatal("emulator log outlived Destroy", err)
+	}
+}
+
+func TestBoundedLog(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "out.log")
+	l, err := openBoundedLog(path, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 30 {
+		if n, err := l.Write([]byte("line " + strconv.Itoa(i) + "\n")); err != nil || n != len("line ")+len(strconv.Itoa(i))+1 {
+			t.Fatal(n, err)
+		}
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := l.Write([]byte("after close\n")); err != nil || n != 12 {
+		t.Fatal(n, err)
+	}
+	for _, name := range []string{path, path + ".1"} {
+		info, err := os.Stat(name)
+		if err != nil || info.Size() > 64 {
+			t.Fatal(name, info, err)
+		}
+	}
+	tail := logTail(path)
+	if !strings.HasSuffix(tail, "line 29") || strings.Contains(tail, "line 0\n") || strings.Contains(tail, "after close") {
+		t.Fatal(tail)
+	}
+}
+
 func TestDevEcoClockRetryIsReadOnly(t *testing.T) {
 	for _, recovers := range []bool{true, false} {
 		h, calls := clockHDC(t, `
@@ -231,6 +311,91 @@ fi`)
 		r, err := p.VerifyRestoreBarrier(t.Context(), "dev")
 		if (err == nil) != recovers || calls() != "+%s%3N\n+%s%3N\n" || (!recovers && r.ClockSkewMS <= 1000) {
 			t.Fatal(r, err, calls())
+		}
+	}
+}
+
+func TestDevEcoBootTimeoutNamesStep(t *testing.T) {
+	for _, tc := range []struct{ name, hdc, last, hint string }{
+		{"unreachable", `echo '[Fail]Connect server failed'`, "last result: hdc: [Fail]Connect server failed", "hint: hdc never got an answer from 127.0.0.1:9020"},
+		{"booting", `echo 0`, `last result: bootevent.boot.completed is "0"`, "hint: the guest answers hdc"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, _ := fakeDevEco(t, "echo 'kernel: starting'\nexec sleep 30", `[ "$*" = "-t 127.0.0.1:9020 shell param get bootevent.boot.completed" ] || exit 2
+`+tc.hdc)
+			defer p.Destroy(context.Background(), "dev")
+			ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+			defer cancel()
+			err := p.Start(ctx, "dev")
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatal(err)
+			}
+			for _, part := range []string{`"Phone" did not finish booting after`, "step: hdc -t 127.0.0.1:9020 shell param get bootevent.boot.completed", tc.last, "kernel: starting", tc.hint} {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("missing %q in %v", part, err)
+				}
+			}
+			select {
+			case <-p.instances["dev"].done:
+			default:
+				t.Fatal("emulator still running")
+			}
+		})
+	}
+}
+
+func TestReconnectReportsLastAttempt(t *testing.T) {
+	for _, tc := range []struct{ name, tconn, param, want string }{
+		{"refused", `echo '[Fail]Connect failed'; exit 1`, `exit 2`, "last attempt: hdc tconn: exit status 1: [Fail]Connect failed"},
+		{"booting", `exit 0`, `echo 0`, `last attempt: bootevent.boot.completed is "0"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := HDC{Path: filepath.Join(t.TempDir(), "fake-hdc"), Target: "127.0.0.1:9020"}
+			script := `#!/bin/sh
+case "$*" in
+"tconn 127.0.0.1:9020 -remove") exit 0 ;;
+"tconn 127.0.0.1:9020") ` + tc.tconn + ` ;;
+"-t 127.0.0.1:9020 shell param get bootevent.boot.completed") ` + tc.param + ` ;;
+*) exit 2 ;;
+esac
+`
+			if err := os.WriteFile(h.Path, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			err := h.Reconnect(ctx)
+			if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "reconnect hdc 127.0.0.1:9020") || !strings.Contains(err.Error(), tc.want) {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestCheckCanaryFrame(t *testing.T) {
+	encode := func(paint func(*image.NRGBA)) []byte {
+		img := image.NewNRGBA(image.Rect(0, 0, 8, 8))
+		draw.Draw(img, img.Rect, image.NewUniform(color.NRGBA{20, 20, 20, 255}), image.Point{}, draw.Src)
+		paint(img)
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, img); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	for _, tc := range []struct {
+		name  string
+		data  []byte
+		blank bool
+	}{
+		{"one bright pixel", encode(func(img *image.NRGBA) { img.Set(7, 7, color.NRGBA{200, 200, 200, 255}) }), false},
+		{"flat", encode(func(*image.NRGBA) {}), true},
+		{"noise within tolerance", encode(func(img *image.NRGBA) { img.Set(3, 3, color.NRGBA{28, 12, 20, 255}) }), true},
+		{"transparent", encode(func(img *image.NRGBA) { draw.Draw(img, img.Rect, image.Transparent, image.Point{}, draw.Src) }), true},
+		{"not a PNG", []byte("garbage"), true},
+	} {
+		if err := CheckCanaryFrame(tc.data); (err != nil) != tc.blank {
+			t.Errorf("%s: %v", tc.name, err)
 		}
 	}
 }

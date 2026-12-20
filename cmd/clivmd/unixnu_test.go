@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -43,6 +44,25 @@ func TestUnixnuGuestSocket(t *testing.T) {
 	report, err := probeUnixnuGuest(ctx, ln.Addr().String())
 	if err != nil || !report.ChannelOK {
 		t.Fatalf("Unix guest barrier: %+v, %v", report, err)
+	}
+}
+
+// A helper that never answers is reported as unreachable with its last
+// transport error, so the provider can name the stalled barrier step.
+func TestUnixnuGuestUnreachable(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 600*time.Millisecond)
+	defer cancel()
+	_, err = probeUnixnuGuest(ctx, addr)
+	var unreachable *unixnu.GuestUnreachableError
+	if !errors.As(err, &unreachable) || unreachable.Attempts < 2 || !errors.Is(err, context.DeadlineExceeded) ||
+		!strings.Contains(unreachable.Err.Error(), "connection refused") {
+		t.Fatalf("%#v %v", unreachable, err)
 	}
 }
 
@@ -241,9 +261,26 @@ func TestStorageTiers(t *testing.T) {
 	t.Setenv("CLIVM_EPHEMERAL_DIR", work)
 	t.Setenv("CLIVM_UNIXNU_TEMPLATE_DIR", "")
 	t.Setenv("CLIVM_UNIXNU_OVERLAY_MODE", "qcow2")
+	for _, key := range []string{"CLIVM_UNIXNU_GPU", "CLIVM_UNIXNU_RESOLUTION", "CLIVM_UNIXNU_EXTRA_ARGS"} {
+		t.Setenv(key, "")
+	}
 	cfg := unixnuConfigFromEnv()
-	if cfg.TemplateDir != base || cfg.OverlayMode != "qcow2" {
+	if cfg.TemplateDir != base || cfg.OverlayMode != "qcow2" || cfg.GPU != "" || cfg.Resolution != "" || cfg.ExtraArgs != nil {
 		t.Fatal(cfg)
+	}
+	t.Setenv("CLIVM_UNIXNU_GPU", " Virtio-GPU ")
+	t.Setenv("CLIVM_UNIXNU_RESOLUTION", "1280x800")
+	t.Setenv("CLIVM_UNIXNU_EXTRA_ARGS", `-device 'usb-storage,drive=iso' -drive "if=none,id=iso,file=/My Disk/tools.iso"`)
+	if c := unixnuConfigFromEnv(); c.GPU != "virtio-gpu" || c.Resolution != "1280x800" ||
+		!slices.Equal(c.ExtraArgs, []string{"-device", "usb-storage,drive=iso", "-drive", "if=none,id=iso,file=/My Disk/tools.iso"}) {
+		t.Fatal(c)
+	}
+	t.Setenv("CLIVM_UNIXNU_EXTRA_ARGS", `-drive "unterminated`)
+	if c := unixnuConfigFromEnv(); c.ExtraArgs != nil {
+		t.Fatal(c.ExtraArgs)
+	}
+	for _, key := range []string{"CLIVM_UNIXNU_GPU", "CLIVM_UNIXNU_RESOLUTION", "CLIVM_UNIXNU_EXTRA_ARGS"} {
+		t.Setenv(key, "")
 	}
 	t.Setenv("CLIVM_QEMU_TEMPLATE_DIR", "")
 	t.Setenv("CLIVM_QEMU_KERNEL", "")
@@ -252,6 +289,21 @@ func TestStorageTiers(t *testing.T) {
 	if c, dir := qemuConfigFromEnv(base); dir != base || c.Firmware != "legacy.fd" {
 		t.Fatal(c, dir)
 	}
+	t.Setenv("CLIVM_QEMU_RESOLUTION", "1920x1080")
+	t.Setenv("CLIVM_QEMU_DISK_BUS", "NVMe")
+	t.Setenv("CLIVM_QEMU_EXTRA_ARGS", `-drive "if=none,id=iso,media=cdrom,file=/Volumes/My Disk/virtio-win.iso" -device usb-storage,drive=iso`)
+	if c, _ := qemuConfigFromEnv(base); c.DisplayDevice != "virtio-gpu-pci" || c.Resolution != "1920x1080" || c.DiskBus != "nvme" ||
+		len(c.ExtraArgs) != 4 || c.ExtraArgs[1] != "if=none,id=iso,media=cdrom,file=/Volumes/My Disk/virtio-win.iso" {
+		t.Fatal(c)
+	}
+	t.Setenv("CLIVM_QEMU_DISPLAY", "ramfb")
+	t.Setenv("CLIVM_QEMU_RESOLUTION", "")
+	t.Setenv("CLIVM_QEMU_DISK_BUS", "")
+	t.Setenv("CLIVM_QEMU_EXTRA_ARGS", "")
+	if c, _ := qemuConfigFromEnv(base); c.DisplayDevice != "ramfb" || c.DiskBus != "" || c.ExtraArgs != nil {
+		t.Fatal(c)
+	}
+	t.Setenv("CLIVM_QEMU_DISPLAY", "")
 
 	linux := t.TempDir()
 	t.Setenv("CLIVM_QEMU_TEMPLATE_DIR", linux)

@@ -30,20 +30,36 @@ type Config struct {
 	DisableTPM                           bool
 	KernelPath, InitrdPath, KernelAppend string
 	GuestPort                            int
-	DisplayDevice                        string
-	ExtraArgs                            []string
-	Target                               protocol.TargetOS
+	// DisplayDevice is the QEMU display device, ramfb by default. Windows
+	// drives ramfb with the Basic Display Adapter at a fixed 1024x768.
+	// virtio-gpu-pci needs the virtio-win viogpudo driver in the guest.
+	DisplayDevice string
+	// Resolution, as WIDTHxHEIGHT, sets the virtio-gpu preferred mode.
+	Resolution string
+	// DiskBus is DiskBusVirtio (the default, needs viostor) or DiskBusNVMe.
+	DiskBus   string
+	ExtraArgs []string
+	Target    protocol.TargetOS
+	// DiagnosticsDir keeps the screendump of a guest that fails the restore
+	// barrier. It defaults to "diagnostics" beside the instance directories.
+	DiagnosticsDir string
 }
 
 type WindowsHVFProvider struct {
 	cfg       Config
 	mu        sync.Mutex
 	instances map[string]*instance
+	// How long the barrier retries a helper that answers with graphics_ok
+	// false, e.g. while the desktop is still being composed after logon.
+	graphicsWait time.Duration
+	// How long the barrier waits for the helper to answer at all.
+	barrierWait time.Duration
 }
 
 type instance struct {
 	mu                       sync.Mutex
 	dir, endpoint, socketDir string
+	template                 string
 	vnc                      int
 	vm, chip                 *process
 	destroyed                bool
@@ -73,6 +89,9 @@ func NewWindowsHVFProvider(cfg Config) *WindowsHVFProvider {
 	if cfg.DisplayDevice == "" {
 		cfg.DisplayDevice = "ramfb"
 	}
+	if cfg.DiskBus == "" {
+		cfg.DiskBus = DiskBusVirtio
+	}
 	if cfg.Target == "" {
 		cfg.Target = protocol.TargetWindows
 	}
@@ -84,7 +103,7 @@ func NewWindowsHVFProvider(cfg Config) *WindowsHVFProvider {
 			}
 		}
 	}
-	return &WindowsHVFProvider{cfg: cfg, instances: map[string]*instance{}}
+	return &WindowsHVFProvider{cfg: cfg, instances: map[string]*instance{}, graphicsWait: 15 * time.Second, barrierWait: 90 * time.Second}
 }
 
 func (p *WindowsHVFProvider) Name() string {
@@ -139,6 +158,9 @@ func (p *WindowsHVFProvider) Create(ctx context.Context, s providers.InstanceSpe
 	if p.cfg.GuestPort < 1 || p.cfg.GuestPort > 65535 || p.cfg.CPUs < 1 || p.cfg.MemoryMiB < 1 {
 		return nil, errors.New("invalid QEMU port, CPU or memory configuration")
 	}
+	if err := p.cfg.validate(); err != nil {
+		return nil, err
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -187,7 +209,7 @@ func (p *WindowsHVFProvider) Create(ctx context.Context, s providers.InstanceSpe
 	if err != nil {
 		return nil, err
 	}
-	i := &instance{dir: dir}
+	i := &instance{dir: dir, template: src}
 	keep := false
 	defer func() {
 		if !keep {
@@ -283,7 +305,7 @@ func escapeOption(path string) string { return strings.ReplaceAll(path, ",", ",,
 func (p *WindowsHVFProvider) commands(i *instance) (chip, vm []string) {
 	c := p.cfg
 	vm = []string{"-machine", "virt,gic-version=3", "-accel", "hvf", "-cpu", "host", "-smp", strconv.Itoa(c.CPUs), "-m", strconv.Itoa(c.MemoryMiB),
-		"-display", "none", "-vnc", fmt.Sprintf("127.0.0.1:%d", i.vnc-5900), "-device", c.DisplayDevice}
+		"-display", "none", "-vnc", fmt.Sprintf("127.0.0.1:%d", i.vnc-5900), "-device", c.displayDevice()}
 	if c.KernelPath != "" {
 		vm = append(vm, "-kernel", c.KernelPath)
 		if c.InitrdPath != "" {
@@ -298,10 +320,13 @@ func (p *WindowsHVFProvider) commands(i *instance) (chip, vm []string) {
 			"-drive", "if=pflash,unit=1,format=raw,file="+nvram)
 	}
 	vm = append(vm, "-drive", "if=none,id=os,format=qcow2,backing.read-only=on,backing.file.locking=off,file="+disk,
-		"-device", "virtio-blk-pci,drive=os", "-device", "qemu-xhci", "-device", "usb-kbd", "-device", "usb-tablet")
+		"-device", c.diskDevice(), "-device", "qemu-xhci", "-device", "usb-kbd", "-device", "usb-tablet")
 	if !c.DisableTPM {
+		// The Physical Presence Interface maps a sub-page RAM region at an x86
+		// address. HVF rejects it with HV_BAD_ARGUMENT and QEMU aborts. AArch64
+		// virt firmware and Windows use the TPM without it.
 		chip = []string{"socket", "--tpm2", "--tpmstate", "dir=" + tpm, "--ctrl", "type=unixio,path=tpm.sock", "--terminate"}
-		vm = append(vm, "-chardev", "socket,id=chrtpm,path=tpm.sock", "-tpmdev", "emulator,id=tpm0,chardev=chrtpm", "-device", "tpm-tis-device,tpmdev=tpm0")
+		vm = append(vm, "-chardev", "socket,id=chrtpm,path=tpm.sock", "-tpmdev", "emulator,id=tpm0,chardev=chrtpm", "-device", "tpm-tis-device,tpmdev=tpm0,ppi=off")
 	}
 	vm = append(vm, "-netdev", "user,id=net0,hostfwd=tcp:"+i.endpoint+"-:"+strconv.Itoa(c.GuestPort), "-device", "virtio-net-pci,id=nic0,netdev=net0",
 		"-qmp", "unix:"+escapeOption(i.socket())+",server=on,wait=off")
@@ -399,24 +424,26 @@ func (p *WindowsHVFProvider) Start(ctx context.Context, id string) error {
 		}()
 		if !p.cfg.DisableTPM {
 			i.chip, err = spawn(i.dir, p.cfg.SWTPM, chip)
-			if err != nil {
-				return err
+			if err == nil {
+				err = i.chip.waitReady(ctx, func() bool {
+					info, e := os.Stat(filepath.Join(i.dir, "tpm.sock"))
+					return e == nil && info.Mode()&os.ModeSocket != 0
+				})
 			}
-			err = i.chip.waitReady(ctx, func() bool {
-				info, e := os.Stat(filepath.Join(i.dir, "tpm.sock"))
-				return e == nil && info.Mode()&os.ModeSocket != 0
-			})
 			if err != nil {
+				err = p.startupError(i, fmt.Errorf("start swtpm: %w", err))
 				return err
 			}
 		}
 		i.vm, err = spawn(i.dir, p.cfg.QEMU, vm)
-		if err != nil {
-			return err
+		if err == nil {
+			err = i.vm.waitReady(ctx, func() bool {
+				return i.command(ctx, func(c *QMPClient) error { _, e := c.QueryStatus(ctx); return e }) == nil
+			})
 		}
-		err = i.vm.waitReady(ctx, func() bool {
-			return i.command(ctx, func(c *QMPClient) error { _, e := c.QueryStatus(ctx); return e }) == nil
-		})
+		if err != nil {
+			err = p.startupError(i, fmt.Errorf("start QEMU: %w", err))
+		}
 		return err
 	})
 }
@@ -497,20 +524,39 @@ func (p *WindowsHVFProvider) VerifyRestoreBarrier(ctx context.Context, id string
 		r.NetworkResetOK = true
 		// QMP becomes available well before logon. Retry only the read-only
 		// probe while the guest gets its DHCP lease and user desktop back.
-		ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(ctx, p.barrierWait)
 		defer cancel()
 		var guest int64
-		var ok bool
+		var state probeState
+		var graphicsUntil time.Time
+	probe:
 		for {
-			guest, ok, err = p.cfg.Probe(ctx, i.endpoint)
+			state.attempts++
+			unixMS, ok, err := p.cfg.Probe(ctx, i.endpoint)
 			if err == nil {
-				break
+				state.replies++
+				guest, state.graphics = unixMS, ok
+				if graphicsUntil.IsZero() {
+					graphicsUntil = time.Now().Add(p.graphicsWait)
+				}
+				if ok || !time.Now().Before(graphicsUntil) {
+					break
+				}
+			} else {
+				state.lastErr = err
 			}
 			select {
 			case <-ctx.Done():
+				if state.replies > 0 {
+					break probe
+				}
+				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+					return p.barrierFailure(i, ctx.Err(), state, time.Since(start))
+				}
 				return errors.Join(ctx.Err(), err)
 			case <-i.vm.done:
-				return errors.New("QEMU exited while reconnecting")
+				return p.startupError(i, errors.New("QEMU exited while reconnecting"))
 			case <-time.After(500 * time.Millisecond):
 			}
 		}
@@ -519,8 +565,8 @@ func (p *WindowsHVFProvider) VerifyRestoreBarrier(ctx context.Context, id string
 		if r.ClockSkewMS < -5000 || r.ClockSkewMS > 5000 {
 			return errors.New("guest clock skew exceeds five seconds")
 		}
-		if !ok {
-			return errors.New("graphics canary failed")
+		if !state.graphics {
+			return p.barrierFailure(i, errors.New("graphics canary failed"), state, time.Since(start))
 		}
 		r.GraphicsCanaryOK = true
 		return nil

@@ -33,17 +33,55 @@ type Status struct {
 	Status  string `json:"status"`
 }
 
+// QMPGreetingTimeout bounds the wait for QEMU's greeting. QEMU serves one
+// client per QMP socket and queues the next one silently, so without a bound
+// a second client waits for the caller's whole deadline.
+var QMPGreetingTimeout = 5 * time.Second
+
 func DialQMP(ctx context.Context, socket string) (*QMPClient, error) {
 	conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "unix", socket)
 	if err != nil {
 		return nil, err
 	}
 	c := &QMPClient{conn: conn, dec: json.NewDecoder(conn), gate: make(chan struct{}, 1)}
+	if err = c.greet(ctx, socket); err != nil {
+		conn.Close()
+		return nil, err
+	}
 	if err = c.Execute(ctx, "qmp_capabilities", nil, nil); err != nil {
 		conn.Close()
 		return nil, err
 	}
 	return c, nil
+}
+
+func (c *QMPClient) greet(ctx context.Context, socket string) error {
+	deadline := time.Now().Add(QMPGreetingTimeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	wait := time.Until(deadline)
+	if err := c.conn.SetReadDeadline(deadline); err != nil {
+		return err
+	}
+	stop := context.AfterFunc(ctx, func() { c.conn.SetReadDeadline(time.Now()) })
+	var hello struct {
+		QMP *struct{ Version json.RawMessage }
+	}
+	err := c.dec.Decode(&hello)
+	stop()
+	var timeout net.Error
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case errors.As(err, &timeout) && timeout.Timeout():
+		return fmt.Errorf("QMP %s sent no greeting within %s: another client holds the socket, and QEMU serves one QMP client at a time", socket, wait.Round(100*time.Millisecond))
+	case err != nil:
+		return fmt.Errorf("QMP greeting: %w", err)
+	case hello.QMP == nil || hello.QMP.Version == nil:
+		return errors.New("QMP greeting: invalid greeting")
+	}
+	return c.conn.SetReadDeadline(time.Time{})
 }
 
 func (c *QMPClient) Close() error { return c.conn.Close() }
@@ -78,17 +116,6 @@ func (c *QMPClient) Execute(ctx context.Context, command string, args map[string
 			return ctx.Err()
 		}
 		return fmt.Errorf("QMP %s: %w", command, err)
-	}
-	if c.seq == 0 {
-		var hello struct {
-			QMP *struct{ Version json.RawMessage }
-		}
-		if err := c.dec.Decode(&hello); err != nil {
-			return fail(err)
-		}
-		if hello.QMP == nil || hello.QMP.Version == nil {
-			return fail(errors.New("invalid greeting"))
-		}
 	}
 	c.seq++
 	req := map[string]any{"execute": command, "id": c.seq}
@@ -246,8 +273,9 @@ func ppmToPNG(in io.Reader) ([]byte, int, int, error) {
 			line[4*x+3] = 255
 		}
 	}
+	// Screendumps feed recordings: favor encoding speed over file size.
 	var out bytes.Buffer
-	if err := png.Encode(&out, img); err != nil {
+	if err := (&png.Encoder{CompressionLevel: png.BestSpeed}).Encode(&out, img); err != nil {
 		return nil, 0, 0, err
 	}
 	return out.Bytes(), w, h, nil

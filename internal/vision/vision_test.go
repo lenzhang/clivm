@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
@@ -198,5 +199,82 @@ func TestSharedCornerBadges(t *testing.T) {
 		if got := color.RGBAModel.Convert(img.At(x, 0)); got != palette[i] {
 			t.Errorf("badge %d at x=%d got %v", i+1, x, got)
 		}
+	}
+}
+
+// funcSampler returns frames from next until it reports done.
+type funcSampler struct {
+	next  func(i int) ([]byte, bool)
+	delay time.Duration
+	i     int
+	ready chan struct{}
+}
+
+func (s *funcSampler) CaptureFrame(ctx context.Context, epoch uint64) (*protocol.FramePacket, error) {
+	time.Sleep(s.delay)
+	data, ok := s.next(s.i)
+	if !ok {
+		close(s.ready)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	s.i++
+	return &protocol.FramePacket{Data: data, Epoch: epoch}, nil
+}
+
+// Long recordings keep every change in the count, bounded strip files on
+// disk, and no silent cut-off after a fixed number of frames.
+func TestRecorderLongRun(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	frames := make([][]byte, 2)
+	frames[0], frames[1] = solid(t, 16, 16, color.White), solid(t, 16, 16, color.Black)
+	c := &funcSampler{next: func(i int) ([]byte, bool) { return frames[i%2], i < 300 }, ready: make(chan struct{})}
+	r := SessionRecorder{}
+	if err := r.Start(t.Context(), c, 120); err != nil {
+		t.Fatal(err)
+	}
+	dir := r.run.dir
+	<-c.ready
+	entries, _ := os.ReadDir(dir)
+	if len(entries) > maxKept {
+		t.Fatalf("%d strip files kept", len(entries))
+	}
+	rep, err := r.Stop(t.Context(), "", filepath.Join(t.TempDir(), "strip.png"))
+	if err != nil || rep.UniqueFrames != 300 || rep.Frames != 300 {
+		t.Fatal(rep, err)
+	}
+}
+
+// A capture slower than the frame interval repeats frames: the movie keeps
+// wall-clock length instead of playing back faster.
+func TestRecorderSlowCapture(t *testing.T) {
+	probe, err := exec.LookPath("ffprobe")
+	if _, ferr := exec.LookPath("ffmpeg"); ferr != nil || err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	frames := [][]byte{solid(t, 64, 48, color.White), solid(t, 64, 48, color.Black)}
+	c := &funcSampler{delay: 100 * time.Millisecond, next: func(i int) ([]byte, bool) { return frames[i%2], i < 12 }, ready: make(chan struct{})}
+	r := SessionRecorder{}
+	if err := r.Start(t.Context(), c, 30); err != nil {
+		t.Fatal(err)
+	}
+	<-c.ready
+	movie := filepath.Join(t.TempDir(), "slow.mp4")
+	rep, err := r.Stop(t.Context(), movie, "")
+	if err != nil || rep.UniqueFrames != 12 {
+		t.Fatal(rep, err)
+	}
+	out, err := exec.CommandContext(t.Context(), probe, "-v", "error", "-count_frames", "-show_entries", "stream=nb_read_frames:format=duration", "-of", "default=nw=1:nk=1", movie).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	var seconds float64
+	if _, err := fmt.Sscan(string(out), &count, &seconds); err != nil {
+		t.Fatalf("%q %v", out, err)
+	}
+	want := float64(rep.DurationMS) / 1000
+	if seconds < want-0.1 || seconds > want+0.1 || count < int(want*30)-3 {
+		t.Fatalf("movie %d frames %.2fs, recording %.2fs", count, seconds, want)
 	}
 }

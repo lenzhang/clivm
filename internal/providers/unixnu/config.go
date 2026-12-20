@@ -51,7 +51,21 @@ type TemplateBundle struct {
 // GuestProbe reconnects to the given loopback address, measures signed clock
 // skew, resets stale network sessions and checks two changing canary frames.
 // It must honor ctx, including while waiting for the guest helper to boot.
+// When the helper never answers, it should return a GuestUnreachableError.
 type GuestProbe func(ctx context.Context, address string) (providers.BarrierReport, error)
+
+// GuestUnreachableError reports a guest helper that did not accept a request
+// before the probe's context ended. Err is the last transport error.
+type GuestUnreachableError struct {
+	Attempts int
+	Err      error
+}
+
+func (e *GuestUnreachableError) Error() string {
+	return fmt.Sprintf("guest helper did not answer after %d attempts: %v", e.Attempts, e.Err)
+}
+
+func (e *GuestUnreachableError) Unwrap() error { return e.Err }
 
 type Config struct {
 	Backend                          Backend
@@ -62,7 +76,7 @@ type Config struct {
 	Template                         TemplateBundle // explicit paths override directory discovery
 	CPUs, MemoryMiB                  int
 	EnableKSM                        bool
-	GPU                              string // virtio-gpu (default), droidvm-gpu or ramfb
+	GPU                              string // virtio-gpu (default), ramfb or, with crosvm only, droidvm-gpu
 	CPUAffinity                      bool   // pin each Gunyah vCPU to the same numbered pCPU
 	GuestHelperPort, GuestBridgePort int
 	// CrosvmNet selects a host-managed --net device (e.g. tap-name=tap0).
@@ -71,6 +85,15 @@ type Config struct {
 	GuestProbe GuestProbe
 	Storage    storage.Driver
 	Starter    ProcessStarter
+	// Resolution, as WIDTHxHEIGHT, sets the QEMU virtio-gpu preferred mode
+	// or the crosvm ramfb (simplefb) size, 1920x1080 by default.
+	Resolution string
+	// ExtraArgs are appended to the QEMU command line. Options that open a
+	// window or replace the managed VNC and QMP endpoints are rejected.
+	ExtraArgs []string
+	// DiagnosticsDir keeps the screendump of a guest that fails the restore
+	// barrier. It defaults to "diagnostics" beside the instance directories.
+	DiagnosticsDir string
 }
 
 func (c Config) useQCOW2(data, dir string) (bool, error) {

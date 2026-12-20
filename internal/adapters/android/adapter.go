@@ -99,7 +99,33 @@ func (a *Adapter) adb(ctx context.Context, args ...string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return exec.CommandContext(ctx, bin, argv...).Output()
+	out, err := exec.CommandContext(ctx, bin, argv...).Output()
+	return out, adbError(args, err)
+}
+
+// maxADBStderr bounds the adb diagnostics carried in one error.
+const maxADBStderr = 1024
+
+// adbError adds what adb printed on stderr, such as "device offline" or
+// "device 'emulator-5554' not found", to its bare exit status. The
+// *exec.ExitError stays wrapped.
+func adbError(args []string, err error) error {
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		return err
+	}
+	msg := strings.TrimSpace(string(exit.Stderr))
+	if len(msg) > maxADBStderr {
+		msg = "..." + strings.ToValidUTF8(msg[len(msg)-maxADBStderr:], "")
+	}
+	cmd := "adb"
+	if len(args) > 0 {
+		cmd += " " + args[0]
+	}
+	if msg == "" {
+		return fmt.Errorf("%s: %w", cmd, err)
+	}
+	return fmt.Errorf("%s: %w: %s", cmd, err, msg)
 }
 
 func (*Adapter) Name() string { return "android-avd" }

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -83,6 +82,21 @@ func (r tieredProvider) SaveWarmSnapshot(ctx context.Context, id, name string) e
 		return errors.ErrUnsupported
 	}
 	return saver.SaveWarmSnapshot(ctx, id, name)
+}
+
+func (r tieredProvider) Available() error {
+	if a, ok := r.RuntimeProvider.(providers.Availability); ok {
+		return a.Available()
+	}
+	return nil
+}
+
+func (r tieredProvider) CaptureFrame(ctx context.Context, id string) ([]byte, int, int, error) {
+	display, ok := r.RuntimeProvider.(providers.DisplayCapturer)
+	if !ok {
+		return nil, 0, 0, errors.ErrUnsupported
+	}
+	return display.CaptureFrame(ctx, id)
 }
 
 func (r tieredProvider) Create(ctx context.Context, spec providers.InstanceSpec) (*providers.InstanceHandle, error) {
@@ -291,7 +305,7 @@ func buildTieredRegistry(shareMgr *share.Manager, cfg unixnu.Config, tiers stora
 
 	// Select the local image before optional DevEco or the synthetic provider.
 	if img, _ := harmonyprov.ResolveImages(host.OpenHarmonyDir); img.Kernel != "" {
-		ohos := harmonyprov.NewOpenHarmonyQEMUProvider(harmonyprov.OpenHarmonyQEMUConfig{HDCPath: host.HDCPath})
+		ohos := harmonyprov.NewOpenHarmonyQEMUProvider(openHarmonyConfigFromEnv(host.HDCPath))
 		reg.Register(runtimeFor(ohos, host.OpenHarmonyDir),
 			func(_ context.Context, h *providers.InstanceHandle) (adapters.DeviceAdapter, error) {
 				appID := h.Metadata["app_id"]
@@ -352,8 +366,10 @@ func buildTieredRegistry(shareMgr *share.Manager, cfg unixnu.Config, tiers stora
 	return reg
 }
 
-// DevEco does not expose QMP. Reconnect only this emulator and require
-// changing guest pixels, as required by HarmonyProvider's restore barrier.
+// DevEco does not expose QMP or a guest helper that could paint a marker.
+// Reconnect only this emulator, then require a fresh uitest capture that
+// decodes and is not one flat color, as HarmonyProvider's restore barrier
+// requires. Pixels need not change: an idle home screen is static.
 func probeDevEcoGuest(ctx context.Context, h harmonyprov.HDC) (bool, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -364,18 +380,21 @@ func probeDevEcoGuest(ctx context.Context, h harmonyprov.HDC) (bool, bool, error
 	if err != nil {
 		return false, false, err
 	}
-	var last []byte
+	var last error
 	for {
 		frame, err := a.CaptureFrame(ctx, 0)
 		if err == nil {
-			if last != nil && !bytes.Equal(frame.Data, last) {
+			if err = harmonyprov.CheckCanaryFrame(frame.Data); err == nil {
 				return true, true, nil
 			}
-			last = frame.Data
+		}
+		// A capture cut short by the deadline says nothing about the display.
+		if ctx.Err() == nil || last == nil {
+			last = err
 		}
 		select {
 		case <-ctx.Done():
-			return true, false, errors.Join(errors.New("DevEco display did not change"), ctx.Err(), err)
+			return true, false, fmt.Errorf("DevEco graphics canary: no usable uitest screenCap frame: %w, last capture: %v", ctx.Err(), last)
 		case <-time.After(300 * time.Millisecond):
 		}
 	}
@@ -401,6 +420,23 @@ func qemuConfigFromEnv(template string) (qemu.Config, string) {
 	if cfg.KernelPath != "" {
 		cfg.Target = p.TargetOS("linux")
 		cfg.DisplayDevice = "virtio-gpu-pci"
+	}
+	// Windows templates with virtio-win drivers can use virtio-gpu-pci at a
+	// chosen resolution. Older templates boot from NVMe without viostor.
+	if display := strings.TrimSpace(os.Getenv("CLIVM_QEMU_DISPLAY")); display != "" {
+		cfg.DisplayDevice = display
+	}
+	cfg.Resolution = strings.TrimSpace(os.Getenv("CLIVM_QEMU_RESOLUTION"))
+	cfg.DiskBus = strings.ToLower(strings.TrimSpace(os.Getenv("CLIVM_QEMU_DISK_BUS")))
+	if cfg.Resolution != "" && cfg.DisplayDevice == "" {
+		cfg.DisplayDevice = "virtio-gpu-pci"
+	}
+	if extra := os.Getenv("CLIVM_QEMU_EXTRA_ARGS"); strings.TrimSpace(extra) != "" {
+		args, err := providers.SplitArgs(extra)
+		if err != nil {
+			log.Printf("Ignoring CLIVM_QEMU_EXTRA_ARGS: %v", err)
+		}
+		cfg.ExtraArgs = args
 	}
 	return cfg, template
 }
@@ -436,14 +472,66 @@ func unixnuConfigFromEnv() unixnu.Config {
 	}
 	cpus, _ := strconv.Atoi(strings.TrimSpace(os.Getenv("CLIVM_UNIXNU_CPUS")))
 	memory, _ := strconv.Atoi(strings.TrimSpace(os.Getenv("CLIVM_UNIXNU_MEMORY_MIB")))
-	return unixnu.Config{
+	cfg := unixnu.Config{
 		TemplateDir: dir,
 		OverlayMode: strings.TrimSpace(os.Getenv("CLIVM_UNIXNU_OVERLAY_MODE")),
 		Backend:     unixnu.Backend(strings.TrimSpace(os.Getenv("CLIVM_UNIXNU_BACKEND"))),
 		CPUs:        cpus,
 		MemoryMiB:   memory,
 		EnableKSM:   strings.TrimSpace(os.Getenv("CLIVM_UNIXNU_KSM")) == "1",
+		// Create rejects an unknown GPU, a malformed resolution and extra
+		// options that open a window or replace the managed endpoints.
+		GPU:        strings.ToLower(strings.TrimSpace(os.Getenv("CLIVM_UNIXNU_GPU"))),
+		Resolution: strings.TrimSpace(os.Getenv("CLIVM_UNIXNU_RESOLUTION")),
 	}
+	if extra := os.Getenv("CLIVM_UNIXNU_EXTRA_ARGS"); strings.TrimSpace(extra) != "" {
+		args, err := providers.SplitArgs(extra)
+		if err != nil {
+			log.Printf("Ignoring CLIVM_UNIXNU_EXTRA_ARGS: %v", err)
+		}
+		cfg.ExtraArgs = args
+	}
+	return cfg
+}
+
+// openHarmonyConfigFromEnv reads the optional CLIVM_OPENHARMONY_* sizes and
+// boot timeout. An invalid value is logged and the default is kept.
+func openHarmonyConfigFromEnv(hdcPath string) harmonyprov.OpenHarmonyQEMUConfig {
+	cfg := harmonyprov.OpenHarmonyQEMUConfig{HDCPath: hdcPath}
+	if v := strings.TrimSpace(os.Getenv("CLIVM_OPENHARMONY_RESOLUTION")); v != "" {
+		if w, h, err := qemu.ParseResolution(v); err != nil {
+			log.Printf("Ignoring CLIVM_OPENHARMONY_RESOLUTION: %v", err)
+		} else {
+			cfg.Width, cfg.Height = w, h
+		}
+	}
+	number := func(key string, low, high int) int {
+		v := strings.TrimSpace(os.Getenv(key))
+		if v == "" {
+			return 0
+		}
+		n, err := strconv.Atoi(v)
+		if err != nil || n < low || n > high {
+			log.Printf("Ignoring %s=%q: expected a whole number from %d to %d", key, v, low, high)
+			return 0
+		}
+		return n
+	}
+	cfg.CPUs = number("CLIVM_OPENHARMONY_CPUS", 1, 256)
+	cfg.MemoryMiB = number("CLIVM_OPENHARMONY_MEMORY_MIB", 1024, 1<<20)
+	if v := strings.TrimSpace(os.Getenv("CLIVM_OPENHARMONY_BOOT_TIMEOUT")); v != "" {
+		// Accept a Go duration such as 10m, or whole seconds.
+		d, err := time.ParseDuration(v)
+		if n, e := strconv.Atoi(v); e == nil {
+			d, err = time.Duration(n)*time.Second, nil
+		}
+		if err != nil || d < 10*time.Second {
+			log.Printf("Ignoring CLIVM_OPENHARMONY_BOOT_TIMEOUT=%q: expected a duration of at least 10s, such as 10m or 600", v)
+		} else {
+			cfg.BootTimeout = d
+		}
+	}
+	return cfg
 }
 
 // Adapt the provider's handle to the device and App Bridge factory contracts.
@@ -486,7 +574,7 @@ func probeUnixnuGuest(ctx context.Context, endpoint string) (providers.BarrierRe
 	}
 	// QMP can report running before the guest HTTP helper accepts connections.
 	// Retry transport errors within the provider's boot deadline only.
-	for {
+	for attempts := 1; ; attempts++ {
 		var report providers.BarrierReport
 		err := bridge.Call(ctx, "POST", "/barrier", nil, &report)
 		var transportErr *url.Error
@@ -495,7 +583,7 @@ func probeUnixnuGuest(ctx context.Context, endpoint string) (providers.BarrierRe
 		}
 		select {
 		case <-ctx.Done():
-			return providers.BarrierReport{}, errors.Join(ctx.Err(), err)
+			return providers.BarrierReport{}, errors.Join(ctx.Err(), &unixnu.GuestUnreachableError{Attempts: attempts, Err: err})
 		case <-time.After(250 * time.Millisecond):
 		}
 	}

@@ -52,7 +52,7 @@ export PATH="$PWD/bin:$PATH"
 | Android | `clivm setup --target android` | Android SDK and a test AVD (`CLIVM_ANDROID_AVD`). [`clivm-fastui.jar`](native/android-fastui/) is optional. UI reads fall back to UI Automator. |
 | iOS | `clivm setup --target ios` | Xcode Simulator runtime and `CLIVM_IOS_TEMPLATE_UDID`. Point `CLIVM_IOS_WDA_URL` at WebDriverAgent for UI interaction. `deploy`, `screenshot` and `act launch` work through `simctl` alone. |
 | macOS | `clivm setup --target macos --dir ./templates/macos` | A UniXNU template for `unixnu-virt`. The default `apple-vz` uses a [VZ runner](native/macos-vz-runner/) and a [guest helper](native/macos-helper/), included in the Apple silicon archive |
-| Windows | `clivm setup --target windows --dir ./templates/windows` | QEMU, swtpm, `CLIVM_WIN_FIRMWARE` and a Windows ARM64 image with the guest helper |
+| Windows | `clivm setup --target windows --dir ./templates/windows` | QEMU, swtpm, `CLIVM_WIN_FIRMWARE` and a Windows ARM64 image with the guest helper. [Prepare an installed image](internal/providers/qemu/README.md#prepare-a-windows-template) with `native/win-helper/build.sh` and `setup.ps1` |
 | HarmonyOS / OpenHarmony | `clivm setup --target harmonyos` | QEMU and `qemu-img`. Setup reuses a verified `hdc` from DevEco Studio or `CLIVM_HDC_PATH`. If the SDK download fails, setup keeps the downloaded QEMU images for the next run. |
 
 For standard `.hap` builds, **`openharmony-qemu` needs neither DevEco Studio nor a Huawei ID**. To test commercial HMS Kits, configure a DevEco emulator and use `clivm up --provider deveco-emu`. See the [platform guide](https://lenzhang.github.io/clivm/docs.html#install) for configuration details.

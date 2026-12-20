@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/color"
+	"image/draw"
 	"image/png"
 	"net"
 	"os"
@@ -108,14 +111,66 @@ func TestQMPHelper(t *testing.T) {
 			t.Fatal(err)
 		}
 		log.WriteString(msg.Execute + "\n")
-		if msg.Execute == "screendump" {
-			if err := os.WriteFile(msg.Arguments["filename"], []byte("P6\n1 1\n255\n\x20\x0a\x23"), 0600); err != nil {
+		result := map[string]any{}
+		switch msg.Execute {
+		case "screendump":
+			// Two different pixels, or the frame the test left in OHOS_FRAME.
+			frame := []byte("P6\n2 1\n255\n\x20\x0a\x23\x00\x00\x00")
+			if data, err := os.ReadFile(os.Getenv("OHOS_FRAME")); err == nil {
+				frame = data
+			}
+			if err := os.WriteFile(msg.Arguments["filename"], frame, 0600); err != nil {
 				t.Fatal(err)
 			}
+		case "query-status":
+			result = map[string]any{"status": "running", "running": true}
 		}
-		enc.Encode(map[string]any{"id": msg.ID, "return": map[string]any{}})
+		enc.Encode(map[string]any{"id": msg.ID, "return": result})
 		if msg.Execute == "quit" {
 			return
+		}
+	}
+}
+
+// setFrame replaces the fake QEMU's next screendump atomically.
+func setFrame(t *testing.T, ppm string) {
+	path := os.Getenv("OHOS_FRAME")
+	if err := os.WriteFile(path+".new", []byte(ppm), 0600); err != nil {
+		t.Error(err)
+	}
+	if err := os.Rename(path+".new", path); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestFrameDetail(t *testing.T) {
+	encode := func(img image.Image) []byte {
+		var b bytes.Buffer
+		if err := png.Encode(&b, img); err != nil {
+			t.Fatal(err)
+		}
+		return b.Bytes()
+	}
+	black := image.NewRGBA(image.Rect(0, 0, 360, 720))
+	draw.Draw(black, black.Bounds(), image.NewUniform(color.Black), image.Point{}, draw.Src)
+	static := image.NewRGBA(black.Bounds())
+	draw.Draw(static, static.Bounds(), image.NewUniform(color.Black), image.Point{}, draw.Src)
+	static.Set(359, 719, color.RGBA{0x30, 0x30, 0x30, 0xff}) // a lone status bar pixel
+	gray := image.NewGray(image.Rect(0, 0, 4, 4))
+	for _, tc := range []struct {
+		name string
+		data []byte
+		want string
+	}{
+		{"static", encode(static), ""},
+		{"black", encode(black), "360x720 screen is a single color (#000000)"},
+		{"gray", encode(gray), "4x4 screen is a single color"},
+		{"garbage", []byte("P6\n1 1\n255\nABC"), "not a PNG"},
+		{"empty", nil, "not a PNG"},
+	} {
+		err := frameDetail(tc.data)
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: %v", tc.name, err)
 		}
 	}
 }
@@ -148,6 +203,7 @@ func ohosFixture(t *testing.T, kernel string) (OpenHarmonyQEMUConfig, providers.
 	t.Setenv("OHOS_READY", filepath.Join(dir, "ready"))
 	t.Setenv("OHOS_QMP_LOG", filepath.Join(dir, "monitor"))
 	t.Setenv("OHOS_HDC_LOG", filepath.Join(dir, "hdc.log"))
+	t.Setenv("OHOS_FRAME", filepath.Join(dir, "frame.ppm"))
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	write(filepath.Join(dir, "qemu-img"), `#!/bin/sh
 [ "$1 $2 $3 $4 $5 $6" = "create -f qcow2 -F raw -b" ] || exit 1
@@ -156,6 +212,14 @@ echo "$7" > "$8"
 `)
 	write(filepath.Join(dir, "qemu-system-aarch64"), `#!/bin/sh
 echo "$@" > args
+if [ -n "$OHOS_QEMU_FAIL" ]; then
+  i=0
+  while [ $i -lt 40 ]; do echo "qemu-system-aarch64: warning: early line $i" >&2; i=$((i+1)); done
+  for arg; do case "$arg" in file:*serial.log) echo "Kernel panic - not syncing: VFS: Unable to mount root fs" > "${arg#file:}" ;; esac; done
+  echo "qemu-system-aarch64: -accel hvf: Error: HV_UNSUPPORTED" >&2
+  exit 3
+fi
+for arg; do case "$arg" in file:*serial.log) echo "init: start service foundation" > "${arg#file:}" ;; esac; done
 export OHOS_QMP_HELPER=1
 exec "$OHOS_BIN" -test.run=^TestQMPHelper$ -- "$@"
 `)
@@ -171,7 +235,10 @@ if [ -n "$OHOS_PRIVATE" ]; then
     -t) [ "$3" = -s ] || exit 1; target="$2"; shift 4; set -- -t "$target" "$@" ;;
   esac
 fi
-if [ "$1" = tconn ]; then exit 0; fi
+if [ "$1" = tconn ]; then
+  if [ -n "$OHOS_NO_GUEST" ]; then echo "[Fail]Connect failed"; exit 1; fi
+  exit 0
+fi
 [ "$1" = -t ] || exit 1
 shift 2
 case "$*" in
@@ -243,6 +310,18 @@ func TestOpenHarmonyQEMU(t *testing.T) {
 		}
 	}
 	verifyOHOS(t, p, h)
+	// A screen of one color fails the canary. One that is drawn while the
+	// barrier retries passes.
+	p.graphicsWait = 0
+	setFrame(t, "P6\n2 1\n255\n\x00\x00\x00\x00\x00\x00")
+	if r, err := p.VerifyRestoreBarrier(ctx, h.InstanceID); err == nil || r.GraphicsCanaryOK || !strings.Contains(r.FailureReason, "2x1 screen is a single color (#000000)") {
+		t.Fatal(r, err)
+	}
+	p.graphicsWait = 5 * time.Second
+	time.AfterFunc(700*time.Millisecond, func() { setFrame(t, "P6\n2 1\n255\n\x00\x00\x00\xff\xff\xff") })
+	if r, err := p.VerifyRestoreBarrier(ctx, h.InstanceID); err != nil || !r.GraphicsCanaryOK {
+		t.Fatal(r, err)
+	}
 	t.Setenv("OHOS_CLOCK", "1")
 	if r, err := p.VerifyRestoreBarrier(ctx, h.InstanceID); err == nil || r.FailureReason == "" {
 		t.Fatal("accepted stale guest clock")
@@ -253,7 +332,7 @@ func TestOpenHarmonyQEMU(t *testing.T) {
 	if _, err := os.Stat(h.WorkDir); !os.IsNotExist(err) || len(p.instances) != 0 {
 		t.Fatal("instance leaked")
 	}
-	if got := read(os.Getenv("OHOS_QMP_LOG")); got != "qmp_capabilities\nscreendump\nstop\ncont\nscreendump\nquit" {
+	if got := read(os.Getenv("OHOS_QMP_LOG")); !regexp.MustCompile(`^qmp_capabilities\nscreendump\nstop\ncont\nscreendump\nscreendump\n(screendump\n){2,}quit$`).MatchString(got) {
 		t.Fatal(got)
 	}
 	lines := strings.Split(read(os.Getenv("OHOS_HDC_LOG")), "\n")
@@ -279,8 +358,24 @@ func TestOpenHarmonyValidationAndTimeout(t *testing.T) {
 	cfg.BootTimeout = 150 * time.Millisecond
 	cfg.Width, cfg.Height = 432, 864
 	cfg.Accel = "kvm"
-	p := NewOpenHarmonyQEMUProvider(cfg)
 	ctx := t.Context()
+	for name, bad := range map[string]func(*OpenHarmonyQEMUConfig){
+		"width":   func(c *OpenHarmonyQEMUConfig) { c.Width = 100 },
+		"height":  func(c *OpenHarmonyQEMUConfig) { c.Height = -720 },
+		"cpus":    func(c *OpenHarmonyQEMUConfig) { c.CPUs = -1 },
+		"memory":  func(c *OpenHarmonyQEMUConfig) { c.MemoryMiB = 512 },
+		"timeout": func(c *OpenHarmonyQEMUConfig) { c.BootTimeout = -time.Second },
+	} {
+		c := cfg
+		bad(&c)
+		if _, err := NewOpenHarmonyQEMUProvider(c).Create(ctx, s); err == nil {
+			t.Errorf("%s: accepted %+v", name, c)
+		}
+	}
+	if entries, _ := os.ReadDir(s.WorkDir); len(entries) != 0 {
+		t.Fatal("invalid configuration left files", entries)
+	}
+	p := NewOpenHarmonyQEMUProvider(cfg)
 	nested := s
 	nested.WorkDir = filepath.Join(s.TemplateDir, "work")
 	if _, err := p.Create(ctx, nested); err == nil {
@@ -292,17 +387,15 @@ func TestOpenHarmonyValidationAndTimeout(t *testing.T) {
 	}
 	defer p.Destroy(ctx, s.InstanceID)
 	i := p.instances[s.InstanceID]
-	args, err := p.args(ctx, i)
+	args, _, err := p.args(ctx, i)
 	if err != nil || i.images.QEMU != "qemu-system-x86_64" || !strings.Contains(strings.Join(args, " "), "-machine q35 -enable-kvm -cpu host") || !strings.Contains(strings.Join(args, " "), "432x864 console=ttyS0") {
 		t.Fatal(args, err)
 	}
 	if err = p.Start(ctx, h.InstanceID); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal(err)
 	}
-	select {
-	case <-i.done:
-	default:
-		t.Fatal("VM still running")
+	if i.cmd != nil || i.done != nil {
+		t.Fatal("VM still tracked after a failed start")
 	}
 	if err = os.Remove(filepath.Join(s.TemplateDir, "vendor.img")); err != nil {
 		t.Fatal(err)
@@ -310,6 +403,103 @@ func TestOpenHarmonyValidationAndTimeout(t *testing.T) {
 	s.InstanceID = "missing"
 	if _, err := p.Create(ctx, s); err == nil || !strings.Contains(err.Error(), "vendor.img") {
 		t.Fatal(err)
+	}
+}
+
+// A QEMU that exits during boot reports its exit status and the end of
+// qemu.log and serial.log, where the fatal lines are.
+func TestOpenHarmonyStartFailure(t *testing.T) {
+	cfg, s := ohosFixture(t, "Image")
+	p := NewOpenHarmonyQEMUProvider(cfg)
+	ctx := t.Context()
+	h, err := p.Create(ctx, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Destroy(ctx, h.InstanceID)
+	t.Setenv("OHOS_QEMU_FAIL", "1")
+	err = p.Start(ctx, h.InstanceID)
+	if err == nil {
+		t.Fatal("started")
+	}
+	msg := err.Error()
+	for _, want := range []string{"QEMU exited before boot completed: exit status 3", "qemu.log:\n", "early line 39\nqemu-system-aarch64: -accel hvf: Error: HV_UNSUPPORTED",
+		"serial.log:\nKernel panic - not syncing"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("missing %q in %s", want, msg)
+		}
+	}
+	if strings.Contains(msg, "early line 0\n") {
+		t.Error("kept the start of qemu.log instead of its end", msg)
+	}
+	// The failed instance can start again without Destroy, on its own port.
+	i := p.instances[s.InstanceID]
+	if i.cmd != nil || i.reservation == nil || i.reservation.Addr().String() != h.ControlEndpoint {
+		t.Fatal("failed start left the instance unusable")
+	}
+	t.Setenv("OHOS_QEMU_FAIL", "")
+	if err = p.Start(ctx, h.InstanceID); err != nil {
+		t.Fatal(err)
+	}
+	if hdc, err := p.HDC(h.InstanceID); err != nil || hdc.Target != h.ControlEndpoint {
+		t.Fatal(hdc, err)
+	}
+	if err = p.Start(ctx, h.InstanceID); err == nil {
+		t.Fatal("started twice")
+	}
+}
+
+// A boot that does not finish names the stalled step and its last error,
+// the QEMU state, a saved screen, a hint and the console tail. Reset shares it.
+func TestOpenHarmonyBootDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		name, accel, env string
+		reset            bool
+		want             []string
+	}{
+		{"tcg", "tcg", "OHOS_NEVER", false, []string{`but bootevent.boot.completed stayed "0" within`,
+			"hint: QEMU emulates this arm64 guest with TCG", "CLIVM_OPENHARMONY_ACCEL=hvf", "CLIVM_OPENHARMONY_BOOT_TIMEOUT (now 2s)"}},
+		{"no guest", "kvm", "OHOS_NO_GUEST", false, []string{"(guest TCP 55555) within", "attempts, last error: hdc tconn: exit status 1: [Fail]Connect failed: context deadline exceeded\n",
+			"hint: hdcd in the guest never answered"}},
+		{"reset", "kvm", "OHOS_NEVER", true, []string{"OpenHarmony boot after reset: ", `but bootevent.boot.completed stayed "0" within`, "hint: the guest runs but has not finished booting", "shell hilog"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, s := ohosFixture(t, "Image")
+			cfg.Accel, cfg.BootTimeout = tc.accel, 2*time.Second
+			p := NewOpenHarmonyQEMUProvider(cfg)
+			ctx := t.Context()
+			h, err := p.Create(ctx, s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer p.Destroy(ctx, h.InstanceID)
+			if tc.reset {
+				if err = p.Start(ctx, h.InstanceID); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv(tc.env, "1")
+				err = p.Reset(ctx, h.InstanceID, protocol.ResetDevice)
+			} else {
+				t.Setenv(tc.env, "1")
+				err = p.Start(ctx, h.InstanceID)
+			}
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatal(err)
+			}
+			screen := filepath.Join(filepath.Dir(h.WorkDir), "diagnostics", filepath.Base(h.WorkDir)+"-boot.png")
+			for _, want := range append(tc.want, "on "+h.ControlEndpoint, "QEMU: running", "screen: "+screen, "serial.log:\ninit: start service foundation") {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("missing %q in %v", want, err)
+				}
+			}
+			data, err := os.ReadFile(screen)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = png.Decode(bytes.NewReader(data)); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

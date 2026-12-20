@@ -179,6 +179,35 @@ func TestSimulatorCaptureFrameFailure(t *testing.T) {
 	}
 }
 
+// A fake xcrun on PATH stands in for simctl. No simulator is started.
+func TestSimctlErrorsNameSubcommand(t *testing.T) {
+	bin := t.TempDir()
+	script := `#!/bin/sh
+case "$2" in
+bootstatus) exec /bin/sleep 5 ;;
+boot) echo "Unable to boot device in current state: Booted" >&2; exit 149 ;;
+esac
+exit 2
+`
+	if err := os.WriteFile(filepath.Join(bin, "xcrun"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	var run Runner
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := run.Simctl(ctx, "bootstatus", "sim", "-b")
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.HasPrefix(err.Error(), "simctl bootstatus: xcrun: killed after ") ||
+		!strings.HasSuffix(err.Error(), ": context deadline exceeded") || time.Since(start) > 3*time.Second {
+		t.Fatal(err)
+	}
+	_, err = run.Simctl(t.Context(), "boot", "sim")
+	if err == nil || err.Error() != "simctl boot: xcrun: exit status 149: Unable to boot device in current state: Booted" {
+		t.Fatal(err)
+	}
+}
+
 func TestSimulatorCrashReports(t *testing.T) {
 	dir := t.TempDir()
 	s := Simulator{AppID: "dev.demo", UDID: "sim", DiagnosticReportsDir: dir}

@@ -62,7 +62,7 @@ func (r *SimctlProvider) Create(ctx context.Context, s providers.InstanceSpec) (
 		wdaURL = strings.TrimSpace(os.Getenv("CLIVM_IOS_WDA_URL"))
 	}
 	if wdaURL != "" {
-		device.WDA = &apple.WDAClient{BaseURL: wdaURL, BundleID: device.AppID, Scale: 1}
+		device.WDA = &apple.WDAClient{BaseURL: wdaURL, BundleID: device.AppID}
 	}
 	if s.Recipe.ArtifactPath != "" {
 		if _, err := device.ValidateBundle(ctx, s.Recipe.ArtifactPath); err != nil {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"image/color"
 	"image/png"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -223,5 +224,18 @@ func TestBadPPM(t *testing.T) {
 		if _, _, _, err := ppmToPNG(strings.NewReader(src)); err == nil {
 			t.Fatalf("accepted %q", src)
 		}
+	}
+}
+
+// QEMU queues a second QMP client without a greeting. Fail fast and say why.
+func TestQMPBusySocket(t *testing.T) {
+	old := QMPGreetingTimeout
+	QMPGreetingTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { QMPGreetingTimeout = old })
+	socket := socketServer(t, func(c net.Conn) { io.Copy(io.Discard, c) })
+	start := time.Now()
+	_, err := DialQMP(t.Context(), socket)
+	if err == nil || !strings.Contains(err.Error(), "another client holds the socket") || time.Since(start) > 2*time.Second {
+		t.Fatal(err, time.Since(start))
 	}
 }
