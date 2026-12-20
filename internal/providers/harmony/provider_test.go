@@ -338,3 +338,31 @@ func TestDevEcoBootTimeoutNamesStep(t *testing.T) {
 		})
 	}
 }
+
+func TestReconnectReportsLastAttempt(t *testing.T) {
+	for _, tc := range []struct{ name, tconn, param, want string }{
+		{"refused", `echo '[Fail]Connect failed'; exit 1`, `exit 2`, "last attempt: hdc tconn: exit status 1: [Fail]Connect failed"},
+		{"booting", `exit 0`, `echo 0`, `last attempt: bootevent.boot.completed is "0"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := HDC{Path: filepath.Join(t.TempDir(), "fake-hdc"), Target: "127.0.0.1:9020"}
+			script := `#!/bin/sh
+case "$*" in
+"tconn 127.0.0.1:9020 -remove") exit 0 ;;
+"tconn 127.0.0.1:9020") ` + tc.tconn + ` ;;
+"-t 127.0.0.1:9020 shell param get bootevent.boot.completed") ` + tc.param + ` ;;
+*) exit 2 ;;
+esac
+`
+			if err := os.WriteFile(h.Path, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			err := h.Reconnect(ctx)
+			if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "reconnect hdc 127.0.0.1:9020") || !strings.Contains(err.Error(), tc.want) {
+				t.Fatal(err)
+			}
+		})
+	}
+}
