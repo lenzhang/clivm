@@ -741,3 +741,96 @@ func TestGuestSyncClock(t *testing.T) {
 		t.Fatal(body)
 	}
 }
+
+// A selector looks again when the tree misses its node for a moment, and a
+// node that never comes is reported stale after about a second.
+func TestMacOSPerformActionWaitsForLateNode(t *testing.T) {
+	button := AXNode{Role: "AXButton", Title: "Go", Enabled: true, Identifier: "go"}
+	button.Size.Width, button.Size.Height = 40, 20
+	var reads atomic.Int32
+	bridge := macosGuest(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/proc":
+			fmt.Fprint(w, `{"app_id":"dev.demo","members":[{"role":"main","pid":42,"running":true}]}`)
+		case "/tree":
+			root := AXNode{Role: "AXWindow", Title: "Demo"}
+			if reads.Add(1) >= 3 {
+				root.Children = []AXNode{button}
+			}
+			json.NewEncoder(w).Encode(root)
+		case "/frontmost":
+			fmt.Fprint(w, `{"pid":42,"app_id":"dev.demo","name":"Demo"}`)
+		case "/input":
+			fmt.Fprint(w, `{"ok":true}`)
+		}
+	})
+	m := NewMacOSGuestAdapter(bridge, "dev.demo")
+	rep, err := m.PerformAction(t.Context(), 1, p.ActionRequest{Kind: p.ActionTap, Target: p.Selector{TestID: "go"}})
+	if err != nil || rep.Status != p.ExecApplied || reads.Load() != 3 {
+		t.Fatal(rep, reads.Load(), err)
+	}
+	start := time.Now()
+	rep, err = m.PerformAction(t.Context(), 1, p.ActionRequest{Kind: p.ActionTap, Target: p.Selector{TestID: "missing"}})
+	if err != nil || rep.Status != p.ExecStaleRef || time.Since(start) < time.Second || time.Since(start) > 3*time.Second {
+		t.Fatal(rep, time.Since(start), err)
+	}
+}
+
+// A target the engine resolved stays valid when the tree then changes
+// elsewhere, as when an overlay scroll bar fades: the adapter finds the
+// same element by its fingerprint. Two elements with that fingerprint are
+// stale.
+func TestMacOSPerformActionAfterUnrelatedChange(t *testing.T) {
+	button := AXNode{Role: "AXButton", Title: "Zero", Enabled: true, Identifier: "btn_zero"}
+	button.Size.Width, button.Size.Height = 40, 20
+	var reads atomic.Int32
+	var twins atomic.Bool
+	bridge := macosGuest(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/proc":
+			fmt.Fprint(w, `{"app_id":"dev.demo","members":[{"role":"main","pid":42,"running":true}]}`)
+		case "/tree":
+			root := AXNode{Role: "AXWindow", Title: "Demo", Children: []AXNode{button}}
+			if reads.Add(1)%2 == 0 {
+				root.Children = append(root.Children, AXNode{Role: "AXScrollBar"})
+			}
+			if twins.Load() {
+				root.Children = append(root.Children, button)
+			}
+			json.NewEncoder(w).Encode(root)
+		case "/frontmost":
+			fmt.Fprint(w, `{"pid":42,"app_id":"dev.demo","name":"Demo"}`)
+		case "/input":
+			fmt.Fprint(w, `{"ok":true}`)
+		}
+	})
+	m := NewMacOSGuestAdapter(bridge, "dev.demo")
+	tap := func() p.ExecutionStatus {
+		t.Helper()
+		// What the engine sends: the ref it resolved and the fingerprint.
+		s, err := m.InspectUI(t.Context(), 1, p.UIQuery{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ref string
+		for _, n := range s.Nodes {
+			if n.TestID == "btn_zero" {
+				ref = n.Ref
+			}
+		}
+		fp := p.NodeFingerprint{Role: "AXButton", Label: "Zero", TestID: "btn_zero"}
+		rep, err := m.PerformAction(t.Context(), 1, p.ActionRequest{Kind: p.ActionTap, Target: p.Selector{Ref: ref, Fingerprint: &fp}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rep.Status
+	}
+	if s := tap(); s != p.ExecApplied {
+		t.Fatal(s)
+	}
+	twins.Store(true)
+	reads.Store(0)
+	if s := tap(); s != p.ExecStaleRef {
+		t.Fatal(s)
+	}
+}

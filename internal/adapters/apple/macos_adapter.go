@@ -362,6 +362,15 @@ func flattenAX(root AXNode, q p.UIQuery, s *p.UISnapshot, base uint64) []flatNod
 	return all
 }
 
+func anySelected(nodes []flatNode, t p.Selector) bool {
+	for _, n := range nodes {
+		if selected(n, t) {
+			return true
+		}
+	}
+	return false
+}
+
 func selected(n flatNode, t p.Selector) bool {
 	fp := p.NodeFingerprint{Role: n.Role, Label: n.Name, TestID: n.TestID, ParentItem: n.ParentItem}
 	return (t.Ref == "" || n.Ref == t.Ref) && (t.TestID == "" || n.TestID == t.TestID) &&
@@ -398,6 +407,19 @@ func (m *MacOSGuestAdapter) PerformAction(ctx context.Context, epoch uint64, r p
 		if e != nil {
 			return rep, e
 		}
+		// An app's accessibility tree can miss nodes for a moment, right
+		// after launch or while a window lays out. A selector without refs
+		// that finds nothing looks again for up to a second.
+		for wait := 0; r.Target.Ref == "" && r.Target.Within == nil && wait < 4 && !anySelected(nodes, r.Target); wait++ {
+			select {
+			case <-ctx.Done():
+				return rep, ctx.Err()
+			case <-time.After(250 * time.Millisecond):
+			}
+			if s, nodes, e = m.inspect(ctx, epoch, p.UIQuery{}); e != nil {
+				return rep, e
+			}
+		}
 		candidates := nodes
 		if r.Target.Within != nil {
 			var scope []flatNode
@@ -426,7 +448,27 @@ func (m *MacOSGuestAdapter) PerformAction(ctx context.Context, epoch uint64, r p
 				matches = append(matches, n)
 			}
 		}
-		if len(matches) == 0 || ((r.Target.Ref != "" || r.Target.Within != nil) && s.Revision != old) {
+		moved := s.Revision != old
+		if moved && r.Target.Ref != "" && r.Target.Fingerprint != nil && r.Target.Within == nil {
+			// The tree changed after the engine resolved the target, often
+			// elsewhere: an overlay scroll bar fading, a label updating.
+			// Refs are numbered per revision, so find the same element by
+			// what it is. Only a unique match counts.
+			t := r.Target
+			t.Ref = ""
+			matches = nil
+			for _, n := range candidates {
+				if selected(n, t) {
+					matches = append(matches, n)
+				}
+			}
+			if len(matches) != 1 {
+				rep.Status = p.ExecStaleRef
+				return rep, nil
+			}
+			moved = false
+		}
+		if len(matches) == 0 || ((r.Target.Ref != "" || r.Target.Within != nil) && moved) {
 			rep.Status = p.ExecStaleRef
 			return rep, nil
 		}
