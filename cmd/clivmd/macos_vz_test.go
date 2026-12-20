@@ -1,0 +1,172 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"image/png"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"clivm/internal/client"
+	p "clivm/internal/protocol"
+)
+
+// TestLocalMacOSVZSession runs a macOS guest from a template that clivm
+// template prepare --target macos wrote, through the daemon. It deploys the
+// Verify Lab app, drives it, reads its database, resets it, and saves and
+// restores a snapshot. Set CLIVM_TEST_MACOS_VZ_TEMPLATE to the template,
+// CLIVM_TEST_MACOS_APP to CLIVMVerifyLabMac.app and CLIVM_VZ_RUNNER to a
+// signed clivm-vz-runner. The VM has no window.
+func TestLocalMacOSVZSession(t *testing.T) {
+	template, app := os.Getenv("CLIVM_TEST_MACOS_VZ_TEMPLATE"), os.Getenv("CLIVM_TEST_MACOS_APP")
+	if template == "" || app == "" || os.Getenv("CLIVM_VZ_RUNNER") == "" {
+		t.Skip("set CLIVM_TEST_MACOS_VZ_TEMPLATE, CLIVM_TEST_MACOS_APP and CLIVM_VZ_RUNNER for a local headless macOS VM")
+	}
+	root := t.TempDir()
+	work := filepath.Join(root, "instances")
+	t.Setenv("CLIVM_EPHEMERAL_DIR", work)
+	t.Setenv("CLIVM_SNAPSHOT_DIR", filepath.Join(root, "snapshots"))
+	t.Setenv("CLIVM_HOST_CONFIG", filepath.Join(root, "host.json"))
+	t.Setenv("CLIVM_MACOS_TEMPLATE_DIR", template)
+	t.Setenv("CLIVM_UNIXNU_TEMPLATE_DIR", "")
+	t.Setenv(p.EnvSessionID, "")
+	t.Setenv(p.EnvDaemonURL, "")
+	t.Setenv(p.EnvSocketPath, filepath.Join(root, "s"))
+	ln, err := net.Listen("unix", os.Getenv(p.EnvSocketPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Minute)
+	done := make(chan error, 1)
+	go func() { done <- serve(ctx, buildDefaultRegistry(nil), []net.Listener{ln}) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+		if entries, _ := os.ReadDir(work); len(entries) > 0 {
+			t.Errorf("leaked instance files: %v", entries)
+		}
+	}()
+	c := client.New()
+	const appID = "com.clivm.verifylab.mac"
+	start := time.Now()
+	s, err := c.Up(ctx, p.UpRequest{Target: p.TargetMacOS, AppID: appID, ArtifactPath: app})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid := s.Identity.SessionID
+	defer c.Down(context.WithoutCancel(ctx), sid)
+	if s.Provider != "apple-vz" || s.Phase != p.PhaseLeased || s.ClockSkewMS < -1000 || s.ClockSkewMS > 1000 {
+		t.Fatalf("unexpected session %+v", s)
+	}
+	t.Logf("cold boot and deploy took %s, clock skew %d ms", time.Since(start).Round(time.Second), s.ClockSkewMS)
+
+	find := func(id string) p.UINode {
+		t.Helper()
+		ui, err := c.UI(ctx, sid, p.UIQuery{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range ui.Nodes {
+			if n.TestID == id {
+				return n
+			}
+		}
+		t.Fatalf("no %s in %d nodes", id, len(ui.Nodes))
+		return p.UINode{}
+	}
+	act := func(r p.ActionRequest) {
+		t.Helper()
+		r.Wait = p.WaitSpec{Mode: p.WaitAck}
+		res, err := c.Act(ctx, sid, r)
+		if err != nil || res.Execution.Status != p.ExecApplied {
+			t.Fatalf("%s: %+v %v", r.Kind, res.Execution, err)
+		}
+	}
+	act(p.ActionRequest{Kind: p.ActionTap, Target: p.Selector{TestID: "btn_inc5"}})
+	act(p.ActionRequest{Kind: p.ActionTap, Target: p.Selector{TestID: "btn_inc1"}})
+	waitFor(t, func() bool { n := find("tv_counter"); return strings.Contains(n.Name+n.Value, "6") })
+	act(p.ActionRequest{Kind: p.ActionType, Target: p.Selector{TestID: "input_task"}, Text: "Real guest task"})
+	act(p.ActionRequest{Kind: p.ActionTap, Target: p.Selector{TestID: "btn_submit"}})
+	sql := func() string {
+		t.Helper()
+		res, err := c.StateSQL(ctx, sid, p.SQLQueryRequest{RootAlias: "@sandbox", DBPath: "verifylab.sqlite", Query: "SELECT title FROM tasks"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var titles []string
+		for _, row := range res.Rows {
+			titles = append(titles, row["title"].(string))
+		}
+		return strings.Join(titles, ",")
+	}
+	waitFor(t, func() bool { return sql() == "Real guest task" })
+
+	shot, err := c.Screenshot(ctx, sid, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if img, err := png.DecodeConfig(bytes.NewReader(shot.Data)); err != nil || img.Width < 800 {
+		t.Fatalf("screenshot %dx%d: %v", img.Width, img.Height, err)
+	}
+
+	if _, err := c.Reset(ctx, sid, p.ResetRequest{Scope: p.ResetProcess}); err != nil {
+		t.Fatal(err)
+	}
+	if got := sql(); got != "Real guest task" {
+		t.Fatalf("a process reset lost data: %q", got)
+	}
+	if _, err := c.Reset(ctx, sid, p.ResetRequest{Scope: p.ResetAppData}); err != nil {
+		t.Fatal(err)
+	}
+	find("btn_submit")
+	if got := sql(); got != "" {
+		t.Fatalf("an app-data reset kept %q", got)
+	}
+
+	act(p.ActionRequest{Kind: p.ActionTap, Target: p.Selector{TestID: "btn_inc1"}})
+	if _, err := c.SaveSnapshot(ctx, sid, p.SnapshotSaveRequest{Name: "macos-warm"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Down(ctx, sid); err != nil {
+		t.Fatal(err)
+	}
+	// Time passes between save and restore; the barrier sets the clock.
+	time.Sleep(5 * time.Second)
+	start = time.Now()
+	s, err = c.Up(ctx, p.UpRequest{Target: p.TargetMacOS, Snapshot: "macos-warm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid = s.Identity.SessionID
+	defer c.Down(context.WithoutCancel(ctx), sid)
+	if s.Provider != "apple-vz" || s.ClockSkewMS < -1000 || s.ClockSkewMS > 1000 {
+		t.Fatalf("unexpected restored session %+v", s)
+	}
+	t.Logf("restore took %s, clock skew %d ms", time.Since(start).Round(time.Second), s.ClockSkewMS)
+	waitFor(t, func() bool { n := find("tv_counter"); return strings.Contains(n.Name+n.Value, "1") })
+	if _, err := c.Reset(ctx, sid, p.ResetRequest{Scope: p.ResetDevice}); err != nil {
+		t.Fatal(err)
+	}
+	find("btn_submit")
+	if _, err := c.Down(ctx, sid); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.DeleteSnapshot(ctx, "macos-warm"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func waitFor(t *testing.T, ok func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(15 * time.Second); !ok(); time.Sleep(300 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("condition not met in 15 s")
+		}
+	}
+}
