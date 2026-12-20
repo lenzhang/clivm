@@ -153,7 +153,8 @@ case "$*" in
   "shell date +%s") date +%s ;;
   "shell uitest screenCap "*|"shell rm -f "*) exit 0 ;;
   "file recv "*) cp "$FAKE_SDK/frame" "$4" ;;
-  "shell aa start -a EntryAbility -b org.example") exit 0 ;;
+  "shell bm dump -n org.example") echo '{"mainElementName": "EntryAbility"}' ;;
+  "shell aa start -a EntryAbility -b org.example") echo "start ability successfully." ;;
   "shell pidof org.example") echo 42 ;;
   *) exit 1 ;;
 esac`,
