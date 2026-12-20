@@ -402,6 +402,23 @@ func qemuConfigFromEnv(template string) (qemu.Config, string) {
 		cfg.Target = p.TargetOS("linux")
 		cfg.DisplayDevice = "virtio-gpu-pci"
 	}
+	// Windows templates with virtio-win drivers can use virtio-gpu-pci at a
+	// chosen resolution. Older templates boot from NVMe without viostor.
+	if display := strings.TrimSpace(os.Getenv("CLIVM_QEMU_DISPLAY")); display != "" {
+		cfg.DisplayDevice = display
+	}
+	cfg.Resolution = strings.TrimSpace(os.Getenv("CLIVM_QEMU_RESOLUTION"))
+	cfg.DiskBus = strings.ToLower(strings.TrimSpace(os.Getenv("CLIVM_QEMU_DISK_BUS")))
+	if cfg.Resolution != "" && cfg.DisplayDevice == "" {
+		cfg.DisplayDevice = "virtio-gpu-pci"
+	}
+	if extra := os.Getenv("CLIVM_QEMU_EXTRA_ARGS"); strings.TrimSpace(extra) != "" {
+		args, err := qemu.SplitArgs(extra)
+		if err != nil {
+			log.Printf("Ignoring CLIVM_QEMU_EXTRA_ARGS: %v", err)
+		}
+		cfg.ExtraArgs = args
+	}
 	return cfg, template
 }
 

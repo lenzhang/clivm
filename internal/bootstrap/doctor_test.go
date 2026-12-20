@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -344,5 +345,20 @@ func TestDoctorDesktopTasks(t *testing.T) {
 	}
 	for _, name := range []string{"deploy", "sqlite"} {
 		checkTask(t, d.Targets[0], name, "missing", "windows-uia", "unsupported by Windows adapter")
+	}
+	// Template problems and device choices are visible before the first boot.
+	win := d.Targets[0]
+	if !strings.Contains(win.Optional["display"], "ramfb") || !strings.Contains(win.Optional["disk bus"], "viostor") || win.Optional["template boot entry"] != "" {
+		t.Fatal(win.Optional)
+	}
+	write(t, ".clivm/templates/windows/uefi_nvram.fd", make([]byte, 64))
+	t.Setenv("CLIVM_QEMU_RESOLUTION", "1920x1080")
+	t.Setenv("CLIVM_QEMU_DISK_BUS", "nvme")
+	d, err = Doctor(t.Context(), protocol.TargetWindows)
+	must(t, err)
+	win = d.Targets[0]
+	if !strings.Contains(win.Optional["template boot entry"], "Windows Boot Manager") || win.Optional["display"] != "virtio-gpu-pci 1920x1080: needs the virtio-win viogpudo driver in the guest" ||
+		!strings.HasPrefix(win.Optional["disk bus"], "nvme") || !regexp.MustCompile(`warning +template boot entry`).MatchString(d.String()) {
+		t.Fatal(win.Optional, d)
 	}
 }

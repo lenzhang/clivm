@@ -252,6 +252,21 @@ func TestStorageTiers(t *testing.T) {
 	if c, dir := qemuConfigFromEnv(base); dir != base || c.Firmware != "legacy.fd" {
 		t.Fatal(c, dir)
 	}
+	t.Setenv("CLIVM_QEMU_RESOLUTION", "1920x1080")
+	t.Setenv("CLIVM_QEMU_DISK_BUS", "NVMe")
+	t.Setenv("CLIVM_QEMU_EXTRA_ARGS", `-drive "if=none,id=iso,media=cdrom,file=/Volumes/My Disk/virtio-win.iso" -device usb-storage,drive=iso`)
+	if c, _ := qemuConfigFromEnv(base); c.DisplayDevice != "virtio-gpu-pci" || c.Resolution != "1920x1080" || c.DiskBus != "nvme" ||
+		len(c.ExtraArgs) != 4 || c.ExtraArgs[1] != "if=none,id=iso,media=cdrom,file=/Volumes/My Disk/virtio-win.iso" {
+		t.Fatal(c)
+	}
+	t.Setenv("CLIVM_QEMU_DISPLAY", "ramfb")
+	t.Setenv("CLIVM_QEMU_RESOLUTION", "")
+	t.Setenv("CLIVM_QEMU_DISK_BUS", "")
+	t.Setenv("CLIVM_QEMU_EXTRA_ARGS", "")
+	if c, _ := qemuConfigFromEnv(base); c.DisplayDevice != "ramfb" || c.DiskBus != "" || c.ExtraArgs != nil {
+		t.Fatal(c)
+	}
+	t.Setenv("CLIVM_QEMU_DISPLAY", "")
 
 	linux := t.TempDir()
 	t.Setenv("CLIVM_QEMU_TEMPLATE_DIR", linux)

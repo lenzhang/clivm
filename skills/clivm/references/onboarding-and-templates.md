@@ -50,6 +50,17 @@ VZ hardware model, auxiliary storage, guest helper and verified TCC permissions.
 Keep the staged bundle immutable. Run `clivm setup --target <os> --dir PATH`
 with the powered-off guest's directory, then check `clivm doctor` again.
 
+An installed Windows image also needs the guest helper. Build it on the host
+with `native/win-helper/build.sh`, then run `setup.ps1` in the guest as
+described in the [QEMU provider README](https://github.com/lenzhang/clivm/blob/main/internal/providers/qemu/README.md#prepare-a-windows-template).
+`clivm doctor --target windows` warns about a missing NVRAM boot entry or a
+disk under 40 GiB and shows the display and disk bus. Use
+`CLIVM_QEMU_DISK_BUS=nvme` for an image without the viostor driver and
+`CLIVM_QEMU_DISPLAY=virtio-gpu-pci` with `CLIVM_QEMU_RESOLUTION=1920x1080`
+for an image with viogpudo. Restart clivmd after changing these variables.
+If `clivm up` reports that the guest helper did not answer, open the
+screendump path in the error before retrying.
+
 ## First checkout
 
 - Where available, run `clivm init` at the app root. Review the detected
