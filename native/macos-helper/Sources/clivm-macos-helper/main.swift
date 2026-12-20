@@ -2,9 +2,11 @@ import AppKit
 import ApplicationServices
 import Foundation
 
-let helperVersion = "0.3.0"
+let helperVersion = "0.4.0"
 /// Bumped when a route or field changes meaning. The host checks it.
-let protocolVersion = 2
+/// 3: POST /clock steps the clock by an offset the host measured, and a
+/// barrier with "clock": "host" leaves the clock to it.
+let protocolVersion = 3
 
 func emit(_ object: [String: Any]) throws {
     let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
@@ -12,8 +14,16 @@ func emit(_ object: [String: Any]) throws {
     FileHandle.standardOutput.write(Data([10]))
 }
 
+struct ClockBody: Decodable {
+    var offset_ms: Int64
+}
+
 struct BarrierBody: Decodable {
     var host_unix_ms: Int64?
+    /// "host": the host sets the clock with POST /clock afterwards, so the
+    /// barrier leaves it alone. host_unix_ms is one-way: a request held up
+    /// in a guest busy booting would count its wait as clock error.
+    var clock: String?
     /// "guest" checks the canary with ScreenCaptureKit here. "host" leaves
     /// it to the host, which reads the VM display itself.
     var canary: String?
@@ -31,7 +41,7 @@ func barrier(_ body: BarrierBody) -> [String: Any] {
     var reply: [String: Any] = ["channel_ok": true, "helper_version": helperVersion, "protocol": protocolVersion]
     var failure = ""
     var applied: Int64 = 0
-    if let host = body.host_unix_ms {
+    if let host = body.host_unix_ms, body.clock != "host" {
         let skew = received - host
         if abs(skew) > 100 {
             do {
@@ -45,6 +55,8 @@ func barrier(_ body: BarrierBody) -> [String: Any] {
         }
         let elapsed = Int64((DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000)
         reply["clock_skew_ms"] = unixMS() - (host + elapsed)
+    } else if let host = body.host_unix_ms {
+        reply["clock_skew_ms"] = received - host
     } else {
         reply["clock_skew_ms"] = 0
     }
@@ -103,6 +115,11 @@ func route(_ request: HTTPRequest) throws -> HTTPResponse {
         ])
     case ("GET", "/clock"):
         return .json(["unix_ms": unixMS()])
+    case ("POST", "/clock"):
+        let offset = try request.json(ClockBody.self).offset_ms
+        guard abs(offset) < 366 * 86_400_000 else { throw HTTPError(400, "offset_ms is more than a year") }
+        try privileged(PrivilegedRequest(op: "clock", offset_ms: offset))
+        return .json(["unix_ms": unixMS(), "applied_ms": offset])
     case ("POST", "/barrier"):
         return .json(barrier(try request.json(BarrierBody.self)))
     case ("POST", "/canary"):
