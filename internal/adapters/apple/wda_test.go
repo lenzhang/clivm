@@ -3,6 +3,7 @@ package apple
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	p "clivm/internal/protocol"
 )
@@ -241,6 +243,36 @@ func TestSimulatorLaunchWithoutWDA(t *testing.T) {
 		r, err := s.PerformAction(t.Context(), 1, p.ActionRequest{Kind: p.ActionLaunch, Text: tc.text, Target: p.Selector{Name: tc.name}})
 		if err != nil || r.Status != p.ExecApplied || calls != 1 || s.pid.Load() != 42 {
 			t.Fatal(tc, r, err, calls, s.pid.Load())
+		}
+	}
+}
+
+func TestWaitForWDAReportsLastError(t *testing.T) {
+	busy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"value":{"ready":false}}`)
+	}))
+	defer busy.Close()
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	for _, tc := range []struct{ url, want string }{
+		{busy.URL, `last error: /status replied {"ready":false} without ready=true`},
+		{closed.URL, "last error: Get \"" + closed.URL + "/status\""},
+	} {
+		s := Simulator{WDA: &WDAClient{BaseURL: tc.url}}
+		if err := s.WaitForWDA(t.Context()); err != nil {
+			t.Fatal("checked WDA before the app was launched:", err)
+		}
+		s.pid.Store(42)
+		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+		err := s.WaitForWDA(ctx)
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal(err)
+		}
+		for _, part := range []string{"WebDriverAgent at " + tc.url + " not ready after 500ms", tc.want, "hint: check that CLIVM_IOS_WDA_URL", "(pid 42)"} {
+			if !strings.Contains(err.Error(), part) {
+				t.Errorf("missing %q in %v", part, err)
+			}
 		}
 	}
 }

@@ -187,20 +187,36 @@ func (w *WDAClient) request(ctx context.Context, method, path string, body any) 
 // WaitForWDA skips the initial boot barrier, which can precede installation of
 // the app hosting the bridge. A launched app may still be starting its listener.
 func (s *Simulator) WaitForWDA(ctx context.Context) error {
-	if s.WDA == nil || s.pid.Load() == 0 {
+	pid := s.pid.Load()
+	if s.WDA == nil || pid == 0 {
 		return nil
 	}
+	start := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
+	var last error
 	for {
 		value, err := s.WDA.call(ctx, "GET", "/status", nil)
-		var status struct{ Ready bool }
-		if err == nil && json.Unmarshal(value, &status) == nil && status.Ready {
-			return nil
+		if err == nil {
+			var status struct{ Ready bool }
+			if err = json.Unmarshal(value, &status); err == nil && status.Ready {
+				return nil
+			} else if err == nil {
+				err = fmt.Errorf("/status replied %s without ready=true", value)
+			}
+		}
+		// A request cut short by the deadline says nothing about the bridge.
+		if ctx.Err() == nil {
+			last = err
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("WDA not ready: %w", ctx.Err())
+			detail := "no request finished"
+			if last != nil {
+				detail = "last error: " + last.Error()
+			}
+			return fmt.Errorf("WebDriverAgent at %s not ready after %s: %w, %s\nhint: check that CLIVM_IOS_WDA_URL points at the WebDriverAgent or in-app bridge for this simulator and that it listens once the app (pid %d) starts",
+				s.WDA.BaseURL, time.Since(start).Round(100*time.Millisecond), ctx.Err(), detail, pid)
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
