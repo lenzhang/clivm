@@ -370,26 +370,46 @@ func (s *session) restoreBarrier(ctx context.Context, startup p.DeployRequest) e
 }
 
 func (s *session) reset(ctx context.Context, req p.ResetRequest) (p.SessionInfo, error) {
+	if req.Scope == "" {
+		req.Scope = p.ResetDevice
+	}
+	// A provider without app-level resets still has an adapter that can stop
+	// and launch the app. Another unsupported scope is refused, and the
+	// session keeps running. A provider that lists its scopes lets the
+	// refusal come before shares and recordings end.
+	restart := req.Scope == p.ResetProcess && s.info.AppID != ""
+	refuse := func() error {
+		return unsupported(fmt.Sprintf("%s does not support reset %s; the session is still running", s.info.Provider, req.Scope))
+	}
+	listed := true
+	if scoper, ok := s.provider.(providers.ResetScoper); ok {
+		if scopes := scoper.ResetScopes(); scopes != nil && !slices.Contains(scopes, req.Scope) {
+			if !restart {
+				return s.info, refuse()
+			}
+			listed = false
+		}
+	}
 	if err := s.stopShare(ctx); err != nil {
 		return s.info, err
 	}
 	s.discardRecording()
 	s.newEpoch()
 	s.info.ControlOwner = p.OwnerAgentControl
-	if req.Scope == "" {
-		req.Scope = p.ResetDevice
+	var err error
+	if listed {
+		err = s.provider.Reset(ctx, s.info.Identity.InstanceID, req.Scope)
 	}
-	err := s.provider.Reset(ctx, s.info.Identity.InstanceID, req.Scope)
-	if errors.Is(err, errors.ErrUnsupported) {
-		// A provider without app-level resets still has an adapter that can
-		// stop and launch the app. An unsupported scope leaves the session
-		// running instead of failing it.
-		if req.Scope != p.ResetProcess || s.info.AppID == "" {
-			return s.info, unsupported(fmt.Sprintf("%s does not support reset %s; the session is still running", s.info.Provider, req.Scope))
+	if !listed || errors.Is(err, errors.ErrUnsupported) {
+		if !restart {
+			s.info.Phase = p.PhaseLeased
+			return s.info, refuse()
 		}
 		if err = s.device.StopApp(ctx, s.info.AppID); err == nil {
-			s.info.AppPID = 0
 			err = s.launchAndVerify(ctx, p.DeployRequest{})
+		}
+		if err == nil {
+			s.info.Phase = p.PhaseLeased
 		}
 		return s.info, err
 	}

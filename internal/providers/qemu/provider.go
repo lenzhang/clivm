@@ -183,7 +183,7 @@ func (p *WindowsHVFProvider) Create(ctx context.Context, s providers.InstanceSpe
 		}
 	}
 	if src == "" {
-		return nil, errors.New("missing template")
+		return nil, errors.New("no QEMU template: set CLIVM_QEMU_TEMPLATE_DIR or windows_template_dir in the host config (clivm setup --target windows), and restart clivmd")
 	}
 	src, err = filepath.Abs(src)
 	if err != nil {
@@ -484,6 +484,12 @@ func (p *WindowsHVFProvider) Resume(ctx context.Context, id string) error {
 	return p.withInstance(id, func(i *instance) error { return i.command(ctx, func(c *QMPClient) error { return c.Cont(ctx) }) })
 }
 
+// ResetScopes reports that only the whole machine resets. The daemon
+// restarts the app through the guest helper for a process reset.
+func (*WindowsHVFProvider) ResetScopes() []protocol.ResetScope {
+	return []protocol.ResetScope{protocol.ResetDevice}
+}
+
 func (p *WindowsHVFProvider) Reset(ctx context.Context, id string, scope protocol.ResetScope) error {
 	if scope != protocol.ResetDevice {
 		return errors.ErrUnsupported
@@ -578,6 +584,13 @@ func (p *WindowsHVFProvider) VerifyRestoreBarrier(ctx context.Context, id string
 }
 
 func (p *WindowsHVFProvider) Destroy(ctx context.Context, id string) error {
+	p.mu.Lock()
+	_, known := p.instances[id]
+	p.mu.Unlock()
+	if !known {
+		// Create failed, or the instance is already gone.
+		return nil
+	}
 	return p.withInstance(id, func(i *instance) error {
 		i.stop()
 		if err := i.cleanup(); err != nil {

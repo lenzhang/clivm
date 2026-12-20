@@ -730,26 +730,40 @@ type stoppingDev struct {
 
 func (dev *stoppingDev) StopApp(context.Context, string) error { dev.stops.Add(1); return nil }
 
+type scopedStub struct{ appResetStub }
+
+func (scopedStub) ResetScopes() []p.ResetScope { return []p.ResetScope{p.ResetDevice} }
+
 // A process reset restarts the app through the adapter, and an unsupported
-// scope is refused without ending the session.
+// scope is refused without ending the session. A provider that lists its
+// scopes is not asked, and the refusal leaves the epoch alone.
 func TestResetFallbacks(t *testing.T) {
-	rt := appResetStub{&runtimeStub{report: providers.BarrierReport{ChannelOK: true, NetworkResetOK: true, GraphicsCanaryOK: true}}}
-	dev := &stoppingDev{devStub: &devStub{}}
-	reg := Registry{Share: &shareStub{}}
-	reg.Register(func() providers.RuntimeProvider { return rt }, func(context.Context, *providers.InstanceHandle) (adapters.DeviceAdapter, error) { return dev, nil }, nil)
-	d := New(reg)
-	defer d.Close()
-	h := d.Handler()
-	var info p.SessionInfo
-	rpc(t, h, "POST", p.RouteSessions, `{"target":"ios","app_id":"app"}`, 200, &info)
-	path := p.RouteSessionByID + info.Identity.SessionID + "/"
-	rpc(t, h, "POST", path+p.SubReset, `{"scope":"process"}`, 200, &info)
-	if dev.stops.Load() != 1 || info.AppPID != 42 || info.AppStatus != p.AppStatusRunning || info.Phase == p.PhaseFailed {
-		t.Fatal(dev.stops.Load(), info)
-	}
-	rpc(t, h, "POST", path+p.SubReset, `{"scope":"app-data"}`, 501, nil)
-	rpc(t, h, "GET", path+p.SubProc, "", 200, nil)
-	if rt.destroyed.Load() != 0 {
-		t.Fatal("unsupported reset destroyed the session")
+	for _, listed := range []bool{false, true} {
+		base := appResetStub{&runtimeStub{report: providers.BarrierReport{ChannelOK: true, NetworkResetOK: true, GraphicsCanaryOK: true}}}
+		var rt providers.RuntimeProvider = base
+		if listed {
+			rt = scopedStub{base}
+		}
+		dev := &stoppingDev{devStub: &devStub{}}
+		reg := Registry{Share: &shareStub{}}
+		reg.Register(func() providers.RuntimeProvider { return rt }, func(context.Context, *providers.InstanceHandle) (adapters.DeviceAdapter, error) { return dev, nil }, nil)
+		d := New(reg)
+		h := d.Handler()
+		var info p.SessionInfo
+		rpc(t, h, "POST", p.RouteSessions, `{"target":"ios","app_id":"app"}`, 200, &info)
+		path := p.RouteSessionByID + info.Identity.SessionID + "/"
+		rpc(t, h, "POST", path+p.SubReset, `{"scope":"process"}`, 200, &info)
+		if dev.stops.Load() != 1 || info.AppPID != 42 || info.AppStatus != p.AppStatusRunning || info.Phase != p.PhaseLeased || info.Identity.Epoch != 2 {
+			t.Fatal(listed, dev.stops.Load(), info)
+		}
+		rpc(t, h, "POST", path+p.SubReset, `{"scope":"app-data"}`, 501, nil)
+		rpc(t, h, "GET", strings.TrimSuffix(path, "/"), "", 200, &info)
+		if info.Phase != p.PhaseLeased || listed && (info.Identity.Epoch != 2 || info.AppPID != 42) {
+			t.Fatal(listed, info)
+		}
+		if base.destroyed.Load() != 0 {
+			t.Fatal("unsupported reset destroyed the session")
+		}
+		d.Close()
 	}
 }

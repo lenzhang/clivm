@@ -91,6 +91,14 @@ func (r tieredProvider) Available() error {
 	return nil
 }
 
+// ResetScopes returns nil when the provider does not list its scopes.
+func (r tieredProvider) ResetScopes() []p.ResetScope {
+	if s, ok := r.RuntimeProvider.(providers.ResetScoper); ok {
+		return s.ResetScopes()
+	}
+	return nil
+}
+
 func (r tieredProvider) CaptureFrame(ctx context.Context, id string) ([]byte, int, int, error) {
 	display, ok := r.RuntimeProvider.(providers.DisplayCapturer)
 	if !ok {

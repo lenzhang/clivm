@@ -823,6 +823,12 @@ func (p *OpenHarmonyQEMUProvider) Resume(ctx context.Context, id string) error {
 func (*OpenHarmonyQEMUProvider) FocusNativeWindow(context.Context, string) error {
 	return errors.ErrUnsupported
 }
+// ResetScopes reports that only the device resets. The daemon restarts the
+// app through hdc for a process reset.
+func (*OpenHarmonyQEMUProvider) ResetScopes() []protocol.ResetScope {
+	return []protocol.ResetScope{protocol.ResetDevice}
+}
+
 func (p *OpenHarmonyQEMUProvider) Reset(ctx context.Context, id string, scope protocol.ResetScope) error {
 	if scope != protocol.ResetDevice {
 		return errors.ErrUnsupported

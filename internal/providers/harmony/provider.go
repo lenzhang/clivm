@@ -483,6 +483,12 @@ func (p *HarmonyProvider) live(id string) (HDC, error) {
 	}
 }
 
+// ResetScopes reports that only the device resets. The daemon restarts the
+// app through hdc for a process reset.
+func (*HarmonyProvider) ResetScopes() []protocol.ResetScope {
+	return []protocol.ResetScope{protocol.ResetDevice}
+}
+
 func (p *HarmonyProvider) Reset(ctx context.Context, id string, scope protocol.ResetScope) error {
 	if scope != protocol.ResetDevice {
 		return errors.ErrUnsupported
