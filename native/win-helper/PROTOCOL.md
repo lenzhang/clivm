@@ -27,8 +27,11 @@ same directories. Both sides reject paths outside the configured roots.
 }
 ```
 
-Copy both files and `setup.ps1` into the guest and run the script from an
-elevated PowerShell. `-Drivers` takes the root of the mounted virtio-win ISO.
+`clivm template prepare --target windows` installs both files and runs
+`setup.ps1` in a copy of a template without anyone at the console. To do it
+by hand, copy both files and `setup.ps1` into the guest and run the script
+from an elevated PowerShell. `-Drivers` takes the root of the mounted
+virtio-win ISO.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File D:\setup.ps1 -Drivers E:\ -ExtendSystemDrive

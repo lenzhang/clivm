@@ -82,7 +82,7 @@ func TestOpenHarmonyConfigFromEnv(t *testing.T) {
 		t.Fatal(c.BootTimeout)
 	}
 	// Invalid values keep the provider defaults.
-	for _, bad := range [][4]string{{"720", "0", "512", "5s"}, {"10x10", "-2", "8g", "soon"}, {"720x1280x2", "1000", "", "-1m"}} {
+	for _, bad := range [][4]string{{"720", "0", "512", "5s"}, {"10x10", "-2", "8g", "soon"}, {"720x1280x2", "1000", "", "-1m"}, {"", "1", "", ""}} {
 		set(bad[0], bad[1], bad[2], bad[3])
 		if c := openHarmonyConfigFromEnv(""); !unset(c) {
 			t.Fatalf("%q accepted: %+v", bad, c)
@@ -153,7 +153,8 @@ case "$*" in
   "shell date +%s") date +%s ;;
   "shell uitest screenCap "*|"shell rm -f "*) exit 0 ;;
   "file recv "*) cp "$FAKE_SDK/frame" "$4" ;;
-  "shell aa start -a EntryAbility -b org.example") exit 0 ;;
+  "shell bm dump -n org.example") echo '{"mainElementName": "EntryAbility"}' ;;
+  "shell aa start -a EntryAbility -b org.example") echo "start ability successfully." ;;
   "shell pidof org.example") echo 42 ;;
   *) exit 1 ;;
 esac`,

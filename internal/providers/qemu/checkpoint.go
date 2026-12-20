@@ -175,29 +175,8 @@ func (p *WindowsHVFProvider) Checkpoint(ctx context.Context, id, dst string) err
 		}
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
-		if i.vm != nil {
-			if err := i.command(ctx, func(c *QMPClient) error { return c.Execute(ctx, "system_powerdown", nil, nil) }); err != nil {
-				return err
-			}
-			select {
-			case <-i.vm.done:
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-			if i.vm.err != nil {
-				return i.vm.err
-			}
-			// --terminate makes swtpm exit on QEMU disconnect. Wait for
-			// its final state write instead of interrupting it.
-			select {
-			case <-i.chip.done:
-				if i.chip.err != nil {
-					return i.chip.err
-				}
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-			i.stop()
+		if err := i.powerOff(ctx); err != nil {
+			return err
 		}
 		tmp, err := os.MkdirTemp(filepath.Dir(dst), ".checkpoint-")
 		if err != nil {
@@ -224,6 +203,39 @@ func (p *WindowsHVFProvider) Checkpoint(ctx context.Context, id, dst string) err
 		}
 		return os.Rename(tmp, dst)
 	})
+}
+
+// powerOff presses the ACPI power button and waits for QEMU and swtpm to
+// exit, so the disk, NVRAM and TPM state are complete.
+func (i *instance) powerOff(ctx context.Context) error {
+	if i.vm == nil {
+		return nil
+	}
+	if err := i.command(ctx, func(c *QMPClient) error { return c.Execute(ctx, "system_powerdown", nil, nil) }); err != nil {
+		return err
+	}
+	select {
+	case <-i.vm.done:
+	case <-ctx.Done():
+		return fmt.Errorf("guest did not shut down: %w", ctx.Err())
+	}
+	if i.vm.err != nil {
+		return i.vm.err
+	}
+	// --terminate makes swtpm exit on QEMU disconnect. Wait for
+	// its final state write instead of interrupting it.
+	if i.chip != nil {
+		select {
+		case <-i.chip.done:
+			if i.chip.err != nil {
+				return i.chip.err
+			}
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	i.stop()
+	return nil
 }
 
 // WriteCheckpointManifest seals the platform files after a disk conversion.

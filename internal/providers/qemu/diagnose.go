@@ -27,7 +27,7 @@ const MinWindowsDiskBytes = 40 << 30
 func TemplateNotes(dir string) map[string]string {
 	notes := map[string]string{}
 	if data, err := os.ReadFile(filepath.Join(dir, nvram)); err == nil && !hasUTF16(data, "Windows Boot Manager") {
-		notes["boot entry"] = `uefi_nvram.fd has no "Windows Boot Manager" entry. CLIVM boots the disk first, so the firmware falls back to \EFI\BOOT\BOOTAA64.EFI. Run provisioning/setup.ps1 in the guest to write the entry`
+		notes["boot entry"] = `uefi_nvram.fd has no "Windows Boot Manager" entry. CLIVM boots the disk first, so the firmware falls back to \EFI\BOOT\BOOTAA64.EFI. Run clivm template prepare --target windows, or setup.ps1 in the guest, to write the entry`
 	}
 	for _, name := range []string{disk, "disk.raw", "disk.img"} {
 		size, err := diskSize(filepath.Join(dir, name))
@@ -35,7 +35,7 @@ func TemplateNotes(dir string) map[string]string {
 			continue
 		}
 		if err == nil && size < MinWindowsDiskBytes {
-			notes["disk size"] = fmt.Sprintf("%s is %d GiB. Drivers and app installs can fill it. Power off, run qemu-img resize %s 64G, then run setup.ps1 -ExtendSystemDrive in the guest", name, size>>30, name)
+			notes["disk size"] = fmt.Sprintf("%s is %d GiB. Drivers and app installs can fill it. Run clivm template prepare --target windows, which grows it to 64 GiB, or power off, run qemu-img resize %s 64G and run setup.ps1 -ExtendSystemDrive in the guest", name, size>>30, name)
 		}
 		break
 	}
@@ -86,6 +86,21 @@ func TailFile(path string) string {
 		lines = lines[len(lines)-20:]
 	}
 	return strings.TrimSpace(strings.Join(lines, "\n"))
+}
+
+// clockSkewError explains a guest clock that differs from the host by more
+// than five seconds. A difference of whole hours is a time zone offset.
+func clockSkewError(skewMS int64) error {
+	skew := time.Duration(skewMS) * time.Millisecond
+	direction := "ahead of"
+	if skew < 0 {
+		direction, skew = "behind", -skew
+	}
+	msg := fmt.Sprintf("guest clock is %s %s the host, more than the 5s limit", skew.Round(time.Second), direction)
+	if hours := skew.Round(15 * time.Minute); hours >= 15*time.Minute && (skew-hours).Abs() < time.Minute {
+		msg += ". That is a time zone offset: Windows reads the UTC hardware clock as local time. Run setup.ps1 from this CLIVM version in the guest, or set HKLM\\SYSTEM\\CurrentControlSet\\Control\\TimeZoneInformation\\RealTimeIsUniversal to DWORD 1, then shut down"
+	}
+	return errors.New(msg)
 }
 
 // startupError keeps err wrapped and adds what QEMU and swtpm printed.

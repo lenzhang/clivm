@@ -363,4 +363,18 @@ func TestDoctorDesktopTasks(t *testing.T) {
 		!strings.HasPrefix(win.Optional["disk bus"], "nvme") || !regexp.MustCompile(`warning +template boot entry`).MatchString(d.String()) {
 		t.Fatal(win.Optional, d)
 	}
+	if !strings.Contains(win.Setup, "clivm template prepare --target windows") {
+		t.Fatal(win.Setup)
+	}
+	// A template from clivm template prepare records its helper.
+	write(t, ".clivm/templates/windows/clivm-prepared.json", []byte(`{"prepared_at":"2026-12-20T08:00:00Z","guest":{"app_id":"com.demo"},"verified":true}`))
+	d, err = Doctor(t.Context(), protocol.TargetWindows)
+	must(t, err)
+	win = d.Targets[0]
+	for _, name := range []string{"screenshot", "interact"} {
+		checkTask(t, win, name, "ready", "ClivmWinHelper")
+	}
+	if win.Optional["guest helper"] != "installed by clivm template prepare on 2026-12-20 for com.demo" || strings.Contains(win.Setup, "template prepare") {
+		t.Fatal(win.Optional, win.Setup)
+	}
 }

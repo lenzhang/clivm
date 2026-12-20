@@ -65,6 +65,17 @@ func (s *session) capture(ctx context.Context, epoch uint64) (*p.FramePacket, er
 	if epoch != s.info.Identity.Epoch {
 		return nil, errors.New("stale frame request")
 	}
+	// The hypervisor's framebuffer needs no guest helper and also shows the
+	// pointer, UAC and the lock screen. Guest capture is the fallback.
+	if display, ok := s.provider.(providers.DisplayCapturer); ok {
+		data, w, h, err := display.CaptureFrame(ctx, s.info.Identity.InstanceID)
+		if err == nil {
+			return &p.FramePacket{Epoch: epoch, Format: "png", Width: w, Height: h, Scale: 1, Data: data, Captured: time.Now()}, nil
+		}
+		if !errors.Is(err, errors.ErrUnsupported) {
+			return nil, err
+		}
+	}
 	frame, err := s.device.CaptureFrame(ctx, epoch)
 	if err != nil {
 		return nil, err
@@ -126,15 +137,6 @@ type recordingDevice struct{ s *session }
 func (v recordingDevice) CaptureFrame(ctx context.Context, epoch uint64) (*p.FramePacket, error) {
 	v.s.mu.Lock()
 	defer v.s.mu.Unlock()
-	if display, ok := v.s.provider.(providers.DisplayCapturer); ok && epoch == v.s.info.Identity.Epoch {
-		data, w, h, err := display.CaptureFrame(ctx, v.s.info.Identity.InstanceID)
-		if err == nil {
-			return &p.FramePacket{Epoch: epoch, Format: "png", Width: w, Height: h, Scale: 1, Data: data, Captured: time.Now()}, nil
-		}
-		if !errors.Is(err, errors.ErrUnsupported) {
-			return nil, err
-		}
-	}
 	return v.s.capture(ctx, epoch)
 }
 

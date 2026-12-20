@@ -21,6 +21,12 @@ VerifyRestoreBarrier resets the NIC and waits for the guest helper to check
 time and display health. Verify application readiness before handing out a
 lease.
 
+clivmd takes screenshots and recordings from QEMU's display, which needs no
+guest helper and also shows the UAC prompt and the lock screen. Reset
+supports only the whole machine. clivmd handles `reset process` by stopping
+and launching the app through the helper, and refuses `reset app-data` with
+501 while the session keeps running.
+
 Checkpoint requires a running guest that honors ACPI powerdown or a stopped
 clone. It waits for both processes to exit, flattens the disk and publishes
 the bundle with a SHA-256 manifest in a new directory. Restart the source
@@ -67,22 +73,61 @@ An installed Windows image needs the guest helper, and usually the virtio
 drivers, before `clivm up --target windows` can lease it. Without the helper
 the session fails with "guest helper did not answer".
 
-1. Build the helper on the host. `native/win-helper/build.sh` cross-compiles
-   it for win-arm64 and copies `setup.ps1` next to it. It uses an existing
-   `dotnet`, or installs the .NET 8 SDK under `~/.cache/clivm/dotnet`.
-   Add a `guest.json` beside the executable as described in
+`clivm template prepare` does this without anyone at the console. It never
+writes to the source template:
+
+```sh
+clivm template prepare --target windows --source win11-arm64 --name win11-clivm \
+  --app-id com.example.app --executable 'C:\App\App.exe' --root '%APPDATA%/App' \
+  --download
+```
+
+It boots a copy-on-write overlay of the source from NVMe, which needs no
+extra driver, with the virtio-win ISO, a seed disc and a small virtio-blk
+disk that Windows binds viostor to. It waits for the desktop, opens the Run
+box with the virtual keyboard, switches a Pinyin-style input method to
+English, starts PowerShell as administrator and accepts the UAC prompt. The
+seed disc's `prepare.ps1` then runs `setup.ps1`, which installs the drivers
+and the helper, and shuts the guest down. `prepare` writes the result as a
+standalone template, then boots it as clivmd would and runs the restore
+barrier. The report gives the disk size and the measured clock skew.
+
+- The guest must sign in automatically to an administrator account, and
+  its keyboard layout must type ASCII like a US layout.
+- `--helper` names a built `ClivmWinHelper.exe`. Without it, `prepare`
+  uses `provisioning/ClivmWinHelper.exe` from the source template, or builds
+  it with `native/win-helper/build.sh` when run in a CLIVM checkout with
+  `dotnet` on `PATH` or in `DOTNET`.
+- `--virtio-win` names the driver ISO. `--download` fetches the stable
+  release to `~/.clivm/cache/virtio-win.iso` once.
+- `--disk-size` (default 64G) grows the disk if it is smaller, and
+  `setup.ps1` extends C:. The size costs no host space until it is used.
+- `--guest-json FILE` replaces `--app-id`, `--executable` and `--root`.
+- To update the helper in a prepared template, prepare it again with a new
+  `--name`.
+- On failure, the error names the step and a screenshot under
+  `.prepare-diagnostics` in the output directory. If `setup.ps1` stops, its
+  PowerShell window stays open on that screen, and `C:\Clivm\prepare.log`
+  in the overlay has the full log. `CLIVM_QEMU_CPUS`, `CLIVM_QEMU_MEM_MIB`
+  and `CLIVM_QEMU_FIRMWARE` apply as for clivmd. The check boot also uses
+  `CLIVM_QEMU_DISPLAY`, `CLIVM_QEMU_RESOLUTION` and `CLIVM_QEMU_DISK_BUS`.
+
+Point clivmd at the result with `CLIVM_QEMU_TEMPLATE_DIR` or the
+`windows_template_dir` host setting. After viogpudo is installed,
+`CLIVM_QEMU_DISPLAY=virtio-gpu-pci` with a `CLIVM_QEMU_RESOLUTION` gives a
+larger screen than ramfb's 1024x768.
+
+### By hand
+
+1. Build the helper with `native/win-helper/build.sh OUT_DIR`, which also
+   copies `setup.ps1`, and add a `guest.json` as described in
    [PROTOCOL.md](../../../native/win-helper/PROTOCOL.md).
-2. If the disk is small, grow it while the guest is off:
-   `qemu-img resize disk.qcow2 64G`.
-3. Boot the template disk itself, writable, with NVMe so that it starts
-   without viostor. Attach the [virtio-win](https://github.com/virtio-win/virtio-win-pkg-scripts)
-   ISO and a FAT image or ISO with the helper files, plus a small virtio-blk
-   scratch disk so that Windows binds viostor to a device. Use a copy of
-   the template if you want to keep the original.
+2. Grow a small disk while the guest is off: `qemu-img resize disk.qcow2 64G`.
+3. Boot the template disk from NVMe, writable, with the virtio-win ISO, a
+   disc with the helper files and a small virtio-blk scratch disk:
 
    ```sh
-   # From the repository root, after step 1.
-   hdiutil makehybrid -iso -joliet -o /tmp/clivm-helper.iso native/win-helper/.build/publish
+   hdiutil makehybrid -iso -joliet -o /tmp/clivm-helper.iso OUT_DIR
    qemu-img create -f raw /tmp/viostor-probe.img 64M
    cd ~/.clivm/templates/win11-arm64
    qemu-system-aarch64 -machine virt,gic-version=3 -accel hvf -cpu host -smp 4 -m 8192 \
@@ -100,24 +145,21 @@ the session fails with "guest helper did not answer".
    ```
 
    Start `swtpm socket --tpm2 --tpmstate dir=swtpm_state --ctrl type=unixio,path=/tmp/clivm-tpm.sock --terminate`
-   first, or drop the three TPM lines. `usb-storage` needs the `qemu-xhci`
-   controller before it. Connect a VNC viewer to `127.0.0.1:5901`.
+   first, or drop the three TPM lines. Connect a VNC viewer to `127.0.0.1:5901`.
 4. In an elevated PowerShell in the guest, run the script from the helper
-   disk, with the virtio-win drive letter:
+   disc, with the virtio-win drive letter:
 
    ```powershell
    powershell -NoProfile -ExecutionPolicy Bypass -File D:\setup.ps1 -Drivers E:\ -ExtendSystemDrive
    ```
 
    It installs viostor, NetKVM and viogpudo, registers ClivmWinHelper as a
-   service in `C:\Clivm`, adds a program firewall rule so that Windows does
-   not prompt for network access, writes the Windows Boot Manager entry to
-   NVRAM, turns off sleep and the lock screen, extends C: and checks that
-   the helper answers. It lists anything it could not do at the end.
-5. Shut the guest down. Run `clivm doctor --target windows`, then
-   `clivm up --target windows`. Set `CLIVM_QEMU_DISK_BUS=nvme` if viostor
-   is still missing, and `CLIVM_QEMU_DISPLAY=virtio-gpu-pci` with a
-   `CLIVM_QEMU_RESOLUTION` once viogpudo is installed.
+   service in `C:\Clivm`, adds a program firewall rule before the helper
+   first listens, so that Windows does not prompt for network access, writes
+   the Windows Boot Manager entry to NVRAM, makes Windows read the hardware
+   clock as UTC, turns off sleep and the lock screen, extends C: and checks
+   that the helper answers. It lists anything it could not do at the end.
+5. Shut the guest down, then run `clivm doctor --target windows`.
 
 ## Storage tiers and headless verification
 

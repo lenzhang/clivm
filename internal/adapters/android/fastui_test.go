@@ -27,6 +27,8 @@ func TestFastUI(t *testing.T) {
 		switch r.URL.Path {
 		case "/tap/6/7":
 			taps.Add(1)
+			// A busy app can take its touch well after 300 ms.
+			time.Sleep(500 * time.Millisecond)
 		case "/release":
 			now := time.Now()
 			releasedAt.Store(&now)

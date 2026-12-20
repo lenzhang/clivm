@@ -160,7 +160,7 @@ func (r *Provider) Start(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	bin, err := device.LookupSDKTool("emulator", "emulator")
+	bin, root, err := device.LookupSDKToolRoot("emulator", "emulator")
 	if err != nil {
 		return err
 	}
@@ -169,6 +169,12 @@ func (r *Provider) Start(ctx context.Context, id string) error {
 		return err
 	}
 	cmd := exec.Command(bin, args...)
+	if root != "" && os.Getenv("ANDROID_SDK_ROOT") == "" && os.Getenv("ANDROID_HOME") == "" {
+		// Without these variables the emulator guesses its SDK from its
+		// resolved path. That fails with "Cannot find AVD system path"
+		// when the SDK's emulator directory links to another volume.
+		cmd.Env = append(os.Environ(), "ANDROID_SDK_ROOT="+root)
+	}
 	cmd.Stdout, cmd.Stderr = out, out
 	// A helper process that inherits the pipe must not hold up Wait.
 	cmd.WaitDelay = 2 * time.Second
@@ -269,6 +275,11 @@ func (r *Provider) VerifyRestoreBarrier(ctx context.Context, id string) (provide
 		}
 		// A probe cut short by the deadline says nothing about the device.
 		if ctx.Err() == nil {
+			// An error from an earlier step, such as "device offline"
+			// while the guest kernel starts, does not explain this one.
+			if step != w.step {
+				w.lastErr = nil
+			}
 			w.step = step
 			if err != nil {
 				w.lastErr = err
@@ -283,8 +294,7 @@ func (r *Provider) VerifyRestoreBarrier(ctx context.Context, id string) (provide
 		}
 	}
 	b.ChannelOK = true
-	b.ClockSkewMS, err = a.ClockSkew(ctx)
-	if err != nil {
+	if b.ClockSkewMS, err = clockSkew(ctx, a); err != nil {
 		return b, err
 	}
 	// Discard any restored app sockets before the daemon launches the target.
@@ -302,6 +312,23 @@ func (r *Provider) VerifyRestoreBarrier(ctx context.Context, id string) (provide
 	_, err = a.CaptureFrame(ctx, 0)
 	b.GraphicsCanaryOK = err == nil
 	return b, err
+}
+
+// clockSkew measures the guest clock again after two seconds when the first
+// reading is within a second of the daemon's 1000 ms limit. The emulator sets
+// the guest clock from a whole-second RTC at boot and again after a snapshot
+// load, so a reading taken just before an adjustment can be off.
+func clockSkew(ctx context.Context, a *device.Adapter) (int64, error) {
+	skew, err := a.ClockSkew(ctx)
+	if err != nil || max(skew, -skew) <= 1000 || max(skew, -skew) > 2000 {
+		return skew, err
+	}
+	select {
+	case <-ctx.Done():
+		return skew, nil
+	case <-time.After(2 * time.Second):
+	}
+	return a.ClockSkew(ctx)
 }
 
 func (*Provider) FocusNativeWindow(context.Context, string) error { return errors.ErrUnsupported }

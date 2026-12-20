@@ -45,6 +45,8 @@ func ValidateEmulatorSerial(serial string) error {
 
 type Runner func(context.Context, string, ...string) ([]byte, error)
 type Adapter struct {
+	// gesture pairs a share viewer's press and release.
+	gesture                    adapters.Gesture
 	Serial, Package, SessionID string
 	Run                        Runner
 	sessionMu                  sync.Mutex
@@ -67,9 +69,16 @@ func NewAdapter(serial, pkg string) (*Adapter, error) {
 
 // LookupSDKTool respects PATH overrides before trying installed SDKs.
 func LookupSDKTool(dir, name string) (string, error) {
-	path, err := exec.LookPath(name)
+	path, _, err := LookupSDKToolRoot(dir, name)
+	return path, err
+}
+
+// LookupSDKToolRoot is LookupSDKTool that also returns the SDK root the
+// tool was found in, or "" for a tool from PATH.
+func LookupSDKToolRoot(dir, name string) (path, root string, err error) {
+	path, err = exec.LookPath(name)
 	if err == nil {
-		return path, nil
+		return path, "", nil
 	}
 	roots := []string{os.Getenv("ANDROID_SDK_ROOT"), os.Getenv("ANDROID_HOME")}
 	if home, err := os.UserHomeDir(); err == nil {
@@ -78,11 +87,11 @@ func LookupSDKTool(dir, name string) (string, error) {
 	for _, root := range roots {
 		if root != "" {
 			if path, err := exec.LookPath(filepath.Join(root, dir, name)); err == nil {
-				return path, nil
+				return path, root, nil
 			}
 		}
 	}
-	return "", err
+	return "", "", err
 }
 
 // This is the sole process boundary for every ADB operation, including probes.
@@ -419,30 +428,13 @@ func (a *Adapter) Shutdown(ctx context.Context) error {
 	return err
 }
 
+// ClockSkew returns the guest clock's offset from the host in milliseconds,
+// outside the uncertainty of the adb round trip.
 func (a *Adapter) ClockSkew(ctx context.Context) (int64, error) {
-	data, err := a.adb(ctx, "shell", "date", "+%s%3N")
-	// Some date implementations omit %3N or echo it literally.
-	stamp := strings.TrimSuffix(strings.TrimSpace(string(data)), "%3N")
-	if err == nil && len(stamp) == 13 {
-		if ms, err := strconv.ParseInt(stamp, 10, 64); err == nil {
-			return ms - time.Now().UnixMilli(), nil
-		}
-	}
-	if err != nil || len(stamp) != 10 {
-		if ctx.Err() != nil {
-			return 0, ctx.Err()
-		}
-		data, err = a.adb(ctx, "shell", "date", "+%s")
-		if err != nil {
-			return 0, err
-		}
-		stamp = strings.TrimSpace(string(data))
-	}
-	sec, err := strconv.ParseInt(stamp, 10, 64)
-	if err != nil {
-		return 0, err
-	}
-	return sec*1000 - time.Now().UnixMilli(), nil
+	skew, _, _, err := adapters.MeasureClockSkew(ctx, func(ctx context.Context, format string) ([]byte, error) {
+		return a.adb(ctx, "shell", "date", format)
+	})
+	return skew, err
 }
 
 func (a *Adapter) Power(ctx context.Context, run bool) error {

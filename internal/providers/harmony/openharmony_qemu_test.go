@@ -243,6 +243,7 @@ fi
 shift 2
 case "$*" in
 "shell param get bootevent.boot.completed") if [ -z "$OHOS_NEVER" ] && [ -f "$OHOS_READY" ]; then echo true; else echo 0; fi ;;
+"shell param get") printf '    bootevent.wms.ready = true\r\n    bootevent.boot.completed = false\r\n    bootevent.appfwk.ready = false\r\n    const.product.name = ohos\r\n' ;;
 "shell date +%s") if [ -n "$OHOS_CLOCK" ]; then echo "$OHOS_CLOCK"; else date +%s; fi ;;
 *) exit 2 ;;
 esac
@@ -363,6 +364,7 @@ func TestOpenHarmonyValidationAndTimeout(t *testing.T) {
 		"width":   func(c *OpenHarmonyQEMUConfig) { c.Width = 100 },
 		"height":  func(c *OpenHarmonyQEMUConfig) { c.Height = -720 },
 		"cpus":    func(c *OpenHarmonyQEMUConfig) { c.CPUs = -1 },
+		"one cpu": func(c *OpenHarmonyQEMUConfig) { c.CPUs = 1 },
 		"memory":  func(c *OpenHarmonyQEMUConfig) { c.MemoryMiB = 512 },
 		"timeout": func(c *OpenHarmonyQEMUConfig) { c.BootTimeout = -time.Second },
 	} {
@@ -457,7 +459,7 @@ func TestOpenHarmonyBootDiagnostics(t *testing.T) {
 		reset            bool
 		want             []string
 	}{
-		{"tcg", "tcg", "OHOS_NEVER", false, []string{`but bootevent.boot.completed stayed "0" within`,
+		{"tcg", "tcg", "OHOS_NEVER", false, []string{`but bootevent.boot.completed stayed "0" within`, "boot events not reached: bootevent.appfwk.ready=false\n",
 			"hint: QEMU emulates this arm64 guest with TCG", "CLIVM_OPENHARMONY_ACCEL=hvf", "CLIVM_OPENHARMONY_BOOT_TIMEOUT (now 2s)"}},
 		{"no guest", "kvm", "OHOS_NO_GUEST", false, []string{"(guest TCP 55555) within", "attempts, last error: hdc tconn: exit status 1: [Fail]Connect failed: context deadline exceeded\n",
 			"hint: hdcd in the guest never answered"}},
@@ -706,5 +708,37 @@ esac`)
 				t.Fatal(r, err)
 			}
 		})
+	}
+}
+
+// The barrier swipes the lock screen away and keeps the display on until
+// the guest reports both.
+func TestKeepAwake(t *testing.T) {
+	dir := t.TempDir()
+	h := HDC{Path: filepath.Join(dir, "fake-hdc"), Target: "127.0.0.1:9020"}
+	script := `#!/bin/sh
+shift 3
+echo "$*" >> "$0.log"
+state=$(dirname "$0")
+case "$*" in
+"power-shell timeout -o 2147483647") touch "$state/override" ;;
+"uitest uiInput swipe 180 648 180 144 1000") touch "$state/unlocked" ;;
+"hidumper -s 3704 -a -all") [ -e "$state/unlocked" ] && echo " * screenLocked  		false" || echo " * screenLocked  		true" ;;
+"hidumper -s 3301 -a -a") [ -e "$state/override" ] && echo "OverrideTimeout=2147483647ms" || echo "OverrideTimeout=10000ms" ;;
+esac
+`
+	if err := os.WriteFile(h.Path, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	p := NewOpenHarmonyQEMUProvider(OpenHarmonyQEMUConfig{})
+	p.keepAwake(t.Context(), h)
+	log, err := os.ReadFile(h.Path + ".log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "power-shell timeout -o 2147483647\npower-shell wakeup\nhidumper -s 3704 -a -all\nuitest uiInput swipe 180 648 180 144 1000\nhidumper -s 3301 -a -a\n" +
+		"power-shell timeout -o 2147483647\npower-shell wakeup\nhidumper -s 3704 -a -all\nhidumper -s 3301 -a -a\n"
+	if string(log) != want {
+		t.Fatalf("%s", log)
 	}
 }

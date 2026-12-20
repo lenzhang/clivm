@@ -81,7 +81,7 @@ func (c *command) template() (any, error) {
 	target := f.String("target", "", "guest OS")
 	arch := f.String("arch", "arm64", "guest architecture")
 	out := f.String("out", root, "build destination registry")
-	source := f.String("source", "", "source media path")
+	source := f.String("source", "", "source media path, or the template to prepare")
 	var iso, ipsw string
 	mediaPath := func(dst *string) func(string) error {
 		return func(path string) error {
@@ -95,6 +95,18 @@ func (c *command) template() (any, error) {
 	f.Func("from-iso", "stage a Windows installation ISO and a 64 GiB qcow2 disk plan", mediaPath(&iso))
 	f.Func("from-ipsw", "stage an Apple silicon macOS restore IPSW and provisioning files", mediaPath(&ipsw))
 	meta := f.String("template-dir", "", "record snapshot in this template")
+	var prep prepareOptions
+	f.StringVar(&prep.virtio, "virtio-win", "", "prepare: virtio-win driver ISO")
+	f.BoolVar(&prep.download, "download", false, "prepare: download the virtio-win ISO to ~/.clivm/cache")
+	f.StringVar(&prep.helper, "helper", "", "prepare: ClivmWinHelper.exe (default: the template's provisioning folder, or a build from this checkout)")
+	f.StringVar(&prep.appID, "app-id", "", "prepare: app ID the guest helper serves")
+	f.StringVar(&prep.executable, "executable", "", `prepare: the app's executable in the guest, such as C:\App\App.exe`)
+	f.Func("root", "prepare: app state folder in the guest, such as %APPDATA%/App (repeatable)", func(v string) error {
+		prep.roots = append(prep.roots, v)
+		return nil
+	})
+	f.StringVar(&prep.json, "guest-json", "", "prepare: guest.json instead of --app-id, --executable and --root")
+	f.StringVar(&prep.diskSize, "disk-size", "64G", "prepare: grow the disk to at least this size")
 	pos, err := c.parse()
 	if err != nil {
 		return nil, err
@@ -141,6 +153,12 @@ func (c *command) template() (any, error) {
 			Name: *name, Target: p.TargetOS(*target), Arch: *arch, OutputDir: *out,
 			SourceImage: *source, FromISO: iso, FromIPSW: ipsw,
 		})
+	case "prepare":
+		if len(pos) != 1 || p.TargetOS(*target) != p.TargetWindows {
+			return nil, errors.New("expected template prepare --target windows --source TEMPLATE --name NAME")
+		}
+		prep.source, prep.name, prep.out = *source, *name, *out
+		return c.prepareWindows(prep, *dir)
 	case "warm":
 		if *name == "" {
 			return nil, errors.New("snapshot --name required")

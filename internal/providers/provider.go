@@ -68,6 +68,13 @@ type DisplayCapturer interface {
 	CaptureFrame(ctx context.Context, instanceID string) (data []byte, width, height int, err error)
 }
 
+// ResetScoper is optional. A provider that resets only some scopes lists
+// them, so the daemon can refuse another scope before it ends shares and
+// recordings. Other providers return ErrUnsupported from Reset.
+type ResetScoper interface {
+	ResetScopes() []protocol.ResetScope
+}
+
 // WarmSnapshotSaver is optional. Snapshots belong to the running instance.
 type WarmSnapshotSaver interface {
 	SaveWarmSnapshot(ctx context.Context, instanceID, name string) error

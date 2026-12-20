@@ -91,6 +91,14 @@ func (r tieredProvider) Available() error {
 	return nil
 }
 
+// ResetScopes returns nil when the provider does not list its scopes.
+func (r tieredProvider) ResetScopes() []p.ResetScope {
+	if s, ok := r.RuntimeProvider.(providers.ResetScoper); ok {
+		return s.ResetScopes()
+	}
+	return nil
+}
+
 func (r tieredProvider) CaptureFrame(ctx context.Context, id string) ([]byte, int, int, error) {
 	display, ok := r.RuntimeProvider.(providers.DisplayCapturer)
 	if !ok {
@@ -404,40 +412,11 @@ func qemuConfigFromEnv(template string) (qemu.Config, string) {
 	if dir := strings.TrimSpace(os.Getenv("CLIVM_QEMU_TEMPLATE_DIR")); dir != "" {
 		template = dir
 	}
-	cfg := qemu.Config{
-		Firmware:     strings.TrimSpace(os.Getenv("CLIVM_QEMU_FIRMWARE")),
-		KernelPath:   strings.TrimSpace(os.Getenv("CLIVM_QEMU_KERNEL")),
-		InitrdPath:   strings.TrimSpace(os.Getenv("CLIVM_QEMU_INITRD")),
-		KernelAppend: os.Getenv("CLIVM_QEMU_APPEND"),
-		Probe:        windows.ProbeGuest,
+	cfg, err := qemu.ConfigFromEnv()
+	if err != nil {
+		log.Printf("Ignoring CLIVM_QEMU_EXTRA_ARGS: %v", err)
 	}
-	if cfg.Firmware == "" {
-		cfg.Firmware = strings.TrimSpace(os.Getenv("CLIVM_WIN_FIRMWARE"))
-	}
-	cfg.CPUs, _ = strconv.Atoi(strings.TrimSpace(os.Getenv("CLIVM_QEMU_CPUS")))
-	cfg.MemoryMiB, _ = strconv.Atoi(strings.TrimSpace(os.Getenv("CLIVM_QEMU_MEM_MIB")))
-	cfg.DisableTPM, _ = strconv.ParseBool(strings.TrimSpace(os.Getenv("CLIVM_QEMU_DISABLE_TPM")))
-	if cfg.KernelPath != "" {
-		cfg.Target = p.TargetOS("linux")
-		cfg.DisplayDevice = "virtio-gpu-pci"
-	}
-	// Windows templates with virtio-win drivers can use virtio-gpu-pci at a
-	// chosen resolution. Older templates boot from NVMe without viostor.
-	if display := strings.TrimSpace(os.Getenv("CLIVM_QEMU_DISPLAY")); display != "" {
-		cfg.DisplayDevice = display
-	}
-	cfg.Resolution = strings.TrimSpace(os.Getenv("CLIVM_QEMU_RESOLUTION"))
-	cfg.DiskBus = strings.ToLower(strings.TrimSpace(os.Getenv("CLIVM_QEMU_DISK_BUS")))
-	if cfg.Resolution != "" && cfg.DisplayDevice == "" {
-		cfg.DisplayDevice = "virtio-gpu-pci"
-	}
-	if extra := os.Getenv("CLIVM_QEMU_EXTRA_ARGS"); strings.TrimSpace(extra) != "" {
-		args, err := providers.SplitArgs(extra)
-		if err != nil {
-			log.Printf("Ignoring CLIVM_QEMU_EXTRA_ARGS: %v", err)
-		}
-		cfg.ExtraArgs = args
-	}
+	cfg.Probe = windows.ProbeGuest
 	return cfg, template
 }
 
@@ -517,7 +496,7 @@ func openHarmonyConfigFromEnv(hdcPath string) harmonyprov.OpenHarmonyQEMUConfig 
 		}
 		return n
 	}
-	cfg.CPUs = number("CLIVM_OPENHARMONY_CPUS", 1, 256)
+	cfg.CPUs = number("CLIVM_OPENHARMONY_CPUS", 2, 256)
 	cfg.MemoryMiB = number("CLIVM_OPENHARMONY_MEMORY_MIB", 1024, 1<<20)
 	if v := strings.TrimSpace(os.Getenv("CLIVM_OPENHARMONY_BOOT_TIMEOUT")); v != "" {
 		// Accept a Go duration such as 10m, or whole seconds.

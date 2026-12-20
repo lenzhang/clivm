@@ -26,9 +26,15 @@ type fastUI struct {
 
 func (f *fastUI) request(ctx context.Context, method, path string) ([]byte, error) {
 	timeout := 300 * time.Millisecond
-	if path == "/dump" {
+	switch {
+	case path == "/dump":
 		// Allow 500 ms for the first window, plus traversal and transfer.
 		timeout = time.Second
+	case strings.HasPrefix(path, "/tap/"):
+		// The server injects synchronously, so it answers once the app has
+		// taken the touch. Shortly after boot that took 1.3 s on a real
+		// emulator. Android waits 5 s for input before it reports an ANR.
+		timeout = 5 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

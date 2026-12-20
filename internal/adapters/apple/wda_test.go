@@ -103,7 +103,9 @@ func TestWDAGestures(t *testing.T) {
 	for _, key := range []string{"Back", "Enter"} {
 		apply(p.ActionRequest{Kind: p.ActionKey, Key: key}, p.ExecApplied)
 	}
-	for _, ev := range []p.RemoteInputEvent{{Kind: "key", Key: "Escape"}, {Kind: "wheel", X: 80, Y: 200, DeltaX: 10, DeltaY: 120}} {
+	for _, ev := range []p.RemoteInputEvent{{Kind: "key", Key: "Escape"}, {Kind: "wheel", X: 80, Y: 200, DeltaX: 10, DeltaY: 120},
+		{Kind: "pointer_down", X: 80, Y: 400}, {Kind: "pointer_move", X: 80, Y: 300}, {Kind: "pointer_up", X: 80, Y: 200},
+		{Kind: "pointer_down", X: 20, Y: 20}, {Kind: "pointer_up", X: 24, Y: 22}} {
 		if err := s.InjectRemoteInput(ctx, ev); err != nil {
 			t.Fatal(err)
 		}
@@ -132,6 +134,8 @@ func TestWDAGestures(t *testing.T) {
 		`POST /wda/keys {"value":["\n"]}`,
 		`POST /wda/keys {"value":["Escape"]}`,
 		`POST /wda/dragfromtoforduration {"duration":0.35,"fromX":40,"fromY":100,"toX":35,"toY":40}`,
+		`POST /wda/dragfromtoforduration {"duration":0.35,"fromX":40,"fromY":200,"toX":40,"toY":100}`,
+		`POST /wda/tap/0 {"x":12,"y":11}`,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatal(got)
@@ -257,9 +261,13 @@ func TestWaitForWDAReportsLastError(t *testing.T) {
 	defer busy.Close()
 	closed := httptest.NewServer(http.NotFoundHandler())
 	closed.Close()
+	other := httptest.NewServer(http.NotFoundHandler())
+	defer other.Close()
 	for _, tc := range []struct{ url, want string }{
 		{busy.URL, `last error: /status replied {"ready":false} without ready=true`},
 		{closed.URL, "last error: Get \"" + closed.URL + "/status\""},
+		{other.URL, `last error: WDA GET /status: 404 Not Found, not a WebDriverAgent reply: "404 page not found\n"`},
+		{"http://localhost:8100", `last error: WebDriverAgent URL "http://localhost:8100": expected http://127.0.0.1:<port>`},
 	} {
 		s := Simulator{WDA: &WDAClient{BaseURL: tc.url}}
 		if err := s.WaitForWDA(t.Context()); err != nil {
@@ -280,6 +288,26 @@ func TestWaitForWDAReportsLastError(t *testing.T) {
 	}
 }
 
+// screenshots fakes simctl for a 3x device with 300x600 pixel screenshots.
+func screenshots(shots *atomic.Int32) Runner {
+	return func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		if args[1] == "launch" {
+			return []byte("app: 42"), nil
+		}
+		shots.Add(1)
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, 300, 600))); err != nil {
+			return nil, err
+		}
+		return nil, os.WriteFile(args[len(args)-1], buf.Bytes(), 0600)
+	}
+}
+
+// sourceReply is a WebDriverAgent source whose root has the given attributes.
+func sourceReply(w io.Writer, root string) {
+	json.NewEncoder(w).Encode(map[string]string{"value": `<?xml version="1.0"?><XCUIElementTypeApplication name="app" ` + root + `><XCUIElementTypeButton width="9999" height="9999"/></XCUIElementTypeApplication>`})
+}
+
 // A 3x device: 300x600 pixel screenshots, a 100x200 point WebDriverAgent root.
 func TestRemoteInputUsesScreenScale(t *testing.T) {
 	for _, tc := range []struct{ name, root, want string }{
@@ -293,7 +321,7 @@ func TestRemoteInputUsesScreenScale(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.RequestURI == "/source?format=xml" {
 					sources.Add(1)
-					json.NewEncoder(w).Encode(map[string]string{"value": `<?xml version="1.0"?><XCUIElementTypeApplication name="app" ` + tc.root + `><XCUIElementTypeButton width="9999" height="9999"/></XCUIElementTypeApplication>`})
+					sourceReply(w, tc.root)
 					return
 				}
 				body, _ := io.ReadAll(r.Body)
@@ -302,22 +330,21 @@ func TestRemoteInputUsesScreenScale(t *testing.T) {
 			}))
 			defer server.Close()
 			var shots atomic.Int32
-			s := Simulator{UDID: "sim", WDA: &WDAClient{BaseURL: server.URL}, Run: func(_ context.Context, _ string, args ...string) ([]byte, error) {
-				shots.Add(1)
-				var buf bytes.Buffer
-				if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, 300, 600))); err != nil {
-					return nil, err
-				}
-				return nil, os.WriteFile(args[len(args)-1], buf.Bytes(), 0600)
-			}}
-			if frame, err := s.CaptureFrame(t.Context(), 1); err != nil || frame.Scale != 1 {
-				t.Fatal("scale before any remote input:", frame, err)
+			s := Simulator{UDID: "sim", WDA: &WDAClient{BaseURL: server.URL}, Run: screenshots(&shots)}
+			// The first frame already has the scale that remote input uses.
+			scale := 3.0
+			if tc.want != "" {
+				scale = 1
+			}
+			if frame, err := s.CaptureFrame(t.Context(), 1); err != nil || frame.Scale != scale || sources.Load() != 1 {
+				t.Fatal("first frame:", frame, err, sources.Load())
 			}
 			for _, ev := range []p.RemoteInputEvent{{Kind: "tap", X: 150, Y: 300}, {Kind: "wheel", X: 150, Y: 300, DeltaY: 150}} {
 				err := s.InjectRemoteInput(t.Context(), ev)
 				if tc.want != "" {
-					if err == nil || !strings.Contains(err.Error(), tc.want) || len(calls) > 0 {
-						t.Fatal(err, len(calls))
+					// Remote input derives the scale again rather than tap with 1.
+					if err == nil || !strings.Contains(err.Error(), tc.want) || len(calls) > 0 || sources.Load() != 2 {
+						t.Fatal(err, len(calls), sources.Load())
 					}
 					return
 				}
@@ -336,4 +363,108 @@ func TestRemoteInputUsesScreenScale(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFrameScaleProbe(t *testing.T) {
+	t.Run("no session", func(t *testing.T) {
+		// Negotiating a session with a bundle ID could launch the app.
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method+" "+r.RequestURI != "GET /source?format=xml" {
+				t.Error("unexpected request", r.Method, r.RequestURI)
+			}
+			sourceReply(w, `width="100" height="200"`)
+		}))
+		defer server.Close()
+		var shots atomic.Int32
+		s := Simulator{UDID: "sim", AppID: "app", WDA: &WDAClient{BaseURL: server.URL, BundleID: "app"}, Run: screenshots(&shots)}
+		if frame, err := s.CaptureFrame(t.Context(), 1); err != nil || frame.Scale != 3 || s.WDA.SessionID != "" {
+			t.Fatal(frame, err, s.WDA.SessionID)
+		}
+	})
+	t.Run("unreachable", func(t *testing.T) {
+		closed := httptest.NewServer(http.NotFoundHandler())
+		closed.Close()
+		var shots atomic.Int32
+		s := Simulator{UDID: "sim", WDA: &WDAClient{BaseURL: closed.URL}, Run: screenshots(&shots)}
+		start := time.Now()
+		for range 3 {
+			if frame, err := s.CaptureFrame(t.Context(), 1); err != nil || frame.Scale != 1 {
+				t.Fatal(frame, err)
+			}
+		}
+		if elapsed := time.Since(start); elapsed > scaleProbeWait {
+			t.Fatal("three frames took", elapsed)
+		}
+	})
+	t.Run("hung", func(t *testing.T) {
+		var sources atomic.Int32
+		release := make(chan struct{})
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			sources.Add(1)
+			<-release
+			sourceReply(w, `width="100" height="200"`)
+		}))
+		defer server.Close()
+		var shots atomic.Int32
+		s := Simulator{UDID: "sim", WDA: &WDAClient{BaseURL: server.URL}, Run: screenshots(&shots)}
+		start := time.Now()
+		for range 3 {
+			if frame, err := s.CaptureFrame(t.Context(), 1); err != nil || frame.Scale != 1 {
+				t.Fatal(frame, err)
+			}
+		}
+		// Only the first frame waits, and the probe stays in flight.
+		if elapsed := time.Since(start); elapsed > scaleProbeWait+time.Second || sources.Load() != 1 {
+			t.Fatal(elapsed, sources.Load())
+		}
+		close(release)
+		for deadline := time.Now().Add(5 * time.Second); s.knownScale() == 0; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("probe did not finish in the background")
+			}
+		}
+		if frame, err := s.CaptureFrame(t.Context(), 1); err != nil || frame.Scale != 3 || sources.Load() != 1 {
+			t.Fatal(frame, err, sources.Load())
+		}
+	})
+	t.Run("retry after launch", func(t *testing.T) {
+		var sources atomic.Int32
+		var ready atomic.Bool
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			sources.Add(1)
+			if !ready.Load() {
+				// The in-app bridge before its window exists.
+				w.WriteHeader(400)
+				fmt.Fprint(w, `{"status":1,"value":"unavailable"}`)
+				return
+			}
+			sourceReply(w, `width="100" height="200"`)
+		}))
+		defer server.Close()
+		var shots atomic.Int32
+		s := Simulator{UDID: "sim", AppID: "app", WDA: &WDAClient{BaseURL: server.URL}, Run: screenshots(&shots)}
+		for range 2 {
+			if frame, err := s.CaptureFrame(t.Context(), 1); err != nil || frame.Scale != 1 || sources.Load() != 1 {
+				t.Fatal("probed again during backoff:", frame, err, sources.Load())
+			}
+		}
+		ready.Store(true)
+		if _, err := s.LaunchApp(t.Context(), "app"); err != nil {
+			t.Fatal(err)
+		}
+		if frame, err := s.CaptureFrame(t.Context(), 1); err != nil || frame.Scale != 3 || sources.Load() != 2 {
+			t.Fatal(frame, err, sources.Load())
+		}
+	})
+	t.Run("configured", func(t *testing.T) {
+		var shots atomic.Int32
+		s := Simulator{UDID: "sim", WDA: &WDAClient{BaseURL: "http://127.0.0.1:1", Scale: 2}, Run: screenshots(&shots)}
+		if frame, err := s.CaptureFrame(t.Context(), 1); err != nil || frame.Scale != 2 {
+			t.Fatal(frame, err)
+		}
+		s = Simulator{UDID: "sim", Run: screenshots(&shots)}
+		if frame, err := s.CaptureFrame(t.Context(), 1); err != nil || frame.Scale != 1 {
+			t.Fatal(frame, err)
+		}
+	})
 }

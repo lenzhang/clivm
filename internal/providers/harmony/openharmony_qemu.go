@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"image/color"
 	"image/png"
+	"math"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -65,7 +67,7 @@ func NewOpenHarmonyQEMUProvider(cfg OpenHarmonyQEMUConfig) *OpenHarmonyQEMUProvi
 		cfg.Height = 720
 	}
 	if cfg.CPUs == 0 {
-		cfg.CPUs = min(runtime.NumCPU(), 6)
+		cfg.CPUs = min(max(runtime.NumCPU(), 2), 6)
 	}
 	if cfg.MemoryMiB == 0 {
 		cfg.MemoryMiB = 4096
@@ -84,8 +86,10 @@ func (c OpenHarmonyQEMUConfig) validate() error {
 	if _, _, err := qemu.ParseResolution(fmt.Sprintf("%dx%d", c.Width, c.Height)); err != nil {
 		return fmt.Errorf("OpenHarmony display: %w", err)
 	}
-	if c.CPUs < 1 || c.CPUs > 256 {
-		return fmt.Errorf("invalid OpenHarmony CPU count %d: expected 1 to 256", c.CPUs)
+	// With one vCPU the window manager never becomes ready, so the guest
+	// does not finish booting however long it is given.
+	if c.CPUs < 2 || c.CPUs > 256 {
+		return fmt.Errorf("invalid OpenHarmony CPU count %d: expected 2 to 256, as the guest does not finish booting on one", c.CPUs)
 	}
 	if c.MemoryMiB < 1024 {
 		return fmt.Errorf("OpenHarmony needs at least 1024 MiB of memory, not %d", c.MemoryMiB)
@@ -659,9 +663,37 @@ func tconnFailure(err error, out []byte, step error) error {
 }
 
 // bootFlag reads bootevent.boot.completed, which init sets when boot ends.
+// It returns "" while the parameter does not exist yet, for which param get
+// prints an error such as `Get parameter "..." fail! errNum is:106!`.
 func bootFlag(ctx context.Context, h HDC) (string, error) {
 	b, err := h.Run(ctx, "shell", "param", "get", "bootevent.boot.completed")
-	return strings.TrimSpace(string(b)), err
+	flag := strings.TrimSpace(string(b))
+	if strings.Contains(flag, "fail! errNum") {
+		flag = ""
+	}
+	return flag, err
+}
+
+var bootEvent = regexp.MustCompile(`(?m)^\s*(bootevent\.[\w.-]+)\s*=\s*(\S*)`)
+
+// pendingBootEvents lists the boot events that init still waits for, which
+// names the service that holds up the boot.
+func pendingBootEvents(ctx context.Context, h HDC) []string {
+	out, err := h.Run(ctx, "shell", "param", "get")
+	if err != nil {
+		return nil
+	}
+	var pending []string
+	for _, m := range bootEvent.FindAllSubmatch(out, -1) {
+		name, value := string(m[1]), string(m[2])
+		if name != "bootevent.boot.completed" && value != "true" && value != "1" {
+			pending = append(pending, name+"="+value)
+		}
+	}
+	if len(pending) > 12 {
+		pending = append(pending[:12], fmt.Sprintf("and %d more", len(pending)-12))
+	}
+	return pending
 }
 
 func booted(ctx context.Context, h HDC) bool {
@@ -682,7 +714,11 @@ func (p *OpenHarmonyQEMUProvider) bootFailure(i *ohosInstance, s bootProgress, c
 	if s.reads == 0 {
 		summary = fmt.Sprintf("hdc did not reach the guest on %s (guest TCP 55555) within %s after %d attempts", h.Target, waited, s.attempts)
 	} else {
-		summary = fmt.Sprintf("the guest answered hdc on %s %d times but bootevent.boot.completed stayed %.80q within %s", h.Target, s.reads, s.flag, waited)
+		state := fmt.Sprintf("stayed %.80q", s.flag)
+		if s.flag == "" {
+			state = "was never set"
+		}
+		summary = fmt.Sprintf("the guest answered hdc on %s %d times but bootevent.boot.completed %s within %s", h.Target, s.reads, state, waited)
 	}
 	if s.lastErr != nil {
 		summary += fmt.Sprintf(", last error: %v", s.lastErr)
@@ -693,6 +729,11 @@ func (p *OpenHarmonyQEMUProvider) bootFailure(i *ohosInstance, s bootProgress, c
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	if s.reads > 0 {
+		if pending := pendingBootEvents(ctx, h); len(pending) > 0 {
+			fmt.Fprintf(&b, "\n  boot events not reached: %s", strings.Join(pending, ", "))
+		}
+	}
 	status, frame, err := i.inspect(ctx)
 	if status != "" {
 		fmt.Fprintf(&b, "\n  QEMU: %s", status)
@@ -821,6 +862,13 @@ func (p *OpenHarmonyQEMUProvider) Resume(ctx context.Context, id string) error {
 func (*OpenHarmonyQEMUProvider) FocusNativeWindow(context.Context, string) error {
 	return errors.ErrUnsupported
 }
+
+// ResetScopes reports that only the device resets. The daemon restarts the
+// app through hdc for a process reset.
+func (*OpenHarmonyQEMUProvider) ResetScopes() []protocol.ResetScope {
+	return []protocol.ResetScope{protocol.ResetDevice}
+}
+
 func (p *OpenHarmonyQEMUProvider) Reset(ctx context.Context, id string, scope protocol.ResetScope) error {
 	if scope != protocol.ResetDevice {
 		return errors.ErrUnsupported
@@ -889,6 +937,7 @@ func (p *OpenHarmonyQEMUProvider) VerifyRestoreBarrier(ctx context.Context, id s
 			return r, errors.Join(err, syncErr)
 		}
 	}
+	p.keepAwake(ctx, h)
 	if p.cfg.VerifyGuest != nil {
 		r.NetworkResetOK, r.GraphicsCanaryOK, err = p.cfg.VerifyGuest(ctx, h)
 	} else {
@@ -903,6 +952,42 @@ func (p *OpenHarmonyQEMUProvider) VerifyRestoreBarrier(ctx context.Context, id s
 		err = errors.New("OpenHarmony network or graphics probe failed")
 	}
 	return r, err
+}
+
+var screenLocked = regexp.MustCompile(`screenLocked\s+(true|false)`)
+
+// keepAwake dismisses the lock screen and keeps the display on. The
+// OpenHarmony images boot to a swipe lock screen, which turns the display off
+// after 10 seconds without input. Then screendumps are black, and taps only
+// wake the screen or land on the lock screen. The override must come before
+// the wakeup, which restarts the screen-off timer, and the lock screen
+// replaces it with its own while it shows, so repeat until both hold. Images
+// without power-shell or a PIN lock keep their state, and the graphics canary
+// or the next action shows it.
+func (p *OpenHarmonyQEMUProvider) keepAwake(ctx context.Context, h HDC) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	forever := strconv.Itoa(math.MaxInt32)
+	for {
+		_, _ = h.Run(ctx, "shell", "power-shell", "timeout", "-o", forever)
+		_, _ = h.Run(ctx, "shell", "power-shell", "wakeup")
+		lock, _ := h.Run(ctx, "shell", "hidumper", "-s", "3704", "-a", "-all")
+		locked := screenLocked.FindSubmatch(lock)
+		if locked != nil && string(locked[1]) == "true" {
+			// Swipe up from the bottom edge, as a person unlocks the device.
+			w, ht := strconv.Itoa(p.cfg.Width/2), p.cfg.Height
+			_, _ = h.Run(ctx, "shell", "uitest", "uiInput", "swipe", w, strconv.Itoa(ht*9/10), w, strconv.Itoa(ht/5), "1000")
+		}
+		power, err := h.Run(ctx, "shell", "hidumper", "-s", "3301", "-a", "-a")
+		if err != nil || locked == nil || string(locked[1]) == "false" && bytes.Contains(power, []byte("OverrideTimeout="+forever+"ms")) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
+		}
+	}
 }
 
 // graphicsCanary requires a screendump that decodes and is not a single

@@ -314,3 +314,73 @@ func TestDeployInstallDiagnostics(t *testing.T) {
 		})
 	}
 }
+
+// A share viewer sends a press and a release. A release in place taps and a
+// release elsewhere swipes.
+func TestRemotePointer(t *testing.T) {
+	a, err := NewHarmonyAdapter(provider.HDC{Target: "127.0.0.1:1234"}, protocol.EnvironmentRecipe{AppID: "org.example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls []string
+	a.run = func(_ context.Context, args ...string) ([]byte, error) {
+		calls = append(calls, strings.Join(args, " "))
+		return nil, nil
+	}
+	for _, e := range []protocol.RemoteInputEvent{
+		{Kind: "pointer_down", X: 100, Y: 200}, {Kind: "pointer_move", X: 100, Y: 150}, {Kind: "pointer_up", X: 103, Y: 198},
+		{Kind: "pointer_down", X: 100, Y: 600}, {Kind: "pointer_up", X: 100, Y: 100},
+		{Kind: "wheel", X: 50, Y: 300, DeltaY: 120},
+	} {
+		if err := a.InjectRemoteInput(t.Context(), e); err != nil {
+			t.Fatal(e, err)
+		}
+	}
+	want := []string{"shell uitest uiInput click 103 198", "shell uitest uiInput swipe 100 600 100 100", "shell uitest uiInput swipe 50 300 50 180"}
+	if !slices.Equal(calls, want) {
+		t.Fatal(calls)
+	}
+}
+
+// LaunchApp tries the main ability from bm dump, its short name and then
+// EntryAbility, and reads aa start's output, as hdc reports success anyway.
+func TestLaunchAbilities(t *testing.T) {
+	const missing = "error: failed to start ability.\nError Code:10104001  Error Message:The specified ability does not exist"
+	for _, tc := range []struct {
+		dump    string
+		started string // the ability that starts
+		tried   []string
+		err     string
+	}{
+		{`{"mainElementName": "com.ohos.calculator.CalculatorAbility"}`, "CalculatorAbility",
+			[]string{"com.ohos.calculator.CalculatorAbility", "CalculatorAbility"}, ""},
+		{`{"mainElementName": "EntryAbility"}`, "EntryAbility", []string{"EntryAbility"}, ""},
+		{`{"mainElementName": "x;reboot"}`, "EntryAbility", []string{"EntryAbility"}, ""},
+		{`error: bundle not found`, "none", []string{"EntryAbility"}, "10104001"},
+	} {
+		a, err := NewHarmonyAdapter(provider.HDC{Target: "127.0.0.1:1234"}, protocol.EnvironmentRecipe{AppID: "com.ohos.calculator"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var tried []string
+		a.run = func(_ context.Context, args ...string) ([]byte, error) {
+			switch args[1] {
+			case "bm":
+				return []byte(tc.dump), nil
+			case "aa":
+				tried = append(tried, args[4])
+				if args[4] == tc.started {
+					return []byte("start ability successfully.\n"), nil
+				}
+				return []byte(missing), nil
+			case "pidof":
+				return []byte("2629\n"), nil
+			}
+			return nil, errors.New("unexpected")
+		}
+		pid, err := a.LaunchApp(t.Context(), "com.ohos.calculator")
+		if !slices.Equal(tried, tc.tried) || (tc.err == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.err) || err == nil && pid != 2629 {
+			t.Errorf("%s: tried %v, pid %d, %v", tc.dump, tried, pid, err)
+		}
+	}
+}

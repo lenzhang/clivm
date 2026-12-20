@@ -36,6 +36,14 @@ function Run([string]$exe, [string[]]$arguments) {
     & $exe @arguments | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "$exe $($arguments -join ' ') exited with $LASTEXITCODE" }
 }
+# Runs a command line that may fail, such as deleting a task that does not
+# exist, and returns its exit code. cmd.exe discards the output: Windows
+# PowerShell 5.1 turns a native command's redirected stderr into an error,
+# which stops this script.
+function Try-Run([string]$commandLine) {
+    & cmd.exe /d /c "$commandLine >nul 2>&1"
+    return $LASTEXITCODE
+}
 
 if ($Target -match '\s') { throw 'Use a -Target folder without spaces.' }
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -52,9 +60,10 @@ if ($Drivers) {
             if ($inf) { break }
         }
         if (-not $inf) { Warn "No ARM64 $driver driver under $Drivers"; continue }
-        # pnputil returns 3010 when a reboot is required.
+        # pnputil returns 3010 when a reboot is required and 259 when the
+        # driver is already installed on every matching device.
         & pnputil.exe /add-driver $inf.FullName /install | Out-Host
-        if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 3010) { Warn "pnputil exited with $LASTEXITCODE for $($inf.FullName)" }
+        if ($LASTEXITCODE -notin 0, 259, 3010) { Warn "pnputil exited with $LASTEXITCODE for $($inf.FullName)" }
     }
     # Windows creates the viostor service only once a virtio-blk device is
     # present. Without it, switching the boot disk to virtio-blk ends in
@@ -80,16 +89,15 @@ foreach ($file in "$name.exe", 'guest.json') {
         throw "Missing $from. Build it on the host with native/win-helper/build.sh"
     }
 }
-& sc.exe query $name *> $null
-if ($LASTEXITCODE -eq 0) {
-    & sc.exe stop $name *> $null
+if ((Try-Run "sc.exe query $name") -eq 0) {
+    Try-Run "sc.exe stop $name" | Out-Null
     Start-Sleep -Seconds 2
     Run sc.exe @('delete', $name)
     Start-Sleep -Seconds 1
 }
 # The unattended template starts the helper from a logon task. Two copies
 # would compete for the port.
-& schtasks.exe /Delete /TN $name /F *> $null
+Try-Run "schtasks.exe /Delete /TN $name /F" | Out-Null
 Get-Process -Name $name -ErrorAction SilentlyContinue | Stop-Process -Force
 New-Item -ItemType Directory -Force -Path $Target | Out-Null
 foreach ($file in "$name.exe", 'guest.json') {
@@ -103,20 +111,31 @@ if (-not $settings.app_id -or -not $settings.executable -or $null -eq $settings.
 }
 if (-not (Test-Path $settings.executable)) { Warn "guest.json names $($settings.executable), which is not installed yet" }
 Run icacls.exe @($Target, '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-32-545:(OI)(CI)RX')
-Run sc.exe @('create', $name, 'binPath=', $exe, 'start=', 'auto', 'obj=', 'LocalSystem')
-Run sc.exe @('failure', $name, 'reset=', '86400', 'actions=', 'restart/2000/restart/2000/restart/10000')
-Run sc.exe @('start', $name)
 
 Step 'Allowing the helper through the firewall'
-# A rule that names the program suppresses the interactive network prompt.
+# Add the rule before the helper first listens. Windows asks whether to allow
+# a program that listens without a rule naming it. Cancelling that prompt
+# adds block rules, which override any allow rule, so remove every rule for
+# the program, including those, before adding ours.
+Get-NetFirewallApplicationFilter -Program $exe -ErrorAction SilentlyContinue | Get-NetFirewallRule | Remove-NetFirewallRule
 Get-NetFirewallRule -DisplayName "$name*" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 # The helper itself also drops peers other than loopback and 10.0.2.2.
 New-NetFirewallRule -DisplayName $name -Direction Inbound -Action Allow -Profile Any -Program $exe `
     -Protocol TCP -LocalPort $Port -RemoteAddress 10.0.2.2 | Out-Null
 
+Run sc.exe @('create', $name, 'binPath=', $exe, 'start=', 'auto', 'obj=', 'LocalSystem')
+Run sc.exe @('failure', $name, 'reset=', '86400', 'actions=', 'restart/2000/restart/2000/restart/10000')
+Run sc.exe @('start', $name)
+
 Step 'Writing the Windows Boot Manager entry to UEFI NVRAM'
 & bcdedit.exe /set '{fwbootmgr}' displayorder '{bootmgr}' /addfirst | Out-Host
 if ($LASTEXITCODE -ne 0) { Warn 'bcdedit could not update the firmware boot order' }
+
+Step 'Reading the hardware clock as UTC'
+# Windows reads the hardware clock as local time, but QEMU sets it to UTC.
+# Without this the guest clock is off by the time zone offset at every boot
+# and CLIVM rejects the session for clock skew.
+Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\TimeZoneInformation' -Name RealTimeIsUniversal -Value 1 -Type DWord
 
 Step 'Keeping the console session awake and unlocked'
 & powercfg.exe /change standby-timeout-ac 0

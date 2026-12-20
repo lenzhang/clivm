@@ -50,6 +50,8 @@ sealed class ClivmWinHelper : ServiceBase
     [DllImport("userenv", SetLastError=true)] static extern bool CreateEnvironmentBlock(out IntPtr env, IntPtr token, bool inherit);
     [DllImport("userenv")] static extern bool DestroyEnvironmentBlock(IntPtr env);
     [DllImport("kernel32")] static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32")] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("kernel32", CharSet=CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr process, int flags, StringBuilder name, ref int size);
     [DllImport("advapi32", CharSet=CharSet.Unicode, SetLastError=true)]
     static extern bool CreateProcessAsUser(IntPtr token, string app, StringBuilder command,
         IntPtr processAttributes, IntPtr threadAttributes, bool inherit, uint flags,
@@ -173,7 +175,21 @@ sealed class ClivmWinHelper : ServiceBase
 
     static Process[] Applications() => Process.GetProcessesByName(Path.GetFileNameWithoutExtension(Image))
         .Where(p => p.SessionId == WTSGetActiveConsoleSessionId() &&
-            string.Equals(p.MainModule?.FileName, Config.executable, StringComparison.OrdinalIgnoreCase)).ToArray();
+            string.Equals(ImagePath(p.Id), Config.executable, StringComparison.OrdinalIgnoreCase)).ToArray();
+
+    // Process.MainModule is null until a new process has loaded its main
+    // module, so a launched app looked like it had exited, and it throws for
+    // an elevated app. The kernel knows the image path from the start.
+    static string? ImagePath(int pid)
+    {
+        IntPtr handle = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, pid);
+        if (handle == IntPtr.Zero) return null;
+        try {
+            var name = new StringBuilder(1024);
+            int size = name.Capacity;
+            return QueryFullProcessImageName(handle, 0, name, ref size) ? name.ToString(0, size) : null;
+        } finally { CloseHandle(handle); }
+    }
 
     static string StatePath(JsonElement p, bool read)
     {
@@ -231,8 +247,13 @@ sealed class ClivmWinHelper : ServiceBase
         RequireDesktop();
         switch (method)
         {
-            case "launch": return new { pid = Process.Start(new ProcessStartInfo(Config.executable) {
-                WorkingDirectory = Path.GetDirectoryName(Config.executable)!, UseShellExecute = false })!.Id };
+            case "launch":
+                var started = Process.Start(new ProcessStartInfo(Config.executable) {
+                    WorkingDirectory = Path.GetDirectoryName(Config.executable)!, UseShellExecute = false })!;
+                // Return once the app reads input, so its window is there for
+                // the next screenshot or UI query.
+                try { started.WaitForInputIdle(5000); } catch (InvalidOperationException) { }
+                return new { pid = started.Id };
             case "uia":
                 IntPtr hwnd = GetForegroundWindow();
                 if (hwnd == IntPtr.Zero) throw new Blocked("No foreground window for " + Config.app_id);
@@ -285,8 +306,10 @@ sealed class ClivmWinHelper : ServiceBase
     static extern IntPtr CreateWindowEx(uint ex, string cls, string title, uint style, int x, int y,
         int w, int h, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr data);
     [DllImport("user32")] static extern bool UpdateWindow(IntPtr h);
+    [DllImport("user32")] static extern bool ShowWindow(IntPtr h, int command);
     [DllImport("user32")] static extern bool DestroyWindow(IntPtr h);
     [DllImport("dwmapi")] static extern int DwmFlush();
+    [DllImport("dwmapi")] static extern int DwmSetWindowAttribute(IntPtr h, int attribute, ref int value, int size);
     static readonly Dictionary<uint, string> CanaryClasses = new();
     static string CanaryClass(uint color)
     {
@@ -308,18 +331,29 @@ sealed class ClivmWinHelper : ServiceBase
     static string? Canary(uint color)
     {
         RequireDesktop();
-        // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WS_VISIBLE | WS_POPUP
-        var h = CreateWindowEx(0x08000088, CanaryClass(color), "", 0x90000000, 8, 8, 24, 24,
+        // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WS_POPUP
+        var h = CreateWindowEx(0x08000088, CanaryClass(color), "", 0x80000000, 8, 8, 24, 24,
             IntPtr.Zero, IntPtr.Zero, GetModuleHandle(null), IntPtr.Zero);
         if (h == IntPtr.Zero) throw new Win32Exception();
         try {
+            // Windows 11 fades new windows in. The first composed frame showed
+            // the marker at about 55% opacity, so turn the transition off.
+            int disabled = 1;
+            DwmSetWindowAttribute(h, 3 /* DWMWA_TRANSITIONS_FORCEDISABLED */, ref disabled, sizeof(int));
+            ShowWindow(h, 4 /* SW_SHOWNOACTIVATE */);
             UpdateWindow(h);
-            Marshal.ThrowExceptionForHR(DwmFlush());
-            byte[] pixel = Dxgi.Capture(true);
             int r = (int)(color & 0xFF), g = (int)(color >> 8 & 0xFF), b = (int)(color >> 16 & 0xFF);
-            // Allow small changes from color management or scaling filters.
-            bool near = Math.Abs(pixel[2] - r) <= 8 && Math.Abs(pixel[1] - g) <= 8 && Math.Abs(pixel[0] - b) <= 8;
-            return near ? null : $"expected ({r},{g},{b}) at (20,20), captured ({pixel[2]},{pixel[1]},{pixel[0]})";
+            string? seen = null;
+            // Allow a few frames for composition in case a transition still runs.
+            for (var deadline = Environment.TickCount64 + 1000; ;) {
+                Marshal.ThrowExceptionForHR(DwmFlush());
+                byte[] pixel = Dxgi.Capture(true);
+                // Allow small changes from color management or scaling filters.
+                if (Math.Abs(pixel[2] - r) <= 8 && Math.Abs(pixel[1] - g) <= 8 && Math.Abs(pixel[0] - b) <= 8) return null;
+                seen = $"expected ({r},{g},{b}) at (20,20), captured ({pixel[2]},{pixel[1]},{pixel[0]})";
+                if (Environment.TickCount64 > deadline) return seen;
+                Thread.Sleep(50);
+            }
         } finally { DestroyWindow(h); }
     }
 
@@ -456,9 +490,19 @@ static unsafe class Dxgi
             var output1 = Query(output, "00cddea8-939b-4b83-a340-a685226666cc");
             Check(((delegate* unmanaged[Stdcall]<nint,nint,nint*,int>)Slot(output1,22))(output1,device,&dup));
             Own(dup);
+            // DXGI_OUTDUPL_FRAME_INFO starts with LastPresentTime. A frame
+            // with zero there carries only a pointer update, and its texture
+            // is black. That happened after typing changed the cursor shape.
             byte* info = stackalloc byte[64];
             nint resource;
-            Check(((delegate* unmanaged[Stdcall]<nint,uint,byte*,nint*,int>)Slot(dup,8))(dup,1500,info,&resource));
+            for (var deadline = Environment.TickCount64 + 1500; ;) {
+                uint wait = (uint)Math.Max(0, deadline - Environment.TickCount64);
+                Check(((delegate* unmanaged[Stdcall]<nint,uint,byte*,nint*,int>)Slot(dup,8))(dup,wait,info,&resource));
+                if (*(long*)info != 0) break;
+                Marshal.Release(resource);
+                ((delegate* unmanaged[Stdcall]<nint,int>)Slot(dup,14))(dup);
+                if (Environment.TickCount64 >= deadline) throw new System.TimeoutException("DXGI delivered only pointer updates");
+            }
             acquired = true;
             Own(resource);
             var source = Query(resource, "6f15aaf2-d208-4e89-9ab4-489535d34f9c"); // ID3D11Texture2D

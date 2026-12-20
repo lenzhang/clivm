@@ -1,6 +1,11 @@
 package android
 
 import (
+	"context"
+	"strconv"
+	"time"
+
+	device "clivm/internal/adapters/android"
 	"slices"
 	"strings"
 	"testing"
@@ -34,6 +39,9 @@ func TestEmulatorOptionsRejected(t *testing.T) {
 	for _, c := range []struct{ gpu, args, want string }{
 		{gpu: "opengl", want: `unsupported emulator GPU mode "opengl" (CLIVM_ANDROID_GPU)`},
 		{gpu: "host -no-window", want: "CLIVM_ANDROID_GPU"},
+		// Emulator 37.4 replaces these with auto.
+		{gpu: "auto-no-window", want: `unsupported emulator GPU mode "auto-no-window"`},
+		{gpu: "angle_indirect", want: `unsupported emulator GPU mode "angle_indirect"`},
 		{args: `-prop 'x`, want: "CLIVM_ANDROID_EMULATOR_ARGS: unterminated quote"},
 		{args: "-port 5600", want: "would move the console and adb ports"},
 		{args: "--ports=5600,5601", want: "would move the console and adb ports"},
@@ -58,6 +66,34 @@ func TestEmulatorOptionsRejected(t *testing.T) {
 		h, err := r.Create(t.Context(), providers.InstanceSpec{InstanceID: "bad", WorkDir: t.TempDir()})
 		if err == nil || !strings.Contains(err.Error(), c.want) || h != nil {
 			t.Fatalf("%+v: %v", c, err)
+		}
+	}
+}
+
+// A reading within a second of the limit is taken again.
+func TestClockSkewRetry(t *testing.T) {
+	for _, tc := range []struct {
+		first, second int64 // guest offsets in ms
+		calls         int
+		ok            bool
+	}{
+		{-200, 0, 1, true},
+		{-1500, -100, 2, true},
+		{1500, 1400, 2, false},
+		{-5000, 0, 1, false},
+	} {
+		var calls int
+		a := &device.Adapter{Serial: "emulator-5554", Run: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			calls++
+			offset := tc.first
+			if calls > 1 {
+				offset = tc.second
+			}
+			return []byte(strconv.FormatInt(time.Now().UnixMilli()+offset, 10)), nil
+		}}
+		skew, err := clockSkew(t.Context(), a)
+		if err != nil || calls != tc.calls || (max(skew, -skew) <= 1000) != tc.ok {
+			t.Errorf("%+v: skew %d, %d calls, %v", tc, skew, calls, err)
 		}
 	}
 }
