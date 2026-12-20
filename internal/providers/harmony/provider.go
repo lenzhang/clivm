@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -262,8 +263,17 @@ func (p *HarmonyProvider) Start(ctx context.Context, id string) error {
 		p.mu.Unlock()
 		return errors.New("unknown or already started emulator")
 	}
+	out, err := openBoundedLog(filepath.Join(i.dir, emulatorLog), emulatorLogMax)
+	if err != nil {
+		p.mu.Unlock()
+		return err
+	}
 	cmd := exec.Command(i.emulator, p.args(i)...)
+	cmd.Stdout, cmd.Stderr = out, out
+	// A child that inherits the pipes must not keep Wait from returning.
+	cmd.WaitDelay = 2 * time.Second
 	if err := cmd.Start(); err != nil {
+		out.Close()
 		p.mu.Unlock()
 		return err
 	}
@@ -271,13 +281,13 @@ func (p *HarmonyProvider) Start(ctx context.Context, id string) error {
 	i.cmd = cmd
 	i.done = done
 	p.mu.Unlock()
-	go func() { cmd.Wait(); close(done) }()
+	go func() { cmd.Wait(); out.Close(); close(done) }()
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	for {
 		select {
 		case <-done:
-			return errors.New("Emulator exited before ready")
+			return p.exitError(i, cmd)
 		case <-ctx.Done():
 			cmd.Process.Kill()
 			<-done
@@ -288,6 +298,110 @@ func (p *HarmonyProvider) Start(ctx context.Context, id string) error {
 			}
 		}
 	}
+}
+
+// The emulator log lives in the instance directory, so Destroy removes it.
+const (
+	emulatorLog    = "emulator.log"
+	emulatorLogMax = 1 << 20
+)
+
+// boundedLog keeps the newest emulator output. When the file would exceed
+// max bytes it becomes path.1 and a new file starts. Write never fails, so
+// a full disk cannot block the emulator on a pipe nobody drains.
+type boundedLog struct {
+	mu   sync.Mutex
+	path string
+	max  int64
+	f    *os.File
+	size int64
+}
+
+func openBoundedLog(path string, max int64) (*boundedLog, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return &boundedLog{path: path, max: max, f: f, size: info.Size()}, nil
+}
+
+func (l *boundedLog) Write(b []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.f != nil && l.size > 0 && l.size+int64(len(b)) > l.max {
+		l.f.Close()
+		l.f = nil
+		if os.Rename(l.path, l.path+".1") == nil {
+			l.f, _ = os.OpenFile(l.path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+			l.size = 0
+		}
+	}
+	if l.f != nil {
+		n, _ := l.f.Write(b)
+		l.size += int64(n)
+	}
+	return len(b), nil
+}
+
+func (l *boundedLog) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.f == nil {
+		return nil
+	}
+	err := l.f.Close()
+	l.f = nil
+	return err
+}
+
+// logTail returns the last lines of a bounded log, oldest first.
+func logTail(path string) string {
+	const limit = 4096
+	var data []byte
+	for _, name := range []string{path + ".1", path} {
+		f, err := os.Open(name)
+		if err != nil {
+			continue
+		}
+		if info, err := f.Stat(); err == nil && info.Size() > limit {
+			f.Seek(-limit, io.SeekEnd)
+		}
+		b, _ := io.ReadAll(io.LimitReader(f, limit))
+		f.Close()
+		data = append(data, b...)
+	}
+	if len(data) > limit {
+		data = data[len(data)-limit:]
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) > 20 {
+		lines = lines[len(lines)-20:]
+	}
+	return strings.TrimSpace(strings.Join(lines, "\n"))
+}
+
+func appendLog(b *strings.Builder, i *instance) {
+	if tail := logTail(filepath.Join(i.dir, emulatorLog)); tail != "" {
+		fmt.Fprintf(b, "\n%s:\n%s", emulatorLog, tail)
+	}
+}
+
+// exitError runs after done is closed, so cmd.ProcessState is set.
+func (p *HarmonyProvider) exitError(i *instance, cmd *exec.Cmd) error {
+	status := "unknown status"
+	if cmd.ProcessState != nil {
+		status = cmd.ProcessState.String()
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "DevEco Emulator %q exited before boot completed: %s", p.cfg.Name, status)
+	appendLog(&b, i)
+	b.WriteString("\nhint: CLIVM_HARMONY_EMULATOR must name a device from DevEco Studio Device Manager whose system image is installed (see CLIVM_HARMONY_IMAGE_ROOT)")
+	return errors.New(b.String())
 }
 
 func (*HarmonyProvider) Pause(context.Context, string) error  { return errors.ErrUnsupported }

@@ -207,6 +207,81 @@ esac`)
 	}
 }
 
+// fakeDevEco returns a started-ready instance whose emulator and hdc are
+// shell scripts. Nothing here reaches a real emulator or USB device.
+func fakeDevEco(t *testing.T, emulator, hdc string) (*HarmonyProvider, string) {
+	t.Helper()
+	root := t.TempDir()
+	dir := filepath.Join(root, "harmony-test")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, body string) string {
+		path := filepath.Join(root, name)
+		if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0700); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	p := NewHarmonyProvider(Config{Name: "Phone"})
+	p.instances["dev"] = &instance{dir: dir, emulator: write("Emulator", emulator),
+		hdc: HDC{Path: write("hdc", hdc), Target: "127.0.0.1:9020"}}
+	return p, dir
+}
+
+func TestDevEcoEarlyExitKeepsLog(t *testing.T) {
+	p, dir := fakeDevEco(t, `echo "loading $2"
+echo "error: system image not found" >&2
+exit 3`, `exit 1`)
+	err := p.Start(t.Context(), "dev")
+	if err == nil {
+		t.Fatal("started")
+	}
+	for _, part := range []string{`"Phone" exited before boot completed: exit status 3`, "loading Phone", "error: system image not found", "hint: CLIVM_HARMONY_EMULATOR"} {
+		if !strings.Contains(err.Error(), part) {
+			t.Errorf("missing %q in %v", part, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, emulatorLog)); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Destroy(t.Context(), "dev"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatal("emulator log outlived Destroy", err)
+	}
+}
+
+func TestBoundedLog(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "out.log")
+	l, err := openBoundedLog(path, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 30 {
+		if n, err := l.Write([]byte("line " + strconv.Itoa(i) + "\n")); err != nil || n != len("line ")+len(strconv.Itoa(i))+1 {
+			t.Fatal(n, err)
+		}
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := l.Write([]byte("after close\n")); err != nil || n != 12 {
+		t.Fatal(n, err)
+	}
+	for _, name := range []string{path, path + ".1"} {
+		info, err := os.Stat(name)
+		if err != nil || info.Size() > 64 {
+			t.Fatal(name, info, err)
+		}
+	}
+	tail := logTail(path)
+	if !strings.HasSuffix(tail, "line 29") || strings.Contains(tail, "line 0\n") || strings.Contains(tail, "after close") {
+		t.Fatal(tail)
+	}
+}
+
 func TestDevEcoClockRetryIsReadOnly(t *testing.T) {
 	for _, recovers := range []bool{true, false} {
 		h, calls := clockHDC(t, `
