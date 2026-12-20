@@ -107,6 +107,16 @@ mdutil -a -i off >/dev/null 2>&1 || true
 as_user defaults write com.apple.WindowManager StandardHideWidgets -int 1 || true
 as_user defaults write com.apple.WindowManager StageManagerHideWidgets -int 1 || true
 
+# A click on the wallpaper would sweep every window aside to show the
+# desktop, so a stray tap would hide the app under test. Hot corners,
+# such as Quick Note at the bottom right, would open when a tap or swipe
+# reaches the screen's edge.
+as_user defaults write com.apple.WindowManager EnableStandardClickToShowDesktop -bool false || true
+for corner in tl tr bl br; do
+  as_user defaults write com.apple.dock "wvous-$corner-corner" -int 1 || true
+  as_user defaults write com.apple.dock "wvous-$corner-modifier" -int 0 || true
+done
+
 # Start each session with no windows restored from the template.
 as_user defaults write com.apple.loginwindow TALLogoutSavesState -bool false || true
 as_user defaults write NSGlobalDomain NSQuitAlwaysKeepsWindows -bool false || true
