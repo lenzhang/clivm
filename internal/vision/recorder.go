@@ -244,6 +244,10 @@ func (s *SessionRecorder) Stop(ctx context.Context, outMP4Path, outStripPath str
 	}
 	s.run = nil
 	r.cancel()
+	// A sampler blocked writing to a hung ffmpeg would never return, even
+	// for a caller without a deadline. Killing ffmpeg unblocks the write.
+	watchdog := time.AfterFunc(30*time.Second, r.enc.abort)
+	defer watchdog.Stop()
 	select {
 	case <-r.done:
 		defer os.RemoveAll(r.dir)
