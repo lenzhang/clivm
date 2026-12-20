@@ -51,7 +51,7 @@ export PATH="$PWD/bin:$PATH"
 | --- | --- | --- |
 | Android | `clivm setup --target android` | 安装 Android SDK，创建测试用 AVD（`CLIVM_ANDROID_AVD`）。[`clivm-fastui.jar`](native/android-fastui/) 为可选组件，未安装时用 UI Automator 读取控件树。 |
 | iOS | `clivm setup --target ios` | 在 Xcode 中安装模拟器运行时，设置 `CLIVM_IOS_TEMPLATE_UDID`。操作界面需将 `CLIVM_IOS_WDA_URL` 指向 WebDriverAgent。`deploy`、`screenshot` 和 `act launch` 只需 `simctl`。 |
-| macOS | `clivm setup --target macos --dir ./templates/macos` | 为 `unixnu-virt` 准备 UniXNU 模板。默认的 `apple-vz` 使用 [VZ 运行器](native/macos-vz-runner/)和[虚拟机内的辅助程序](native/macos-helper/)，两者均随 Apple 芯片版发布包提供 |
+| macOS | `clivm setup --target macos --dir ~/.clivm/templates/macos` | 在 macOS 27 或更高版本上运行 `clivm template prepare --target macos --name macos --download` 生成模板。该命令安装本机支持的最新 macOS，跳过设置助理创建用户，并安装和授权[虚拟机内的辅助程序](native/macos-helper/)。默认的 `apple-vz` 通过 [VZ 运行器](native/macos-vz-runner/)在后台运行模板。使用 `unixnu-virt` 时，请将 setup 指向 UniXNU 模板 |
 | Windows | `clivm setup --target windows --dir ./templates/windows` | 安装 QEMU 和 swtpm，设置 `CLIVM_WIN_FIRMWARE`，准备装有辅助程序的 Windows ARM64 镜像。已装好的镜像可用 `clivm template prepare --target windows` [完成准备](internal/providers/qemu/README.md#prepare-a-windows-template) |
 | HarmonyOS / OpenHarmony | `clivm setup --target harmonyos` | 准备 QEMU 和 `qemu-img`。配置时会复用经验证可用的 `hdc`，可来自 DevEco Studio 或由 `CLIVM_HDC_PATH` 指定。若 SDK 下载失败，下次运行时会复用已下载的 QEMU 镜像。 |
 

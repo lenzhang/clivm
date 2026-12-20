@@ -28,7 +28,8 @@ both, run `clivm setup --target all --download`.
   creates an isolated `CLIVM-iPhone` template and saves its UDID. If the
   runtime is missing, run `xcodebuild -downloadPlatform iOS` and repeat setup.
 - `clivm setup --target macos` builds the guest helper and signs the VZ
-  runner on macOS. It also discovers existing macOS and UniXNU templates.
+  runner on macOS, rebuilding them when their sources change. It also
+  discovers existing macOS VZ and UniXNU templates.
 - `clivm setup --target windows` finds QEMU, `qemu-img`, `swtpm`, UEFI
   firmware and an installed Windows template.
 
@@ -37,18 +38,34 @@ both, run `clivm setup --target all --download`.
 Replace the example paths with trusted local media for the requested OS.
 
 ```sh
-clivm template build --name macos-base --target macos --from-ipsw /path/to/UniversalMac.ipsw --out ~/.clivm/templates
 clivm template build --name win11 --target windows --from-iso /path/to/Win11_Arm64.iso --out ~/.clivm/templates
 ```
 
-Run `clivm template inspect ~/.clivm/templates/win11 --json` or substitute
-`macos-base`. Check the media SHA-256, disk plan and `first_boot` instructions.
-The builder stages media and provisioning files. Complete installation on a
-writable disk before using the guest. Windows setup uses the answer file
-and helper instructions under `provisioning/`. macOS requires a compatible
-VZ hardware model, auxiliary storage, guest helper and verified TCC permissions.
-Keep the staged bundle immutable. Run `clivm setup --target <os> --dir PATH`
-with the powered-off guest's directory, then check `clivm doctor` again.
+Run `clivm template inspect ~/.clivm/templates/win11 --json`. Check the
+media SHA-256, disk plan and `first_boot` instructions. The builder stages
+media and provisioning files. Complete installation on a writable disk
+before using the guest. Windows setup uses the answer file and helper
+instructions under `provisioning/`. Keep the staged bundle immutable. Run
+`clivm setup --target <os> --dir PATH` with the powered-off guest's
+directory, then check `clivm doctor` again.
+
+A macOS template needs no staging or console. On an Apple silicon Mac with
+macOS 27 or later, `clivm template prepare --target macos --name macos
+--download` downloads the newest restore image this Mac supports (about
+25 GB, resumable, cached in `~/.clivm/cache`), installs it, creates a
+`clivm` user through guest provisioning, installs the guest helper over
+SSH and grants its TCC permissions in the powered-off disk. It then boots
+the template once so the helper clears what macOS shows on a first login,
+such as the screen capture confirmation and notification banners, and
+boots a clone to check it. The install takes about 3 minutes and the rest
+about 2. Prepare keeps the fresh install in `~/.clivm/templates/.installs`,
+so the next prepare from the same restore image skips it; delete it to
+free space. Use `--ipsw FILE` for a restore image you already have, or
+`--source DIR` to install a newer helper in an existing template. macOS
+ties the screen recording permission to the helper binary, so a new
+helper always needs prepare. The template keeps the guest account's
+password in `clivm-prepared.json`, readable only by you. Then run
+`clivm setup --target macos --dir ~/.clivm/templates/macos`.
 
 An installed Windows image also needs the guest helper and the virtio
 drivers. `clivm template prepare --target windows --source NAME --name NEW
@@ -74,13 +91,15 @@ window or replace an endpoint CLIVM manages are rejected.
 | --- | --- |
 | Android | `CLIVM_ANDROID_GPU` sets the emulator `-gpu` mode (default `swiftshader_indirect`). `CLIVM_ANDROID_EMULATOR_ARGS` adds emulator options, such as `-memory 4096`. |
 | Windows | `CLIVM_QEMU_DISPLAY`, `CLIVM_QEMU_RESOLUTION`, `CLIVM_QEMU_DISK_BUS` and `CLIVM_QEMU_EXTRA_ARGS`. |
+| macOS, apple-vz | `CLIVM_VZ_CPUS` (default 4), `CLIVM_VZ_MEMORY_MIB` (default 8192, at least 4096) and `CLIVM_VZ_DISPLAY` (default `1440x900@80`; at 150 PPI or more the guest uses a 2x backing scale, and UI bounds, screenshots and coordinate taps stay in frame pixels). `CLIVM_VZ_RUNNER` names a runner binary. |
 | macOS, UniXNU | `CLIVM_UNIXNU_GPU` (`virtio-gpu`, `ramfb`, or `droidvm-gpu` with crosvm), `CLIVM_UNIXNU_RESOLUTION` and, with QEMU, `CLIVM_UNIXNU_EXTRA_ARGS`. |
 | OpenHarmony | `CLIVM_OPENHARMONY_RESOLUTION` (default 360x720), `CLIVM_OPENHARMONY_CPUS` (at least 2), `CLIVM_OPENHARMONY_MEMORY_MIB` (default 4096) and `CLIVM_OPENHARMONY_BOOT_TIMEOUT` (default 3m; TCG emulation may need 10m). |
 
 Extra-argument variables are split like a shell command line, with quotes
-and backslashes but no expansion. clivmd starts macOS guests from UniXNU
-templates. It cannot start a VZ bundle, and `clivm doctor` lists the VZ
-runner as missing for one.
+and backslashes but no expansion. clivmd starts macOS guests with apple-vz
+when the configured template is a prepared VZ bundle, and with
+`unixnu-virt` from a UniXNU template. Apple's license allows two macOS VMs
+at a time on one Mac, so a third macOS session fails until another ends.
 
 When a guest fails to start, the error names the step that stalled, the
 last error and the end of the emulator or QEMU log. QEMU guests also save
