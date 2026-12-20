@@ -671,6 +671,11 @@ func TestRecordingDisplaySource(t *testing.T) {
 			if err != nil || string(frame.Data) != tc.want || frame.Epoch != 3 {
 				t.Fatal(frame, err)
 			}
+			// Screenshots use the same source.
+			frame, err = s.capture(t.Context(), 3)
+			if err != nil || string(frame.Data) != tc.want {
+				t.Fatal(frame, err)
+			}
 		})
 	}
 	s := &session{provider: displayStub{&runtimeStub{}, errors.New("monitor busy")}, device: &devStub{}}
