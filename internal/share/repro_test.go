@@ -212,3 +212,21 @@ func TestNoEncoder(t *testing.T) {
 		t.Fatal("unsupported endpoints started capture")
 	}
 }
+
+// Viewers send screenshot pixels. The recorder finds the selector with the
+// pixels per point of the frames, such as 3 on an iPhone simulator.
+func TestReproUsesFrameScale(t *testing.T) {
+	f := start(t, p.ShareConfig{Mode: p.ShareInteractive}, 0)
+	f.dev.frame.Store(&p.FramePacket{Format: "svg", Data: []byte("<svg/>"), Scale: 3})
+	btn := p.UINode{Role: "button", Name: "Submit", TestID: "btn_submit", Bounds: p.Rect{X: 100, Y: 200, W: 80, H: 44}, Enabled: true, Interactive: true}
+	f.dev.ui.Store(&p.UISnapshot{Epoch: 7, Nodes: []p.UINode{btn}})
+	v := watch(t, f.LANURL)
+	defer v.Close()
+	request(t, f.LANURL, "control", v.id, take, 204)
+	// Pixel (420, 660) is point (140, 220), inside the button.
+	request(t, f.LANURL, "input", v.id, `{"kind":"tap","x":420,"y":660}`, 204)
+	steps := f.RecordedSteps("s1")
+	if len(steps) != 1 || steps[0].Action.Target != (p.Selector{Role: "button", Name: "Submit", TestID: "btn_submit"}) || steps[0].Action.From != nil {
+		t.Fatalf("%+v", steps)
+	}
+}

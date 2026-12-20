@@ -353,6 +353,23 @@ func TestSimulatorCrashLogFallback(t *testing.T) {
 	if err != nil || len(events) != 1 || events[0].Summary != "process TERMINATED" || cursor != 2 {
 		t.Fatal(events, cursor, err)
 	}
+	// iOS 27.2 lines for a simctl terminate, then for a SIGABRT crash.
+	log += `
+2026-12-20 15:12:49.842 Df SpringBoard[19668:b314592] [com.apple.FrontBoard:Process] [app<dev.demo>:31549] Received termination request: <FBSProcessTerminationRequest: 0x12ab2b9c0; label: "Termination requested by simulator host"; exceptionCode: "Force Quit (0xFBFBFBFB)"; reportType: (none); explanation: "Termination requested by simulator host">
+2026-12-20 15:12:49.851 Df runningboardd[19678:b305b00] [com.apple.runningboard:process] Removing assertions for terminated process: [app<dev.demo((null))>:31549]
+2026-12-20 15:12:49.852 Df SpringBoard[19668:b314594] [com.apple.FrontBoard:Process] [app<dev.demo>:31549] Process exited: <RBSProcessExitContext| specific, status:<RBSProcessExitStatus| domain:frontboard(10) code:force-quit(0xfbfbfbfb)>>.
+2026-12-20 15:12:57.635 Df backboardd[19697:b31459b] [com.apple.BackBoard:EventDelivery] reachable observation targets did change (clientTerminated) {`
+	if events, next, err := s.DrainOSEvents(t.Context(), 2, cursor); err != nil || len(events) != 0 || next != cursor {
+		t.Fatal("reported a host stop as a crash:", events, next, err)
+	}
+	log += `
+2026-12-20 15:14:01.211 Df runningboardd[19678:b31d407] [com.apple.runningboard:process] Removing assertions for terminated process: [app<dev.demo((null))>:77582]
+2026-12-20 15:14:01.213 Df SpringBoard[19668:b31d6ab] [com.apple.FrontBoard:Process] [app<dev.demo>:77582] Process exited: <RBSProcessExitContext| specific, status:<RBSProcessExitStatus| domain:signal(2) code:SIGABRT(6)>>.
+2026-12-20 15:14:01.213 Df SpringBoard[19668:b2fe8c2] [com.apple.SpringBoard:Workspace] Process exited: <FBApplicationProcess: 0x125fac000; app<dev.demo>:77582(vA0C65DC)> -> <RBSProcessExitContext| specific, status:<RBSProcessExitStatus| domain:signal(2) code:SIGABRT(6)>>`
+	events, cursor, err = s.DrainOSEvents(t.Context(), 2, cursor)
+	if err != nil || len(events) != 1 || !strings.Contains(events[0].Summary, "domain:signal(2) code:SIGABRT(6)") || cursor != 3 {
+		t.Fatal(events, cursor, err)
+	}
 	s.Run = func(context.Context, string, ...string) ([]byte, error) {
 		return nil, errors.New("log unavailable")
 	}
@@ -499,5 +516,38 @@ func TestMacOSGuestHotDeploy(t *testing.T) {
 	server.Close()
 	if err != nil || rep.PID != 44 || rep.BuildID != "new" || strings.Join(calls, " ") != "/deploy /stop /launch" {
 		t.Fatal(rep, err, calls)
+	}
+}
+
+// simctl terminate of an app that is not running, as Xcode 27 reports it.
+const notRunningText = `xcrun: exit status 3: An error was encountered processing the command (domain=NSPOSIXErrorDomain, code=3):
+Simulator device failed to terminate dev.demo.
+found nothing to terminate
+Underlying error (domain=NSPOSIXErrorDomain, code=3):
+	The request to terminate "dev.demo" failed. found nothing to terminate
+	found nothing to terminate`
+
+func TestSimulatorStopApp(t *testing.T) {
+	for _, tc := range []struct{ reply, want string }{
+		{"", ""},
+		{notRunningText, ""},
+		{"xcrun: exit status 1: No such process", ""},
+		{"xcrun: exit status 148: Invalid device: sim", "simctl terminate: xcrun: exit status 148: Invalid device: sim"},
+	} {
+		s := Simulator{UDID: "sim", AppID: "dev.demo"}
+		s.pid.Store(42)
+		s.Run = func(_ context.Context, bin string, args ...string) ([]byte, error) {
+			if bin != "xcrun" || strings.Join(args, " ") != "simctl terminate sim dev.demo" {
+				t.Fatal(bin, args)
+			}
+			if tc.reply != "" {
+				return nil, errors.New(tc.reply)
+			}
+			return nil, nil
+		}
+		err := s.StopApp(t.Context(), "dev.demo")
+		if tc.want == "" && (err != nil || s.pid.Load() != 0) || tc.want != "" && (err == nil || err.Error() != tc.want || s.pid.Load() != 42) {
+			t.Fatalf("%q: %v, pid %d", tc.reply, err, s.pid.Load())
+		}
 	}
 }

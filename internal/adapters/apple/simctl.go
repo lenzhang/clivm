@@ -75,6 +75,11 @@ type Simulator struct {
 	// frameSize holds the last screenshot as width<<32 | height and scale
 	// the derived pixels per point as float64 bits. See screenScale.
 	frameSize, scale atomic.Uint64
+	// scaleMu guards the probe that derives scale for frames. See frameScale.
+	scaleMu      sync.Mutex
+	scaleProbing bool
+	scaleRetry   time.Time
+	scaleBackoff time.Duration
 
 	crashMu     sync.Mutex
 	crashSeq    uint64
@@ -157,8 +162,7 @@ func (s *Simulator) DeployApp(ctx context.Context, path string, mode p.DeployMod
 		out, lookupErr := s.Run.Simctl(ctx, "get_app_container", s.UDID, app, "app")
 		if lookupErr == nil {
 			install = false
-			// simctl also reports ESRCH when the app was already stopped.
-			if err = s.StopApp(ctx, app); err != nil && !strings.Contains(err.Error(), "No such process") {
+			if err = s.StopApp(ctx, app); err != nil {
 				return report, err
 			}
 			report.Replaced, err = s.syncBundle(ctx, path, strings.TrimSpace(string(out)))
@@ -256,16 +260,30 @@ func (s *Simulator) LaunchApp(ctx context.Context, app string) (int, error) {
 	// launch of a different bundle.
 	if app == s.AppID {
 		s.pid.Store(int64(pid))
+		// An in-app bridge starts with the app. Probe the scale again now.
+		s.scaleMu.Lock()
+		s.scaleRetry, s.scaleBackoff = time.Time{}, 0
+		s.scaleMu.Unlock()
 	}
 	return pid, nil
 }
 
+// StopApp also succeeds when the app is not running, such as after a crash.
 func (s *Simulator) StopApp(ctx context.Context, app string) error {
 	_, err := s.Run.Simctl(ctx, "terminate", s.UDID, app)
-	if err == nil {
+	if err == nil || notRunning(err) {
 		s.pid.Store(0)
+		return nil
 	}
 	return err
+}
+
+// notRunning reports the ESRCH that simctl terminate returns for an app that
+// is not running. Xcode 27 says "found nothing to terminate".
+func notRunning(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "domain=NSPOSIXErrorDomain, code=3)") ||
+		strings.Contains(msg, "found nothing to terminate") || strings.Contains(msg, "No such process")
 }
 
 func (s *Simulator) StateRoots(ctx context.Context, app string) ([]adapters.StateRootInfo, error) {
@@ -322,10 +340,7 @@ func (s *Simulator) CaptureFrame(ctx context.Context, epoch uint64) (*p.FramePac
 		return nil, errors.New("invalid simctl screenshot dimensions")
 	}
 	s.frameSize.Store(uint64(cfg.Width)<<32 | uint64(uint32(cfg.Height)))
-	scale := s.knownScale()
-	if scale <= 0 {
-		scale = 1
-	}
+	scale := s.frameScale(ctx, cfg.Width, cfg.Height)
 	return &p.FramePacket{Epoch: epoch, SessionID: s.SessionID, FrameID: s.frames.Add(1), Format: "png", Width: cfg.Width, Height: cfg.Height, Scale: scale, Data: data, Captured: time.Now()}, nil
 }
 
