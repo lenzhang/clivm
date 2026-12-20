@@ -149,7 +149,8 @@ func TestProvisioning(t *testing.T) {
 		file   string
 		checks []string
 	}{
-		{protocol.TargetWindows, "autounattend.xml", []string{"arm64", "HideOnlineAccountScreens", "ProtectYourPC", "<Name>clivm", "ONLOGON", "ClivmWinHelper.exe --interactive", "7733", "NoLockScreen"}},
+		{protocol.TargetWindows, "autounattend.xml", []string{"arm64", "HideOnlineAccountScreens", "ProtectYourPC", "<Name>clivm", "ONLOGON", "ClivmWinHelper.exe --interactive", "7733", "NoLockScreen", "advfirewall firewall add rule name=ClivmWinHelper dir=in action=allow program=C:\\Clivm\\ClivmWinHelper.exe"}},
+		{protocol.TargetWindows, "setup.ps1", []string{"pnputil.exe /add-driver", "viogpudo", "-Program $exe", "displayorder '{bootmgr}' /addfirst", "Resize-Partition", "schtasks.exe /Delete", "method`\":`\"version"}},
 		{protocol.TargetMacOS, "com.clivm.macos-helper.plist", []string{"RunAtLoad", "clivm-macos-helper", "--check-permissions"}},
 		{protocol.TargetMacOS, "clivm.mobileconfig", []string{"com.apple.SetupAssistant.managed", "SkipSetupItems"}},
 		{protocol.TargetMacOS, "tcc.json", []string{"kTCCServiceAccessibility", "kTCCServiceScreenCapture"}},
@@ -342,7 +343,7 @@ func TestInstallationMedia(t *testing.T) {
 		media  string
 		files  []string
 	}{
-		{"win", protocol.TargetWindows, "install.iso", []string{"autounattend.xml", "provision.json"}},
+		{"win", protocol.TargetWindows, "install.iso", []string{"autounattend.xml", "provision.json", "setup.ps1"}},
 		{"mac", protocol.TargetMacOS, "restore.ipsw", []string{"clivm.mobileconfig", "com.clivm.macos-helper.plist", "tcc.json"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

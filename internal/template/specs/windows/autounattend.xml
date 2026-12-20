@@ -22,7 +22,7 @@
       <FirstLogonCommands>
         <SynchronousCommand wcm:action="add">
           <Order>1</Order><Description>Isolated guest interactive helper on TCP :7733</Description>
-          <CommandLine>cmd.exe /c powercfg /change standby-timeout-ac 0 &amp; powercfg /change monitor-timeout-ac 0 &amp; reg add HKLM\SOFTWARE\Policies\Microsoft\Windows\Personalization /v NoLockScreen /t REG_DWORD /d 1 /f &amp; reg add "HKCU\Control Panel\Desktop" /v ScreenSaveActive /t REG_SZ /d 0 /f &amp; schtasks /Create /F /SC ONLOGON /TN ClivmWinHelper /TR "C:\Clivm\ClivmWinHelper.exe --interactive" /RU clivm /IT &amp;&amp; schtasks /Run /TN ClivmWinHelper</CommandLine>
+          <CommandLine>cmd.exe /c powercfg /change standby-timeout-ac 0 &amp; powercfg /change monitor-timeout-ac 0 &amp; reg add HKLM\SOFTWARE\Policies\Microsoft\Windows\Personalization /v NoLockScreen /t REG_DWORD /d 1 /f &amp; reg add "HKCU\Control Panel\Desktop" /v ScreenSaveActive /t REG_SZ /d 0 /f &amp; netsh advfirewall firewall add rule name=ClivmWinHelper dir=in action=allow program=C:\Clivm\ClivmWinHelper.exe protocol=TCP localport=7733 remoteip=10.0.2.2 &amp; schtasks /Create /F /SC ONLOGON /TN ClivmWinHelper /TR "C:\Clivm\ClivmWinHelper.exe --interactive" /RU clivm /IT &amp;&amp; schtasks /Run /TN ClivmWinHelper</CommandLine>
         </SynchronousCommand>
       </FirstLogonCommands>
     </component>

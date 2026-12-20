@@ -4,9 +4,14 @@
 
 Publish from this directory with the .NET 8 SDK. The one C# source uses the
 Windows Desktop framework and the ServiceController package in the project.
+The SDK cross-compiles on macOS and Linux, so no Windows machine is needed.
+On those hosts `EnableWindowsTargeting` must be true, as the project sets it.
+`build.sh` runs this command, installing the SDK under `~/.cache/clivm/dotnet`
+if `dotnet` is missing, and writes the helper and `setup.ps1` to
+`.build/publish`.
 
-```powershell
-dotnet publish ClivmWinHelper.csproj -c Release -r win-arm64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
+```sh
+dotnet publish ClivmWinHelper.csproj -c Release -r win-arm64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableWindowsTargeting=true
 ```
 
 Place the published executable in an administrator-owned directory such as
@@ -22,11 +27,24 @@ same directories. Both sides reject paths outside the configured roots.
 }
 ```
 
-Install the service from an elevated guest console.
+Copy both files and `setup.ps1` into the guest and run the script from an
+elevated PowerShell. `-Drivers` takes the root of the mounted virtio-win ISO.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File D:\setup.ps1 -Drivers E:\ -ExtendSystemDrive
+```
+
+The script installs the service, firewall rules and boot entry and checks the
+reply to `version`. [The QEMU provider README](../../internal/providers/qemu/README.md#prepare-a-windows-template)
+shows how to boot a template for this step. To install by hand, run these
+commands. The program rule matters: a port rule alone does not stop Windows
+from asking whether to allow the app on public and private networks, and an
+unattended guest waits on that prompt.
 
 ```powershell
 sc.exe create ClivmWinHelper binPath= "C:\Clivm\ClivmWinHelper.exe" start= auto obj= LocalSystem
 sc.exe start ClivmWinHelper
+New-NetFirewallRule -DisplayName ClivmWinHelper -Direction Inbound -Action Allow -Program C:\Clivm\ClivmWinHelper.exe -Protocol TCP -LocalPort 7733 -RemoteAddress 10.0.2.2
 ```
 
 LocalSystem sets the image-specific WER LocalDumps registry values, monitors
