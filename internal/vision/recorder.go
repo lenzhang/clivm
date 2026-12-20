@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"image"
 	_ "image/jpeg"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -46,10 +48,24 @@ type recording struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 	fps    int
-	times  []time.Duration // offsets of each change followed by end of recording
 	report RecordReport
 	err    error
+	end    time.Duration // offset of the end of the recording
+	// Thinned unique frames for the contact strip. Their number stays
+	// bounded however long the recording runs.
+	kept []keptFrame
+	gap  time.Duration
+	// enc streams every frame slot to ffmpeg while recording, so long
+	// recordings need neither a frame limit nor one file per frame.
+	enc *encoder
 }
+
+type keptFrame struct {
+	at   time.Duration
+	path string
+}
+
+const maxKept = 96
 
 func (s *SessionRecorder) Start(ctx context.Context, capturer FrameCapturer, fps int) error {
 	s.mu.Lock()
@@ -73,28 +89,45 @@ func (s *SessionRecorder) Start(ctx context.Context, capturer FrameCapturer, fps
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	r := &recording{dir: dir, cancel: cancel, done: make(chan struct{}), fps: fps}
+	r := &recording{dir: dir, done: make(chan struct{}), fps: fps}
+	if ffmpeg, err := exec.LookPath("ffmpeg"); err == nil {
+		if r.enc, err = startEncoder(ffmpeg, dir, fps); err != nil {
+			os.RemoveAll(dir)
+			return err
+		}
+	}
+	ctx, r.cancel = context.WithCancel(ctx)
 	s.run = r
 	go r.poll(ctx, capturer, s.Epoch)
 	return nil
 }
 
+// poll timestamps each frame when its capture starts and fills the
+// constant-rate output from wall-clock time. A slow capture or a coalesced
+// timer repeats the previous frame instead of shortening the video.
 func (r *recording) poll(ctx context.Context, c FrameCapturer, epoch uint64) {
 	defer close(r.done)
 	interval := time.Second / time.Duration(r.fps)
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
-	var previous []byte
+	var latest []byte
 	var start time.Time
+	var latestAt time.Duration
 	defer func() {
-		if len(r.times) > 0 {
-			duration := max(time.Since(start), r.times[len(r.times)-1]+interval)
-			r.times = append(r.times, duration)
-			r.report.DurationMS = duration.Milliseconds()
+		if latest == nil {
+			return
+		}
+		r.end = max(time.Since(start), latestAt+interval)
+		r.report.DurationMS = r.end.Milliseconds()
+		if r.err == nil && (len(r.kept) == 0 || r.kept[len(r.kept)-1].at != latestAt) {
+			r.err = r.keep(latest, latestAt, true)
+		}
+		if r.err == nil && r.enc != nil {
+			r.err = r.enc.fill(r.slot(r.end), latest)
 		}
 	}()
-	for r.report.UniqueFrames < 1800 {
+	for {
+		at := time.Now()
 		packet, err := c.CaptureFrame(ctx, epoch)
 		if err != nil {
 			if ctx.Err() == nil {
@@ -106,18 +139,32 @@ func (r *recording) poll(ctx context.Context, c FrameCapturer, epoch uint64) {
 			r.err = errors.New("empty captured frame")
 			return
 		}
-		now := time.Now()
-		if !bytes.Equal(packet.Data, previous) {
-			if start.IsZero() {
-				start = now
-			}
-			if err := r.save(packet.Data); err != nil {
+		if !bytes.Equal(packet.Data, latest) {
+			data, err := r.normalize(packet.Data)
+			if err != nil {
 				r.err = err
 				return
 			}
-			r.times = append(r.times, now.Sub(start))
-			previous = append(previous[:0], packet.Data...)
+			if start.IsZero() {
+				start = at
+			}
+			offset := at.Sub(start)
+			if latest != nil && r.enc != nil {
+				if r.err = r.enc.fill(r.slot(offset), latest); r.err != nil {
+					return
+				}
+			}
+			if r.err = r.keep(data, offset, false); r.err != nil {
+				return
+			}
+			latest, latestAt = data, offset
 			r.report.UniqueFrames++
+		} else if r.enc != nil {
+			// Keep ffmpeg fed through static stretches instead of
+			// writing all repeated frames when the screen next changes.
+			if r.err = r.enc.fill(r.slot(at.Sub(start)), latest); r.err != nil {
+				return
+			}
 		}
 		r.report.Frames++
 		select {
@@ -128,28 +175,62 @@ func (r *recording) poll(ctx context.Context, c FrameCapturer, epoch uint64) {
 	}
 }
 
-func (r *recording) save(data []byte) error {
+// slot is the number of output frames due before offset.
+func (r *recording) slot(offset time.Duration) int {
+	return int((offset*time.Duration(r.fps) + time.Second - 1) / time.Second)
+}
+
+// normalize checks the frame size and returns PNG data.
+func (r *recording) normalize(data []byte) ([]byte, error) {
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
-		return fmt.Errorf("frame format (expected PNG or JPEG): %w", err)
+		return nil, fmt.Errorf("frame format (expected PNG or JPEG): %w", err)
 	}
 	if r.report.UniqueFrames == 0 {
 		r.report.Width, r.report.Height = cfg.Width, cfg.Height
 	}
 	if cfg.Width != r.report.Width || cfg.Height != r.report.Height {
-		return errors.New("frame dimensions changed during recording")
+		return nil, errors.New("frame dimensions changed during recording")
 	}
-	if format != "png" {
-		img, _, err := image.Decode(bytes.NewReader(data))
-		if err != nil {
+	if format == "png" {
+		return data, nil
+	}
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	return encodePNG(img)
+}
+
+// keep saves a frame for the strip unless it follows the previous one too
+// closely. At maxKept frames every other one is dropped and the spacing
+// doubles, so coverage stays even across the whole recording.
+func (r *recording) keep(data []byte, at time.Duration, final bool) error {
+	if n := len(r.kept); !final && n > 0 && at-r.kept[n-1].at < r.gap {
+		return nil
+	}
+	path := filepath.Join(r.dir, fmt.Sprintf("%d.png", r.report.UniqueFrames))
+	if final {
+		path = filepath.Join(r.dir, "final.png")
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		return err
+	}
+	r.kept = append(r.kept, keptFrame{at, path})
+	if len(r.kept) < maxKept {
+		return nil
+	}
+	thinned := r.kept[:0]
+	for i, f := range r.kept {
+		if i%2 == 0 || i == len(r.kept)-1 {
+			thinned = append(thinned, f)
+		} else if err := os.Remove(f.path); err != nil {
 			return err
 		}
-		data, err = encodePNG(img)
-		if err != nil {
-			return err
-		}
 	}
-	return os.WriteFile(filepath.Join(r.dir, fmt.Sprintf("%d.png", r.report.UniqueFrames)), data, 0600)
+	r.kept = thinned
+	r.gap = at / time.Duration(len(r.kept))
+	return nil
 }
 
 // Stop joins the sampler before reading its files. Without ffmpeg a requested
@@ -166,8 +247,9 @@ func (s *SessionRecorder) Stop(ctx context.Context, outMP4Path, outStripPath str
 	select {
 	case <-r.done:
 		defer os.RemoveAll(r.dir)
+		defer r.enc.abort()
 	case <-ctx.Done():
-		go func() { <-r.done; os.RemoveAll(r.dir) }()
+		go func() { <-r.done; r.enc.abort(); os.RemoveAll(r.dir) }()
 		return RecordReport{}, ctx.Err()
 	}
 	report := r.report
@@ -177,24 +259,14 @@ func (s *SessionRecorder) Stop(ctx context.Context, outMP4Path, outStripPath str
 	if r.err != nil {
 		return report, r.err
 	}
-	if report.Frames == 0 {
+	if report.Frames == 0 || len(r.kept) == 0 {
 		return report, errors.New("no frames captured")
 	}
-	var ffmpeg string
-	if outMP4Path != "" {
-		if filepath.Clean(outMP4Path) == filepath.Clean(outStripPath) {
-			return report, errors.New("movie and strip need different paths")
-		}
-		var err error
-		ffmpeg, err = exec.LookPath("ffmpeg")
-		if err != nil {
-			if !errors.Is(err, exec.ErrNotFound) {
-				return report, err
-			}
-			if outStripPath == "" {
-				outStripPath = strings.TrimSuffix(outMP4Path, filepath.Ext(outMP4Path)) + ".png"
-			}
-		}
+	if outMP4Path != "" && filepath.Clean(outMP4Path) == filepath.Clean(outStripPath) {
+		return report, errors.New("movie and strip need different paths")
+	}
+	if outMP4Path != "" && r.enc == nil && outStripPath == "" {
+		outStripPath = strings.TrimSuffix(outMP4Path, filepath.Ext(outMP4Path)) + ".png"
 	}
 	if outStripPath != "" {
 		data, err := r.strip(ctx)
@@ -207,8 +279,11 @@ func (s *SessionRecorder) Stop(ctx context.Context, outMP4Path, outStripPath str
 		report.StripPath = outStripPath
 		report.Bytes = int64(len(data))
 	}
-	if ffmpeg != "" {
-		size, err := r.movie(ctx, ffmpeg, outMP4Path)
+	if outMP4Path != "" && r.enc != nil {
+		if err := r.enc.finish(ctx); err != nil {
+			return report, err
+		}
+		size, err := moveFile(r.enc.path, outMP4Path)
 		if err != nil {
 			return report, err
 		}
@@ -218,9 +293,9 @@ func (s *SessionRecorder) Stop(ctx context.Context, outMP4Path, outStripPath str
 	return report, nil
 }
 
+// strip picks up to 24 kept frames spread evenly in time, both ends included.
 func (r *recording) strip(ctx context.Context) ([]byte, error) {
-	// Bound memory independently of session length. Include both endpoints.
-	n := r.report.UniqueFrames
+	n := len(r.kept)
 	count := min(n, 24)
 	var frames [][]byte
 	last := -1
@@ -228,10 +303,10 @@ func (r *recording) strip(ctx context.Context) ([]byte, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		t := r.times[n] * time.Duration(i) / time.Duration(max(1, count-1))
-		idx := sort.Search(n, func(j int) bool { return r.times[j] > t }) - 1
+		t := r.end * time.Duration(i) / time.Duration(max(1, count-1))
+		idx := sort.Search(n, func(j int) bool { return r.kept[j].at > t }) - 1
 		idx = max(last+1, min(idx, n-count+i))
-		data, err := os.ReadFile(filepath.Join(r.dir, fmt.Sprintf("%d.png", idx)))
+		data, err := os.ReadFile(r.kept[idx].path)
 		if err != nil {
 			return nil, err
 		}
@@ -241,29 +316,117 @@ func (r *recording) strip(ctx context.Context) ([]byte, error) {
 	return BuildContactStrip(frames, 8)
 }
 
-func (r *recording) movie(ctx context.Context, ffmpeg, path string) (int64, error) {
-	// The concat demuxer needs a final repeated file to honor the last duration.
-	var list strings.Builder
-	n := r.report.UniqueFrames
-	for i := 0; i < n; i++ {
-		fmt.Fprintf(&list, "file %d.png\nduration %.6f\n", i, (r.times[i+1] - r.times[i]).Seconds())
+// encoder feeds PNG frames to ffmpeg at a constant rate. It is not bound to
+// the recording context, which Stop cancels before the movie is finished.
+type encoder struct {
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	stderr *bytes.Buffer
+	path   string
+	slots  int
+	done   chan struct{}
+	err    error
+	once   sync.Once
+}
+
+func startEncoder(ffmpeg, dir string, fps int) (*encoder, error) {
+	e := &encoder{path: filepath.Join(dir, "stream.mp4"), stderr: new(bytes.Buffer), done: make(chan struct{})}
+	e.cmd = exec.Command(ffmpeg, "-v", "error", "-y", "-f", "image2pipe", "-c:v", "png", "-framerate", strconv.Itoa(fps), "-i", "pipe:0",
+		"-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+		"-movflags", "+faststart", "-f", "mp4", e.path)
+	e.cmd.Stderr = &limitedWriter{e.stderr, 8 << 10}
+	var err error
+	if e.stdin, err = e.cmd.StdinPipe(); err != nil {
+		return nil, err
 	}
-	fmt.Fprintf(&list, "file %d.png\n", n-1)
-	manifest := filepath.Join(r.dir, "frames.txt")
-	if err := os.WriteFile(manifest, []byte(list.String()), 0600); err != nil {
-		return 0, err
+	if err = e.cmd.Start(); err != nil {
+		return nil, fmt.Errorf("ffmpeg: %w", err)
 	}
-	abs, err := filepath.Abs(path)
+	go func() { e.err = e.cmd.Wait(); close(e.done) }()
+	return e, nil
+}
+
+// fill repeats frame until slots output frames have been written.
+func (e *encoder) fill(slots int, frame []byte) error {
+	for ; e.slots < slots; e.slots++ {
+		if _, err := e.stdin.Write(frame); err != nil {
+			e.abort()
+			return fmt.Errorf("ffmpeg: %w: %s", errors.Join(err, e.err), strings.TrimSpace(e.stderr.String()))
+		}
+	}
+	return nil
+}
+
+func (e *encoder) finish(ctx context.Context) error {
+	if e.slots == 0 {
+		return errors.New("ffmpeg: no frames encoded")
+	}
+	e.stdin.Close()
+	select {
+	case <-e.done:
+	case <-ctx.Done():
+		e.abort()
+		return ctx.Err()
+	}
+	if e.err != nil {
+		return fmt.Errorf("ffmpeg: %w: %s", e.err, strings.TrimSpace(e.stderr.String()))
+	}
+	return nil
+}
+
+// abort stops ffmpeg if it is still running. A nil encoder is a no-op.
+func (e *encoder) abort() {
+	if e == nil {
+		return
+	}
+	e.once.Do(func() {
+		e.stdin.Close()
+		select {
+		case <-e.done:
+		default:
+			e.cmd.Process.Kill()
+			<-e.done
+		}
+	})
+}
+
+type limitedWriter struct {
+	buf *bytes.Buffer
+	n   int
+}
+
+func (w *limitedWriter) Write(p []byte) (int, error) {
+	if room := w.n - w.buf.Len(); room > 0 {
+		w.buf.Write(p[:min(len(p), room)])
+	}
+	return len(p), nil
+}
+
+// moveFile renames, or copies when the destination is on another volume.
+func moveFile(src, dst string) (int64, error) {
+	abs, err := filepath.Abs(dst)
 	if err != nil {
 		return 0, err
 	}
-	filter := fmt.Sprintf("fps=%d,pad=ceil(iw/2)*2:ceil(ih/2)*2", r.fps)
-	cmd := exec.CommandContext(ctx, ffmpeg, "-nostdin", "-v", "error", "-y", "-f", "concat", "-i", manifest,
-		"-vf", filter, "-t", fmt.Sprintf("%.6f", r.times[n].Seconds()), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-f", "mp4", abs)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		return 0, fmt.Errorf("ffmpeg: %w: %s", err, output)
+	if err = os.Rename(src, abs); err != nil {
+		in, err := os.Open(src)
+		if err != nil {
+			return 0, err
+		}
+		defer in.Close()
+		out, err := os.OpenFile(abs, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+		if err != nil {
+			return 0, err
+		}
+		if _, err = io.Copy(out, in); err != nil {
+			out.Close()
+			return 0, err
+		}
+		if err = out.Close(); err != nil {
+			return 0, err
+		}
 	}
-	info, err := os.Stat(path)
+	info, err := os.Stat(abs)
 	if err != nil {
 		return 0, err
 	}
