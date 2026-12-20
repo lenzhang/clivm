@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -35,41 +36,48 @@ func EmulatorArgsWithSnapshot(name string, port int, snapshot string) ([]string,
 }
 
 func EmulatorArgsForInstance(name string, port int, snapshot string, readOnly bool) ([]string, error) {
-	if !avdName.MatchString(name) || port < 5554 || port > 5682 || port%2 != 0 {
-		return nil, errors.New("expected AVD name and even console port 5554..5682")
-	}
-	args := []string{"-avd", name, "-no-window", "-no-audio"}
-	if readOnly {
-		args = append(args, "-read-only")
-	}
-	if snapshot == "" {
-		args = append(args, "-no-snapshot")
-	} else {
-		if !avdName.MatchString(snapshot) {
-			return nil, errors.New("invalid snapshot name")
-		}
-		args = append(args, "-snapshot", snapshot, "-no-snapshot-save")
-	}
-	return append(args, "-gpu", "swiftshader_indirect", "-no-boot-anim", "-port", strconv.Itoa(port)), nil
+	return EmulatorCommand(name, port, EmulatorOptions{Snapshot: snapshot, ReadOnly: readOnly})
 }
 
 type Provider struct {
 	Snapshot string
-	warmBoot bool
-	readOnly bool
-	mu       sync.Mutex
-	name     string
-	port     int
-	id       string
-	adapter  *device.Adapter
-	cmd      *exec.Cmd
-	done     chan struct{}
+	// GPU is the -gpu mode, DefaultGPU when empty (CLIVM_ANDROID_GPU).
+	GPU string
+	// ExtraArgs follow the emulator options CLIVM sets
+	// (CLIVM_ANDROID_EMULATOR_ARGS).
+	ExtraArgs []string
+	// envErr reports a CLIVM_ANDROID_EMULATOR_ARGS value that does not parse.
+	envErr error
+	// readyWait bounds how long the restore barrier waits for boot.
+	readyWait time.Duration
+	warmBoot  bool
+	readOnly  bool
+	mu        sync.Mutex
+	name      string
+	port      int
+	id        string
+	// dir holds this instance's emulator.log. Destroy removes it.
+	dir     string
+	adapter *device.Adapter
+	emu     *emulator
 }
 
 var _ providers.RuntimeProvider = (*Provider)(nil)
 
 func NewProvider(name string, port int) *Provider {
-	return &Provider{name: name, port: port, Snapshot: os.Getenv("CLIVM_ANDROID_SNAPSHOT")}
+	r := &Provider{name: name, port: port, Snapshot: os.Getenv("CLIVM_ANDROID_SNAPSHOT"), GPU: strings.TrimSpace(os.Getenv("CLIVM_ANDROID_GPU")), readyWait: 180 * time.Second}
+	var err error
+	if r.ExtraArgs, err = SplitArgs(os.Getenv("CLIVM_ANDROID_EMULATOR_ARGS")); err != nil {
+		r.envErr = fmt.Errorf("CLIVM_ANDROID_EMULATOR_ARGS: %w", err)
+	}
+	return r
+}
+
+func (r *Provider) emulatorArgs() ([]string, error) {
+	if r.envErr != nil {
+		return nil, r.envErr
+	}
+	return EmulatorCommand(r.name, r.port, EmulatorOptions{Snapshot: r.Snapshot, ReadOnly: r.readOnly, GPU: r.GPU, ExtraArgs: r.ExtraArgs})
 }
 
 func (*Provider) Name() string { return "android-avd" }
@@ -88,7 +96,7 @@ func (r *Provider) Create(ctx context.Context, s providers.InstanceSpec) (*provi
 	if r.id != "" || s.InstanceID == "" {
 		return nil, errors.New("missing ID or AVD already allocated")
 	}
-	if _, err := EmulatorArgsWithSnapshot(r.name, r.port, r.Snapshot); err != nil {
+	if _, err := r.emulatorArgs(); err != nil {
 		return nil, err
 	}
 	serial := fmt.Sprintf("emulator-%d", r.port)
@@ -96,17 +104,29 @@ func (r *Provider) Create(ctx context.Context, s providers.InstanceSpec) (*provi
 	if err != nil {
 		return nil, err
 	}
+	work := s.WorkDir
+	if work == "" {
+		work = storage.ResolveTierConfig().EphemeralRoot
+	}
+	if err := os.MkdirAll(work, 0700); err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp(work, "android-"+strconv.Itoa(r.port)+"-")
+	if err != nil {
+		return nil, err
+	}
 	if s.CheckpointPath != "" {
 		tag, err := r.restoreSnapshot(ctx, s.CheckpointPath)
 		if err != nil {
+			os.RemoveAll(dir)
 			return nil, err
 		}
 		r.Snapshot, r.readOnly = tag, true
 	}
-	r.id = s.InstanceID
+	r.id, r.dir = s.InstanceID, dir
 	a.AutoInject = s.Recipe.AutoInject
 	r.adapter = a
-	return &providers.InstanceHandle{InstanceID: r.id, Target: p.TargetAndroid, ProviderName: r.Name(), Execution: r.ExecutionKind(), ControlEndpoint: serial, WorkDir: s.WorkDir}, nil
+	return &providers.InstanceHandle{InstanceID: r.id, Target: p.TargetAndroid, ProviderName: r.Name(), Execution: r.ExecutionKind(), ControlEndpoint: serial, WorkDir: dir}, nil
 }
 
 func (r *Provider) Adapter(id string) (*device.Adapter, error) {
@@ -127,15 +147,16 @@ func (r *Provider) Start(ctx context.Context, id string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if r.cmd != nil {
+	if r.emu != nil {
 		select {
-		case <-r.done:
-			r.cmd = nil
+		case <-r.emu.done:
+			r.emu.out.Close()
+			r.emu = nil
 		default:
 			return errors.New("AVD already started")
 		}
 	}
-	args, err := EmulatorArgsForInstance(r.name, r.port, r.Snapshot, r.readOnly)
+	args, err := r.emulatorArgs()
 	if err != nil {
 		return err
 	}
@@ -143,14 +164,25 @@ func (r *Provider) Start(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(bin, args...)
-	if err = cmd.Start(); err != nil {
+	out, err := newOutputLog(filepath.Join(r.dir, "emulator.log"))
+	if err != nil {
 		return err
 	}
-	done := make(chan struct{})
-	r.cmd, r.done = cmd, done
+	cmd := exec.Command(bin, args...)
+	cmd.Stdout, cmd.Stderr = out, out
+	// A helper process that inherits the pipe must not hold up Wait.
+	cmd.WaitDelay = 2 * time.Second
+	if err = cmd.Start(); err != nil {
+		out.Close()
+		return fmt.Errorf("start emulator: %w", err)
+	}
+	emu := &emulator{cmd: cmd, out: out, done: make(chan struct{})}
+	r.emu = emu
 	r.warmBoot = r.Snapshot != ""
-	go func() { cmd.Wait(); close(done) }()
+	go func() {
+		emu.err = cmd.Wait()
+		close(emu.done)
+	}()
 	return nil
 }
 
@@ -203,22 +235,30 @@ func (r *Provider) VerifyRestoreBarrier(ctx context.Context, id string) (provide
 	if err != nil {
 		return b, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 180*time.Second)
-	defer cancel()
 	r.mu.Lock()
-	done, warm := r.done, r.warmBoot
+	emu, warm, wait := r.emu, r.warmBoot, r.readyWait
 	r.mu.Unlock()
-	if done == nil {
+	if emu == nil {
 		return b, errors.New("AVD not started")
 	}
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	var w bootWait
 	for {
 		select {
-		case <-done:
-			return b, errors.New("emulator exited")
+		case <-emu.done:
+			return b, emu.exitError()
 		default:
 		}
+		w.probes++
+		step := stepDevice
 		ready, err := a.BootStatus(ctx)
+		if err == nil {
+			step = stepBoot
+		}
 		if err == nil && ready {
+			step = stepPackages
 			ready, err = a.PackageReady(ctx)
 		}
 		if errors.Is(err, ErrNonEmulatorSerialRefused) {
@@ -227,11 +267,18 @@ func (r *Provider) VerifyRestoreBarrier(ctx context.Context, id string) (provide
 		if ready && err == nil {
 			break
 		}
+		// A probe cut short by the deadline says nothing about the device.
+		if ctx.Err() == nil {
+			w.step = step
+			if err != nil {
+				w.lastErr = err
+			}
+		}
 		select {
 		case <-ctx.Done():
-			return b, ctx.Err()
-		case <-done:
-			return b, errors.New("emulator exited")
+			return b, w.timeout(a.Serial, emu, time.Since(start), ctx.Err())
+		case <-emu.done:
+			return b, emu.exitError()
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
@@ -247,7 +294,7 @@ func (r *Provider) VerifyRestoreBarrier(ctx context.Context, id string) (provide
 		}
 	}
 	r.mu.Lock()
-	if r.done == done {
+	if r.emu == emu {
 		r.warmBoot = false
 	}
 	r.mu.Unlock()
@@ -262,7 +309,7 @@ func (*Provider) FocusNativeWindow(context.Context, string) error { return error
 // Give the emulator time to release its AVD locks before forcing exit.
 func (r *Provider) shutdown(ctx context.Context) error {
 	select {
-	case <-r.done:
+	case <-r.emu.done:
 		return nil
 	default:
 	}
@@ -270,15 +317,15 @@ func (r *Provider) shutdown(ctx context.Context) error {
 	defer cancel()
 	if r.adapter.Shutdown(grace) == nil {
 		select {
-		case <-r.done:
+		case <-r.emu.done:
 			return nil
 		case <-grace.Done():
 		}
 	}
-	if err := r.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+	if err := r.emu.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		return err
 	}
-	<-r.done
+	<-r.emu.done
 	return nil
 }
 
@@ -290,20 +337,21 @@ func (r *Provider) Destroy(ctx context.Context, id string) error {
 	}
 	r.adapter.CloseAppBridge(ctx)
 	r.adapter.DisableFastUI(ctx)
-	if r.cmd != nil {
+	if r.emu != nil {
 		if err := r.shutdown(ctx); err != nil {
 			return err
 		}
+		r.emu.out.Close()
 	}
 	if r.readOnly {
 		r.Snapshot = os.Getenv("CLIVM_ANDROID_SNAPSHOT")
 		r.readOnly = false
 	}
-	r.id = ""
-	r.cmd = nil
+	err := os.RemoveAll(r.dir)
+	r.id, r.dir = "", ""
+	r.emu = nil
 	r.adapter = nil
-	r.done = nil
-	return nil
+	return err
 }
 
 type androidSnapshot struct {
