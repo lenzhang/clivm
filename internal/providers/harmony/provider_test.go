@@ -269,25 +269,27 @@ func TestBoundedLog(t *testing.T) {
 
 func TestDevEcoClockRetryIsReadOnly(t *testing.T) {
 	for _, recovers := range []bool{true, false} {
+		// The fake guest reads the clock when it is asked, so a slow
+		// host does not shrink the skew it reports.
 		h, calls := clockHDC(t, `
 [ "$*" = "+%s%3N" ] || exit 2
+offset=$FIRST_OFFSET_MS
 if [ -f "$0.retry" ]; then
-  echo "$RETRY_MS"
+  offset=$RETRY_OFFSET_MS
 else
   touch "$0.retry"
-  echo "$FIRST_MS"
-fi`)
+fi
+perl -MTime::HiRes=time -e 'printf("%d\n", time() * 1000 + $ARGV[0])' "$offset"`)
 		p := NewHarmonyProvider(Config{VerifyGuest: func(context.Context, HDC) (bool, bool, error) {
 			return true, true, nil
 		}})
 		p.instances["dev"] = &instance{hdc: h, cmd: &exec.Cmd{}}
-		now := time.Now().UnixMilli()
-		t.Setenv("FIRST_MS", strconv.FormatInt(now+1500, 10))
-		retry := now + 1500
+		t.Setenv("FIRST_OFFSET_MS", "1500")
+		retry := "1500"
 		if recovers {
-			retry = now
+			retry = "0"
 		}
-		t.Setenv("RETRY_MS", strconv.FormatInt(retry, 10))
+		t.Setenv("RETRY_OFFSET_MS", retry)
 		r, err := p.VerifyRestoreBarrier(t.Context(), "dev")
 		if (err == nil) != recovers || calls() != "+%s%3N\n+%s%3N\n" || (!recovers && r.ClockSkewMS <= 1000) {
 			t.Fatal(r, err, calls())

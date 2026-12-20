@@ -8,11 +8,11 @@ import (
 )
 
 type StateRootInfo struct {
-	Alias     string                    `json:"alias"` // e.g. "@sandbox", "@prefs", "@cache"
-	Status    protocol.CapabilityStatus `json:"status"`
-	Access    string                    `json:"access,omitempty"` // "ro" | "rw"
-	RealPath  string                    `json:"real_path,omitempty"`
-	Reason    string                    `json:"reason,omitempty"`
+	Alias    string                    `json:"alias"` // e.g. "@sandbox", "@prefs", "@cache"
+	Status   protocol.CapabilityStatus `json:"status"`
+	Access   string                    `json:"access,omitempty"` // "ro" | "rw"
+	RealPath string                    `json:"real_path,omitempty"`
+	Reason   string                    `json:"reason,omitempty"`
 }
 
 type DeployReport struct {

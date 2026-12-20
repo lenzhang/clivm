@@ -124,13 +124,21 @@ func (relay *RelayServer) register(w http.ResponseWriter, r *http.Request) {
 		Protocols:          h2(),
 		DisableCompression: true,
 		HTTP2:              &http.HTTP2Config{SendPingTimeout: 20 * time.Second, PingTimeout: 10 * time.Second},
-		DialContext: func(context.Context, string, string) (net.Conn, error) {
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var socket net.Conn
 			dial.Do(func() { socket = c })
-			if socket == nil {
-				return nil, errors.New("tunnel closed")
+			if socket != nil {
+				return socket, nil
 			}
-			return socket, nil
+			// The transport pools the tunnel connection only after handing
+			// it to the registration request. A viewer request in that gap
+			// asks for a second one. Hold that dial: the transport gives the
+			// waiting request the pooled connection as soon as it is added.
+			select {
+			case <-c.done:
+			case <-ctx.Done():
+			}
+			return nil, errors.New("tunnel closed")
 		},
 	}
 	defer tr.CloseIdleConnections()

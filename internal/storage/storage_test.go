@@ -10,6 +10,10 @@ import (
 )
 
 func TestClone(t *testing.T) {
+	// Release builds use CGO_ENABLED=0 and must still clone on APFS.
+	if runtime.GOOS == "darwin" && NewDriver().Name() != "apfs" {
+		t.Fatalf("NewDriver is %s on macOS", NewDriver().Name())
+	}
 	for _, d := range []Driver{NewDriver(), copyDriver{}} {
 		t.Run(d.Name(), func(t *testing.T) {
 			root := t.TempDir()
