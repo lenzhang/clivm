@@ -187,7 +187,14 @@ func textCrashSummary(r io.Reader, app string, pid int64) string {
 	return strings.Join(parts, " ")
 }
 
-var crashSignal = regexp.MustCompile(`(?i)fatal|crash|exception|keychain|abort|terminated|errSec`)
+// A signal exit is logged before ReportCrash writes the report, such as
+// "Process exited: <RBSProcessExitContext| ... domain:signal(2) code:SIGABRT(6)>>".
+var crashSignal = regexp.MustCompile(`(?i)fatal|crash|exception|keychain|abort|terminated|errSec|Process exited: <RBSProcessExitContext\|.*domain:signal\(`)
+
+// A stop through simctl terminate, as in a hot deploy or a reset, logs
+// "terminated" and a Force Quit exception code. RunningBoard logs the
+// "terminated process" line for every exit, so it does not indicate a crash.
+var hostStop = regexp.MustCompile(`Termination requested by simulator host|code:force-quit\(|Removing assertions for terminated process|\(clientTerminated\)`)
 
 func (s *Simulator) crashLogs(ctx context.Context) []crashReport {
 	logCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -200,7 +207,7 @@ func (s *Simulator) crashLogs(ctx context.Context) []crashReport {
 	var reports []crashReport
 	for line := range strings.Lines(string(out)) {
 		line = strings.TrimSpace(line)
-		if crashSignal.MatchString(line) {
+		if crashSignal.MatchString(line) && !hostStop.MatchString(line) {
 			reports = append(reports, crashReport{
 				key: sha256.Sum256([]byte(line)), at: time.Now(), summary: cleanCrashSummary(line),
 			})
