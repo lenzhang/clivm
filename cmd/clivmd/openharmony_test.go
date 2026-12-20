@@ -16,6 +16,7 @@ import (
 	"clivm/internal/bootstrap"
 	"clivm/internal/daemon"
 	p "clivm/internal/protocol"
+	harmonyprov "clivm/internal/providers/harmony"
 )
 
 func TestOpenHarmonyRegistry(t *testing.T) {
@@ -52,6 +53,38 @@ func TestOpenHarmonyRegistry(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), want) {
 				t.Fatalf("%q expected %q, got %v", provider, want, err)
 			}
+		}
+	}
+}
+
+func TestOpenHarmonyConfigFromEnv(t *testing.T) {
+	set := func(resolution, cpus, memory, timeout string) {
+		t.Setenv("CLIVM_OPENHARMONY_RESOLUTION", resolution)
+		t.Setenv("CLIVM_OPENHARMONY_CPUS", cpus)
+		t.Setenv("CLIVM_OPENHARMONY_MEMORY_MIB", memory)
+		t.Setenv("CLIVM_OPENHARMONY_BOOT_TIMEOUT", timeout)
+	}
+	unset := func(c harmonyprov.OpenHarmonyQEMUConfig) bool {
+		return c.Width == 0 && c.Height == 0 && c.CPUs == 0 && c.MemoryMiB == 0 && c.BootTimeout == 0
+	}
+	set("", "", "", "")
+	if c := openHarmonyConfigFromEnv("/bin/hdc"); !unset(c) || c.HDCPath != "/bin/hdc" {
+		t.Fatalf("defaults changed: %+v", c)
+	}
+	set(" 720X1280 ", "4", "8192", "10m")
+	c := openHarmonyConfigFromEnv("")
+	if c.Width != 720 || c.Height != 1280 || c.CPUs != 4 || c.MemoryMiB != 8192 || c.BootTimeout != 10*time.Minute {
+		t.Fatalf("%+v", c)
+	}
+	t.Setenv("CLIVM_OPENHARMONY_BOOT_TIMEOUT", "600")
+	if c := openHarmonyConfigFromEnv(""); c.BootTimeout != 10*time.Minute {
+		t.Fatal(c.BootTimeout)
+	}
+	// Invalid values keep the provider defaults.
+	for _, bad := range [][4]string{{"720", "0", "512", "5s"}, {"10x10", "-2", "8g", "soon"}, {"720x1280x2", "1000", "", "-1m"}} {
+		set(bad[0], bad[1], bad[2], bad[3])
+		if c := openHarmonyConfigFromEnv(""); !unset(c) {
+			t.Fatalf("%q accepted: %+v", bad, c)
 		}
 	}
 }

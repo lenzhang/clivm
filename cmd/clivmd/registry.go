@@ -291,7 +291,7 @@ func buildTieredRegistry(shareMgr *share.Manager, cfg unixnu.Config, tiers stora
 
 	// Select the local image before optional DevEco or the synthetic provider.
 	if img, _ := harmonyprov.ResolveImages(host.OpenHarmonyDir); img.Kernel != "" {
-		ohos := harmonyprov.NewOpenHarmonyQEMUProvider(harmonyprov.OpenHarmonyQEMUConfig{HDCPath: host.HDCPath})
+		ohos := harmonyprov.NewOpenHarmonyQEMUProvider(openHarmonyConfigFromEnv(host.HDCPath))
 		reg.Register(runtimeFor(ohos, host.OpenHarmonyDir),
 			func(_ context.Context, h *providers.InstanceHandle) (adapters.DeviceAdapter, error) {
 				appID := h.Metadata["app_id"]
@@ -471,6 +471,46 @@ func unixnuConfigFromEnv() unixnu.Config {
 			log.Printf("Ignoring CLIVM_UNIXNU_EXTRA_ARGS: %v", err)
 		}
 		cfg.ExtraArgs = args
+	}
+	return cfg
+}
+
+// openHarmonyConfigFromEnv reads the optional CLIVM_OPENHARMONY_* sizes and
+// boot timeout. An invalid value is logged and the default is kept.
+func openHarmonyConfigFromEnv(hdcPath string) harmonyprov.OpenHarmonyQEMUConfig {
+	cfg := harmonyprov.OpenHarmonyQEMUConfig{HDCPath: hdcPath}
+	if v := strings.TrimSpace(os.Getenv("CLIVM_OPENHARMONY_RESOLUTION")); v != "" {
+		if w, h, err := qemu.ParseResolution(v); err != nil {
+			log.Printf("Ignoring CLIVM_OPENHARMONY_RESOLUTION: %v", err)
+		} else {
+			cfg.Width, cfg.Height = w, h
+		}
+	}
+	number := func(key string, low, high int) int {
+		v := strings.TrimSpace(os.Getenv(key))
+		if v == "" {
+			return 0
+		}
+		n, err := strconv.Atoi(v)
+		if err != nil || n < low || n > high {
+			log.Printf("Ignoring %s=%q: expected a whole number from %d to %d", key, v, low, high)
+			return 0
+		}
+		return n
+	}
+	cfg.CPUs = number("CLIVM_OPENHARMONY_CPUS", 1, 256)
+	cfg.MemoryMiB = number("CLIVM_OPENHARMONY_MEMORY_MIB", 1024, 1<<20)
+	if v := strings.TrimSpace(os.Getenv("CLIVM_OPENHARMONY_BOOT_TIMEOUT")); v != "" {
+		// Accept a Go duration such as 10m, or whole seconds.
+		d, err := time.ParseDuration(v)
+		if n, e := strconv.Atoi(v); e == nil {
+			d, err = time.Duration(n)*time.Second, nil
+		}
+		if err != nil || d < 10*time.Second {
+			log.Printf("Ignoring CLIVM_OPENHARMONY_BOOT_TIMEOUT=%q: expected a duration of at least 10s, such as 10m or 600", v)
+		} else {
+			cfg.BootTimeout = d
+		}
 	}
 	return cfg
 }

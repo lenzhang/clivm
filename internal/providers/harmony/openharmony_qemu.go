@@ -69,6 +69,23 @@ func NewOpenHarmonyQEMUProvider(cfg OpenHarmonyQEMUConfig) *OpenHarmonyQEMUProvi
 	return &OpenHarmonyQEMUProvider{cfg: cfg, instances: make(map[string]*ohosInstance)}
 }
 
+// validate rejects sizes and limits that QEMU or the guest cannot use.
+func (c OpenHarmonyQEMUConfig) validate() error {
+	if _, _, err := qemu.ParseResolution(fmt.Sprintf("%dx%d", c.Width, c.Height)); err != nil {
+		return fmt.Errorf("OpenHarmony display: %w", err)
+	}
+	if c.CPUs < 1 || c.CPUs > 256 {
+		return fmt.Errorf("invalid OpenHarmony CPU count %d: expected 1 to 256", c.CPUs)
+	}
+	if c.MemoryMiB < 1024 {
+		return fmt.Errorf("OpenHarmony needs at least 1024 MiB of memory, not %d", c.MemoryMiB)
+	}
+	if c.BootTimeout <= 0 {
+		return fmt.Errorf("invalid OpenHarmony boot timeout %s", c.BootTimeout)
+	}
+	return nil
+}
+
 func (*OpenHarmonyQEMUProvider) Name() string { return "openharmony-qemu" }
 func (*OpenHarmonyQEMUProvider) SupportedTargets() []protocol.TargetOS {
 	return []protocol.TargetOS{protocol.TargetHarmonyOS}
@@ -175,6 +192,9 @@ func separateWorkDir(template, work string) (string, error) {
 func (p *OpenHarmonyQEMUProvider) Create(ctx context.Context, s providers.InstanceSpec) (*providers.InstanceHandle, error) {
 	if s.Recipe.Target != protocol.TargetHarmonyOS || s.InstanceID == "" || s.WorkDir == "" || s.TemplateDir == "" {
 		return nil, errors.New("expected HarmonyOS target, instance ID, template and work directory")
+	}
+	if err := p.cfg.validate(); err != nil {
+		return nil, err
 	}
 
 	images, err := ResolveImages(s.TemplateDir)

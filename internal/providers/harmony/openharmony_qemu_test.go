@@ -286,8 +286,24 @@ func TestOpenHarmonyValidationAndTimeout(t *testing.T) {
 	cfg.BootTimeout = 150 * time.Millisecond
 	cfg.Width, cfg.Height = 432, 864
 	cfg.Accel = "kvm"
-	p := NewOpenHarmonyQEMUProvider(cfg)
 	ctx := t.Context()
+	for name, bad := range map[string]func(*OpenHarmonyQEMUConfig){
+		"width":   func(c *OpenHarmonyQEMUConfig) { c.Width = 100 },
+		"height":  func(c *OpenHarmonyQEMUConfig) { c.Height = -720 },
+		"cpus":    func(c *OpenHarmonyQEMUConfig) { c.CPUs = -1 },
+		"memory":  func(c *OpenHarmonyQEMUConfig) { c.MemoryMiB = 512 },
+		"timeout": func(c *OpenHarmonyQEMUConfig) { c.BootTimeout = -time.Second },
+	} {
+		c := cfg
+		bad(&c)
+		if _, err := NewOpenHarmonyQEMUProvider(c).Create(ctx, s); err == nil {
+			t.Errorf("%s: accepted %+v", name, c)
+		}
+	}
+	if entries, _ := os.ReadDir(s.WorkDir); len(entries) != 0 {
+		t.Fatal("invalid configuration left files", entries)
+	}
+	p := NewOpenHarmonyQEMUProvider(cfg)
 	nested := s
 	nested.WorkDir = filepath.Join(s.TemplateDir, "work")
 	if _, err := p.Create(ctx, nested); err == nil {
