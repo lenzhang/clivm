@@ -20,6 +20,7 @@ import (
 
 	p "clivm/internal/protocol"
 	"clivm/internal/providers"
+	"clivm/internal/storage"
 )
 
 // TestMain lets the test binary act as clivm-vz-runner when
@@ -187,6 +188,17 @@ func fakeProcessRunner(t *testing.T, mode string) *ProcessRunner {
 	return &ProcessRunner{Binary: self, CPUs: 2, MemoryMiB: 4096, FreshIdentity: true, StartTimeout: 10 * time.Second}
 }
 
+// fakeVZ clones bundles with the storage driver: CloneAPFS runs cp -c,
+// which only macOS has.
+func fakeVZ(runner *ProcessRunner) *VZProvider {
+	vz := NewVZProvider(runner)
+	vz.Clone = func(ctx context.Context, src, dst string) error {
+		_, err := storage.NewDriver().CloneDir(ctx, src, dst)
+		return err
+	}
+	return vz
+}
+
 func TestProcessRunnerBarrier(t *testing.T) {
 	for _, tc := range []struct {
 		mode    string
@@ -202,7 +214,7 @@ func TestProcessRunnerBarrier(t *testing.T) {
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			runner := fakeProcessRunner(t, tc.mode)
-			vz := NewVZProvider(runner)
+			vz := fakeVZ(runner)
 			template := fakeBundle(t)
 			vz.Template = template
 			vz.DiagnosticsDir = t.TempDir()
@@ -248,7 +260,7 @@ func TestProcessRunnerBarrier(t *testing.T) {
 
 func TestProcessRunnerSnapshot(t *testing.T) {
 	runner := fakeProcessRunner(t, "ok")
-	vz := NewVZProvider(runner)
+	vz := fakeVZ(runner)
 	template := fakeBundle(t)
 	vz.Template = template
 	ctx := t.Context()
@@ -306,7 +318,7 @@ func TestProcessRunnerStartFailure(t *testing.T) {
 
 func TestVZDeviceReset(t *testing.T) {
 	runner := fakeProcessRunner(t, "ok")
-	vz := NewVZProvider(runner)
+	vz := fakeVZ(runner)
 	template := fakeBundle(t)
 	vz.Template = template
 	ctx := t.Context()
