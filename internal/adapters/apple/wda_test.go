@@ -1,9 +1,13 @@
 package apple
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	p "clivm/internal/protocol"
 )
@@ -242,5 +247,93 @@ func TestSimulatorLaunchWithoutWDA(t *testing.T) {
 		if err != nil || r.Status != p.ExecApplied || calls != 1 || s.pid.Load() != 42 {
 			t.Fatal(tc, r, err, calls, s.pid.Load())
 		}
+	}
+}
+
+func TestWaitForWDAReportsLastError(t *testing.T) {
+	busy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"value":{"ready":false}}`)
+	}))
+	defer busy.Close()
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	for _, tc := range []struct{ url, want string }{
+		{busy.URL, `last error: /status replied {"ready":false} without ready=true`},
+		{closed.URL, "last error: Get \"" + closed.URL + "/status\""},
+	} {
+		s := Simulator{WDA: &WDAClient{BaseURL: tc.url}}
+		if err := s.WaitForWDA(t.Context()); err != nil {
+			t.Fatal("checked WDA before the app was launched:", err)
+		}
+		s.pid.Store(42)
+		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+		err := s.WaitForWDA(ctx)
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal(err)
+		}
+		for _, part := range []string{"WebDriverAgent at " + tc.url + " not ready after 500ms", tc.want, "hint: check that CLIVM_IOS_WDA_URL", "(pid 42)"} {
+			if !strings.Contains(err.Error(), part) {
+				t.Errorf("missing %q in %v", part, err)
+			}
+		}
+	}
+}
+
+// A 3x device: 300x600 pixel screenshots, a 100x200 point WebDriverAgent root.
+func TestRemoteInputUsesScreenScale(t *testing.T) {
+	for _, tc := range []struct{ name, root, want string }{
+		{"portrait", `width="100" height="200"`, ""},
+		{"landscape", `width="200.0" height="100.0"`, ""},
+		{"split view", `width="100" height="100"`, "100x100 point root does not match the 300x600 pixel screenshot"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sources atomic.Int32
+			calls := make(chan string, 10)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.RequestURI == "/source?format=xml" {
+					sources.Add(1)
+					json.NewEncoder(w).Encode(map[string]string{"value": `<?xml version="1.0"?><XCUIElementTypeApplication name="app" ` + tc.root + `><XCUIElementTypeButton width="9999" height="9999"/></XCUIElementTypeApplication>`})
+					return
+				}
+				body, _ := io.ReadAll(r.Body)
+				calls <- r.RequestURI + " " + string(body)
+				fmt.Fprint(w, `{"value":null}`)
+			}))
+			defer server.Close()
+			var shots atomic.Int32
+			s := Simulator{UDID: "sim", WDA: &WDAClient{BaseURL: server.URL}, Run: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+				shots.Add(1)
+				var buf bytes.Buffer
+				if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, 300, 600))); err != nil {
+					return nil, err
+				}
+				return nil, os.WriteFile(args[len(args)-1], buf.Bytes(), 0600)
+			}}
+			if frame, err := s.CaptureFrame(t.Context(), 1); err != nil || frame.Scale != 1 {
+				t.Fatal("scale before any remote input:", frame, err)
+			}
+			for _, ev := range []p.RemoteInputEvent{{Kind: "tap", X: 150, Y: 300}, {Kind: "wheel", X: 150, Y: 300, DeltaY: 150}} {
+				err := s.InjectRemoteInput(t.Context(), ev)
+				if tc.want != "" {
+					if err == nil || !strings.Contains(err.Error(), tc.want) || len(calls) > 0 {
+						t.Fatal(err, len(calls))
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, want := range []string{`/wda/tap/0 {"x":50,"y":100}`, `/wda/dragfromtoforduration {"duration":0.35,"fromX":50,"fromY":100,"toX":50,"toY":50}`} {
+				if got := <-calls; got != want {
+					t.Fatalf("got %s, want %s", got, want)
+				}
+			}
+			frame, err := s.CaptureFrame(t.Context(), 1)
+			if err != nil || frame.Scale != 3 || sources.Load() != 1 || shots.Load() != 2 {
+				t.Fatal(frame, err, sources.Load(), shots.Load())
+			}
+		})
 	}
 }

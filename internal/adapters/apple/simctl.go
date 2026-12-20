@@ -30,17 +30,36 @@ func (run Runner) command(ctx context.Context, bin string, args ...string) ([]by
 	if run != nil {
 		return run(ctx, bin, args...)
 	}
+	start := time.Now()
 	cmd := exec.CommandContext(ctx, bin, args...)
+	// A child that inherits stdout must not delay the error after a kill.
+	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
+	if err == nil {
+		return out, nil
+	}
+	var stderr string
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
-		return nil, fmt.Errorf("%s: %w: %s", bin, err, exit.Stderr)
+		out, stderr = nil, strings.TrimSpace(string(exit.Stderr))
 	}
-	return out, err
+	// Report the expired context rather than "signal: killed".
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		err = fmt.Errorf("killed after %s: %w", time.Since(start).Round(100*time.Millisecond), ctxErr)
+	}
+	if stderr != "" {
+		return out, fmt.Errorf("%s: %w: %s", bin, err, stderr)
+	}
+	return out, fmt.Errorf("%s: %w", bin, err)
 }
 
+// Simctl errors start with the subcommand, such as "simctl bootstatus: ".
 func (run Runner) Simctl(ctx context.Context, args ...string) ([]byte, error) {
-	return run.command(ctx, "xcrun", append([]string{"simctl"}, args...)...)
+	out, err := run.command(ctx, "xcrun", append([]string{"simctl"}, args...)...)
+	if err != nil && len(args) > 0 {
+		err = fmt.Errorf("simctl %s: %w", args[0], err)
+	}
+	return out, err
 }
 
 type Simulator struct {
@@ -51,6 +70,9 @@ type Simulator struct {
 	WDA                    *WDAClient
 	frames                 atomic.Uint64
 	pid                    atomic.Int64
+	// frameSize holds the last screenshot as width<<32 | height and scale
+	// the derived pixels per point as float64 bits. See screenScale.
+	frameSize, scale atomic.Uint64
 
 	crashMu     sync.Mutex
 	crashSeq    uint64
@@ -297,9 +319,10 @@ func (s *Simulator) CaptureFrame(ctx context.Context, epoch uint64) (*p.FramePac
 	if cfg.Width <= 0 || cfg.Height <= 0 {
 		return nil, errors.New("invalid simctl screenshot dimensions")
 	}
-	scale := 1.0
-	if s.WDA != nil && s.WDA.Scale > 0 {
-		scale = s.WDA.Scale
+	s.frameSize.Store(uint64(cfg.Width)<<32 | uint64(uint32(cfg.Height)))
+	scale := s.knownScale()
+	if scale <= 0 {
+		scale = 1
 	}
 	return &p.FramePacket{Epoch: epoch, SessionID: s.SessionID, FrameID: s.frames.Add(1), Format: "png", Width: cfg.Width, Height: cfg.Height, Scale: scale, Data: data, Captured: time.Now()}, nil
 }

@@ -471,13 +471,34 @@ func (h HDC) Reconnect(ctx context.Context) error {
 		return errors.New("expected loopback HDC connection")
 	}
 	_, _ = tconn(ctx, h, true)
+	var last error
 	for {
-		if _, err := tconn(ctx, h, false); err == nil && booted(ctx, h) {
-			return nil
+		out, err := tconn(ctx, h, false)
+		if diag := strings.TrimSpace(string(out)); err != nil && diag != "" {
+			err = fmt.Errorf("hdc tconn: %w: %s", err, diag)
+		} else if err != nil {
+			err = fmt.Errorf("hdc tconn: %w", err)
+		} else {
+			var b []byte
+			b, err = h.Run(ctx, "shell", "param", "get", "bootevent.boot.completed")
+			value := strings.TrimSpace(string(b))
+			if err == nil && (value == "1" || value == "true") {
+				return nil
+			}
+			if err == nil {
+				err = fmt.Errorf("bootevent.boot.completed is %q", value)
+			}
+		}
+		// An attempt cut short by the deadline says nothing about the guest.
+		if ctx.Err() == nil {
+			last = err
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			if last == nil {
+				return fmt.Errorf("reconnect hdc %s: %w before any attempt finished", h.Target, ctx.Err())
+			}
+			return fmt.Errorf("reconnect hdc %s: %w, last attempt: %v", h.Target, ctx.Err(), last)
 		case <-time.After(300 * time.Millisecond):
 		}
 	}

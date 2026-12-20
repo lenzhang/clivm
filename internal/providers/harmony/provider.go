@@ -2,9 +2,12 @@
 package harmony
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"image/png"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -118,8 +121,35 @@ type Config struct {
 	Tools                   Tools
 	Name, Target, ImageRoot string
 	// A guest-specific implementation must reset stale connections and
-	// check a changing frame. A static screenshot is insufficient.
+	// capture a fresh guest frame that passes CheckCanaryFrame. The frame
+	// need not change: an idle home screen is static.
 	VerifyGuest func(context.Context, HDC) (network, graphics bool, err error)
+}
+
+// CheckCanaryFrame reports why a captured PNG does not show a working
+// display: it does not decode, or every pixel has the same color, as on a
+// black screen or an unpainted framebuffer. Channels within 8 of the first
+// pixel (out of 255) count as the same color.
+func CheckCanaryFrame(data []byte) error {
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return fmt.Errorf("undecodable frame: %w", err)
+	}
+	r := img.Bounds()
+	if r.Empty() {
+		return errors.New("empty frame")
+	}
+	r0, g0, b0, a0 := img.At(r.Min.X, r.Min.Y).RGBA()
+	far := func(a, b uint32) bool { return a > b+8*0x101 || b > a+8*0x101 }
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		for x := r.Min.X; x < r.Max.X; x++ {
+			r1, g1, b1, a1 := img.At(x, y).RGBA()
+			if far(r1, r0) || far(g1, g0) || far(b1, b0) || far(a1, a0) {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("blank %dx%d frame: every pixel is #%02x%02x%02x", r.Dx(), r.Dy(), r0>>8, g0>>8, b0>>8)
 }
 
 type HarmonyProvider struct {
@@ -262,8 +292,17 @@ func (p *HarmonyProvider) Start(ctx context.Context, id string) error {
 		p.mu.Unlock()
 		return errors.New("unknown or already started emulator")
 	}
+	out, err := openBoundedLog(filepath.Join(i.dir, emulatorLog), emulatorLogMax)
+	if err != nil {
+		p.mu.Unlock()
+		return err
+	}
 	cmd := exec.Command(i.emulator, p.args(i)...)
+	cmd.Stdout, cmd.Stderr = out, out
+	// A child that inherits the pipes must not keep Wait from returning.
+	cmd.WaitDelay = 2 * time.Second
 	if err := cmd.Start(); err != nil {
+		out.Close()
 		p.mu.Unlock()
 		return err
 	}
@@ -271,23 +310,156 @@ func (p *HarmonyProvider) Start(ctx context.Context, id string) error {
 	i.cmd = cmd
 	i.done = done
 	p.mu.Unlock()
-	go func() { cmd.Wait(); close(done) }()
+	go func() { cmd.Wait(); out.Close(); close(done) }()
+	start := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
+	var last error
+	answered := false
 	for {
 		select {
 		case <-done:
-			return errors.New("Emulator exited before ready")
+			return p.exitError(i, cmd)
 		case <-ctx.Done():
 			cmd.Process.Kill()
 			<-done
-			return ctx.Err()
+			return p.bootTimeout(i, ctx.Err(), time.Since(start), last, answered)
 		case <-time.After(300 * time.Millisecond):
-			if b, err := i.hdc.Run(ctx, "shell", "param", "get", "bootevent.boot.completed"); err == nil && (strings.TrimSpace(string(b)) == "true" || strings.TrimSpace(string(b)) == "1") {
+			b, err := i.hdc.Run(ctx, "shell", "param", "get", "bootevent.boot.completed")
+			value := strings.TrimSpace(string(b))
+			switch {
+			case err == nil && (value == "true" || value == "1"):
 				return nil
+			case ctx.Err() != nil:
+				// The deadline cut this attempt short. Keep the previous result.
+			case err != nil:
+				last = err
+			default:
+				last, answered = fmt.Errorf("bootevent.boot.completed is %q", value), true
 			}
 		}
 	}
+}
+
+// bootTimeout names the stalled step. It wraps cause, so callers can still
+// test for context.DeadlineExceeded.
+func (p *HarmonyProvider) bootTimeout(i *instance, cause error, waited time.Duration, last error, answered bool) error {
+	var b strings.Builder
+	fmt.Fprintf(&b, "\n  step: hdc -t %s shell param get bootevent.boot.completed", i.hdc.Target)
+	if last != nil {
+		fmt.Fprintf(&b, "\n  last result: %v", last)
+	}
+	appendLog(&b, i)
+	if answered {
+		b.WriteString("\nhint: the guest answers hdc but has not finished booting. A first boot of a new image can take longer; boot the template once in DevEco Studio so clones start from an initialized image")
+	} else {
+		fmt.Fprintf(&b, "\nhint: hdc never got an answer from %s. Check %s above for startup errors and that no other process uses that port", i.hdc.Target, emulatorLog)
+	}
+	return fmt.Errorf("DevEco Emulator %q did not finish booting after %s: %w%s", p.cfg.Name, waited.Round(100*time.Millisecond), cause, b.String())
+}
+
+// The emulator log lives in the instance directory, so Destroy removes it.
+const (
+	emulatorLog    = "emulator.log"
+	emulatorLogMax = 1 << 20
+)
+
+// boundedLog keeps the newest emulator output. When the file would exceed
+// max bytes it becomes path.1 and a new file starts. Write never fails, so
+// a full disk cannot block the emulator on a pipe nobody drains.
+type boundedLog struct {
+	mu   sync.Mutex
+	path string
+	max  int64
+	f    *os.File
+	size int64
+}
+
+func openBoundedLog(path string, max int64) (*boundedLog, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return &boundedLog{path: path, max: max, f: f, size: info.Size()}, nil
+}
+
+func (l *boundedLog) Write(b []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.f != nil && l.size > 0 && l.size+int64(len(b)) > l.max {
+		l.f.Close()
+		l.f = nil
+		if os.Rename(l.path, l.path+".1") == nil {
+			l.f, _ = os.OpenFile(l.path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+			l.size = 0
+		}
+	}
+	if l.f != nil {
+		n, _ := l.f.Write(b)
+		l.size += int64(n)
+	}
+	return len(b), nil
+}
+
+func (l *boundedLog) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.f == nil {
+		return nil
+	}
+	err := l.f.Close()
+	l.f = nil
+	return err
+}
+
+// logTail returns the last lines of a bounded log, oldest first.
+func logTail(path string) string {
+	const limit = 4096
+	var data []byte
+	for _, name := range []string{path + ".1", path} {
+		f, err := os.Open(name)
+		if err != nil {
+			continue
+		}
+		if info, err := f.Stat(); err == nil && info.Size() > limit {
+			f.Seek(-limit, io.SeekEnd)
+		}
+		b, _ := io.ReadAll(io.LimitReader(f, limit))
+		f.Close()
+		data = append(data, b...)
+	}
+	if len(data) > limit {
+		data = data[len(data)-limit:]
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) > 20 {
+		lines = lines[len(lines)-20:]
+	}
+	return strings.TrimSpace(strings.Join(lines, "\n"))
+}
+
+func appendLog(b *strings.Builder, i *instance) {
+	if tail := logTail(filepath.Join(i.dir, emulatorLog)); tail != "" {
+		fmt.Fprintf(b, "\n%s:\n%s", emulatorLog, tail)
+	}
+}
+
+// exitError runs after done is closed, so cmd.ProcessState is set.
+func (p *HarmonyProvider) exitError(i *instance, cmd *exec.Cmd) error {
+	status := "unknown status"
+	if cmd.ProcessState != nil {
+		status = cmd.ProcessState.String()
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "DevEco Emulator %q exited before boot completed: %s", p.cfg.Name, status)
+	appendLog(&b, i)
+	b.WriteString("\nhint: CLIVM_HARMONY_EMULATOR must name a device from DevEco Studio Device Manager whose system image is installed (see CLIVM_HARMONY_IMAGE_ROOT)")
+	return errors.New(b.String())
 }
 
 func (*HarmonyProvider) Pause(context.Context, string) error  { return errors.ErrUnsupported }

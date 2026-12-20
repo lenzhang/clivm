@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -26,6 +27,7 @@ type WDAClient struct {
 	BaseURL, SessionID, BundleID string
 	Client                       *http.Client
 	// Screenshots are pixels, WebDriverAgent taps use logical points.
+	// Scale is pixels per point. Zero derives it on first remote input.
 	Scale float64
 
 	sessionMu  sync.Mutex
@@ -187,20 +189,36 @@ func (w *WDAClient) request(ctx context.Context, method, path string, body any) 
 // WaitForWDA skips the initial boot barrier, which can precede installation of
 // the app hosting the bridge. A launched app may still be starting its listener.
 func (s *Simulator) WaitForWDA(ctx context.Context) error {
-	if s.WDA == nil || s.pid.Load() == 0 {
+	pid := s.pid.Load()
+	if s.WDA == nil || pid == 0 {
 		return nil
 	}
+	start := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
+	var last error
 	for {
 		value, err := s.WDA.call(ctx, "GET", "/status", nil)
-		var status struct{ Ready bool }
-		if err == nil && json.Unmarshal(value, &status) == nil && status.Ready {
-			return nil
+		if err == nil {
+			var status struct{ Ready bool }
+			if err = json.Unmarshal(value, &status); err == nil && status.Ready {
+				return nil
+			} else if err == nil {
+				err = fmt.Errorf("/status replied %s without ready=true", value)
+			}
+		}
+		// A request cut short by the deadline says nothing about the bridge.
+		if ctx.Err() == nil {
+			last = err
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("WDA not ready: %w", ctx.Err())
+			detail := "no request finished"
+			if last != nil {
+				detail = "last error: " + last.Error()
+			}
+			return fmt.Errorf("WebDriverAgent at %s not ready after %s: %w, %s\nhint: check that CLIVM_IOS_WDA_URL points at the WebDriverAgent or in-app bridge for this simulator and that it listens once the app (pid %d) starts",
+				s.WDA.BaseURL, time.Since(start).Round(100*time.Millisecond), ctx.Err(), detail, pid)
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
@@ -441,13 +459,80 @@ func (s *Simulator) PerformAction(ctx context.Context, epoch uint64, r p.ActionR
 	return report, err
 }
 
-func (s *Simulator) InjectRemoteInput(ctx context.Context, ev p.RemoteInputEvent) error {
-	point := func(x, y int) *p.Rect {
-		if s.WDA != nil && s.WDA.Scale > 0 {
-			x = int(float64(x) / s.WDA.Scale)
-			y = int(float64(y) / s.WDA.Scale)
+// knownScale returns screenshot pixels per WebDriverAgent point, or 0 before
+// screenScale has derived it.
+func (s *Simulator) knownScale() float64 {
+	if s.WDA != nil && s.WDA.Scale > 0 {
+		return s.WDA.Scale
+	}
+	return math.Float64frombits(s.scale.Load())
+}
+
+// screenScale derives pixels per point once from the screenshot size and
+// the size of the root element of the WebDriverAgent source, which both WDA
+// and the in-app bridge report in points. Orientation does not matter.
+func (s *Simulator) screenScale(ctx context.Context) (float64, error) {
+	if scale := s.knownScale(); scale > 0 {
+		return scale, nil
+	}
+	if s.WDA == nil {
+		return 0, errors.New("WebDriverAgent required")
+	}
+	if s.frameSize.Load() == 0 {
+		if _, err := s.CaptureFrame(ctx, 0); err != nil {
+			return 0, fmt.Errorf("screen scale: %w", err)
 		}
-		return &p.Rect{X: x, Y: y}
+	}
+	size := s.frameSize.Load()
+	pw, ph := float64(size>>32), float64(uint32(size))
+	value, err := s.WDA.call(ctx, "GET", "/source?format=xml", nil)
+	if err != nil {
+		return 0, fmt.Errorf("screen scale: %w", err)
+	}
+	var source string
+	if err = json.Unmarshal(value, &source); err != nil {
+		return 0, fmt.Errorf("screen scale: %w", err)
+	}
+	var w, h float64
+	for d := xml.NewDecoder(strings.NewReader(source)); ; {
+		token, err := d.Token()
+		if err != nil {
+			return 0, fmt.Errorf("screen scale: no root element in WebDriverAgent source: %w", err)
+		}
+		if root, ok := token.(xml.StartElement); ok {
+			for _, a := range root.Attr {
+				switch a.Name.Local {
+				case "width":
+					w, _ = strconv.ParseFloat(a.Value, 64)
+				case "height":
+					h, _ = strconv.ParseFloat(a.Value, 64)
+				}
+			}
+			break
+		}
+	}
+	scale := max(pw, ph) / max(w, h)
+	// A root that does not cover the screen, such as a split-view window,
+	// would give a wrong scale. Refuse rather than tap the wrong place.
+	if min(w, h) <= 0 || scale < 1 || scale > 4 || math.Abs(max(pw, ph)/min(pw, ph)-max(w, h)/min(w, h)) > 0.02*max(w, h)/min(w, h) {
+		return 0, fmt.Errorf("screen scale: %gx%g point root does not match the %gx%g pixel screenshot", w, h, pw, ph)
+	}
+	s.scale.Store(math.Float64bits(scale))
+	return scale, nil
+}
+
+func (s *Simulator) InjectRemoteInput(ctx context.Context, ev p.RemoteInputEvent) error {
+	// Viewers send screenshot pixels. WebDriverAgent expects points.
+	scale := 1.0
+	switch ev.Kind {
+	case "pointer_up", "tap", "wheel":
+		var err error
+		if scale, err = s.screenScale(ctx); err != nil {
+			return err
+		}
+	}
+	point := func(x, y int) *p.Rect {
+		return &p.Rect{X: int(float64(x) / scale), Y: int(float64(y) / scale)}
 	}
 	var r p.ActionRequest
 	switch ev.Kind {
