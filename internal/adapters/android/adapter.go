@@ -45,6 +45,8 @@ func ValidateEmulatorSerial(serial string) error {
 
 type Runner func(context.Context, string, ...string) ([]byte, error)
 type Adapter struct {
+	// gesture pairs a share viewer's press and release.
+	gesture                    adapters.Gesture
 	Serial, Package, SessionID string
 	Run                        Runner
 	sessionMu                  sync.Mutex

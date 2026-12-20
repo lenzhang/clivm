@@ -79,12 +79,14 @@ func TestTransport(t *testing.T) {
 	if err != nil || !slices.Contains(calls, "shell input tap 20 30") {
 		t.Fatal(calls, err)
 	}
-	for _, e := range []p.RemoteInputEvent{{Kind: "text", Text: "hello world"}, {Kind: "wheel", X: 1, Y: 5, DeltaY: 2}} {
+	for _, e := range []p.RemoteInputEvent{{Kind: "text", Text: "hello world"}, {Kind: "wheel", X: 1, Y: 5, DeltaY: 2},
+		{Kind: "pointer_down", X: 300, Y: 900}, {Kind: "pointer_up", X: 300, Y: 200}, {Kind: "pointer_down", X: 40, Y: 50}, {Kind: "pointer_up", X: 41, Y: 52}} {
 		if err := a.InjectRemoteInput(ctx, e); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if !slices.Contains(calls, "shell input text 'hello%sworld'") || !slices.Contains(calls, "shell input swipe 1 5 1 3 350") {
+	if !slices.Contains(calls, "shell input text 'hello%sworld'") || !slices.Contains(calls, "shell input swipe 1 5 1 3 350") ||
+		!slices.Contains(calls, "shell input swipe 300 900 300 200 350") || !slices.Contains(calls, "shell input tap 41 52") {
 		t.Fatal(calls)
 	}
 	rows, err := a.QuerySQLiteReadOnly(ctx, "@sandbox", "databases/app.db", "SELECT id FROM orders")

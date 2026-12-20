@@ -63,6 +63,8 @@ func (run Runner) Simctl(ctx context.Context, args ...string) ([]byte, error) {
 }
 
 type Simulator struct {
+	// gesture pairs a share viewer's press and release.
+	gesture                adapters.Gesture
 	UDID, AppID, SessionID string
 	DiagnosticReportsDir   string
 	Run                    Runner

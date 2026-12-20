@@ -25,6 +25,8 @@ import (
 )
 
 type HarmonyAdapter struct {
+	// gesture pairs a share viewer's press and release.
+	gesture adapters.Gesture
 	// FallbackFrame is set before use when the runtime exposes a framebuffer.
 	FallbackFrame   func(context.Context) ([]byte, error)
 	run             func(context.Context, ...string) ([]byte, error)
@@ -243,8 +245,19 @@ func (a *HarmonyAdapter) PerformAction(ctx context.Context, epoch uint64, r prot
 func (a *HarmonyAdapter) InjectRemoteInput(ctx context.Context, e protocol.RemoteInputEvent) error {
 	r := protocol.ActionRequest{Kind: protocol.ActionKind(e.Kind), Key: e.Key, Text: e.Text}
 	switch e.Kind {
-	case "tap":
-		r.From = &protocol.Rect{X: e.X, Y: e.Y}
+	case "pointer_up", "tap":
+		// A share viewer sends a press and a release, not a tap.
+		r.Kind, r.From = protocol.ActionTap, &protocol.Rect{X: e.X, Y: e.Y}
+		if x, y, drag := a.gesture.Pointer(e); drag {
+			r.Kind, r.From, r.To = protocol.ActionSwipe, &protocol.Rect{X: x, Y: y}, &protocol.Rect{X: e.X, Y: e.Y}
+		}
+	case "pointer_down":
+		a.gesture.Pointer(e)
+		return nil
+	case "pointer_move":
+		return nil
+	case "wheel":
+		r.Kind, r.From, r.To = protocol.ActionSwipe, &protocol.Rect{X: e.X, Y: e.Y}, &protocol.Rect{X: e.X - e.DeltaX, Y: e.Y - e.DeltaY}
 	case "text":
 		r.Kind = protocol.ActionType
 	case "key":

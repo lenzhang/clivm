@@ -538,7 +538,13 @@ func (s *Simulator) InjectRemoteInput(ctx context.Context, ev p.RemoteInputEvent
 	switch ev.Kind {
 	case "pointer_up", "tap":
 		r.Kind, r.From = p.ActionTap, point(ev.X, ev.Y)
-	case "pointer_down", "pointer_move":
+		if x, y, drag := s.gesture.Pointer(ev); drag {
+			r.Kind, r.From, r.To = p.ActionSwipe, point(x, y), point(ev.X, ev.Y)
+		}
+	case "pointer_down":
+		s.gesture.Pointer(ev)
+		return nil
+	case "pointer_move":
 		return nil
 	case "text":
 		r.Kind, r.Text = p.ActionType, ev.Text

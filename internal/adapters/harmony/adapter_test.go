@@ -314,3 +314,30 @@ func TestDeployInstallDiagnostics(t *testing.T) {
 		})
 	}
 }
+
+// A share viewer sends a press and a release. A release in place taps and a
+// release elsewhere swipes.
+func TestRemotePointer(t *testing.T) {
+	a, err := NewHarmonyAdapter(provider.HDC{Target: "127.0.0.1:1234"}, protocol.EnvironmentRecipe{AppID: "org.example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls []string
+	a.run = func(_ context.Context, args ...string) ([]byte, error) {
+		calls = append(calls, strings.Join(args, " "))
+		return nil, nil
+	}
+	for _, e := range []protocol.RemoteInputEvent{
+		{Kind: "pointer_down", X: 100, Y: 200}, {Kind: "pointer_move", X: 100, Y: 150}, {Kind: "pointer_up", X: 103, Y: 198},
+		{Kind: "pointer_down", X: 100, Y: 600}, {Kind: "pointer_up", X: 100, Y: 100},
+		{Kind: "wheel", X: 50, Y: 300, DeltaY: 120},
+	} {
+		if err := a.InjectRemoteInput(t.Context(), e); err != nil {
+			t.Fatal(e, err)
+		}
+	}
+	want := []string{"shell uitest uiInput click 103 198", "shell uitest uiInput swipe 100 600 100 100", "shell uitest uiInput swipe 50 300 50 180"}
+	if !slices.Equal(calls, want) {
+		t.Fatal(calls)
+	}
+}

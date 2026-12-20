@@ -336,6 +336,9 @@ func (a *Adapter) InjectRemoteInput(ctx context.Context, ev p.RemoteInputEvent) 
 	switch ev.Kind {
 	case "pointer_up", "tap":
 		r.Kind = p.ActionTap
+		if x, y, drag := a.gesture.Pointer(ev); drag {
+			r.Kind, r.From, r.To = p.ActionSwipe, &p.Rect{X: x, Y: y}, &p.Rect{X: ev.X, Y: ev.Y}
+		}
 	case "text":
 		r.Kind = p.ActionType
 		r.Text = ev.Text
@@ -346,7 +349,10 @@ func (a *Adapter) InjectRemoteInput(ctx context.Context, ev p.RemoteInputEvent) 
 	case "wheel":
 		r.Kind = p.ActionSwipe
 		r.To = &p.Rect{X: ev.X - ev.DeltaX, Y: ev.Y - ev.DeltaY}
-	case "pointer_move", "pointer_down":
+	case "pointer_down":
+		a.gesture.Pointer(ev)
+		return nil
+	case "pointer_move":
 		return nil
 	default:
 		return errors.ErrUnsupported

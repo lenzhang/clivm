@@ -103,7 +103,9 @@ func TestWDAGestures(t *testing.T) {
 	for _, key := range []string{"Back", "Enter"} {
 		apply(p.ActionRequest{Kind: p.ActionKey, Key: key}, p.ExecApplied)
 	}
-	for _, ev := range []p.RemoteInputEvent{{Kind: "key", Key: "Escape"}, {Kind: "wheel", X: 80, Y: 200, DeltaX: 10, DeltaY: 120}} {
+	for _, ev := range []p.RemoteInputEvent{{Kind: "key", Key: "Escape"}, {Kind: "wheel", X: 80, Y: 200, DeltaX: 10, DeltaY: 120},
+		{Kind: "pointer_down", X: 80, Y: 400}, {Kind: "pointer_move", X: 80, Y: 300}, {Kind: "pointer_up", X: 80, Y: 200},
+		{Kind: "pointer_down", X: 20, Y: 20}, {Kind: "pointer_up", X: 24, Y: 22}} {
 		if err := s.InjectRemoteInput(ctx, ev); err != nil {
 			t.Fatal(err)
 		}
@@ -132,6 +134,8 @@ func TestWDAGestures(t *testing.T) {
 		`POST /wda/keys {"value":["\n"]}`,
 		`POST /wda/keys {"value":["Escape"]}`,
 		`POST /wda/dragfromtoforduration {"duration":0.35,"fromX":40,"fromY":100,"toX":35,"toY":40}`,
+		`POST /wda/dragfromtoforduration {"duration":0.35,"fromX":40,"fromY":200,"toX":40,"toY":100}`,
+		`POST /wda/tap/0 {"x":12,"y":11}`,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatal(got)
