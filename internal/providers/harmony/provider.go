@@ -282,8 +282,11 @@ func (p *HarmonyProvider) Start(ctx context.Context, id string) error {
 	i.done = done
 	p.mu.Unlock()
 	go func() { cmd.Wait(); out.Close(); close(done) }()
+	start := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
+	var last error
+	answered := false
 	for {
 		select {
 		case <-done:
@@ -291,13 +294,39 @@ func (p *HarmonyProvider) Start(ctx context.Context, id string) error {
 		case <-ctx.Done():
 			cmd.Process.Kill()
 			<-done
-			return ctx.Err()
+			return p.bootTimeout(i, ctx.Err(), time.Since(start), last, answered)
 		case <-time.After(300 * time.Millisecond):
-			if b, err := i.hdc.Run(ctx, "shell", "param", "get", "bootevent.boot.completed"); err == nil && (strings.TrimSpace(string(b)) == "true" || strings.TrimSpace(string(b)) == "1") {
+			b, err := i.hdc.Run(ctx, "shell", "param", "get", "bootevent.boot.completed")
+			value := strings.TrimSpace(string(b))
+			switch {
+			case err == nil && (value == "true" || value == "1"):
 				return nil
+			case ctx.Err() != nil:
+				// The deadline cut this attempt short. Keep the previous result.
+			case err != nil:
+				last = err
+			default:
+				last, answered = fmt.Errorf("bootevent.boot.completed is %q", value), true
 			}
 		}
 	}
+}
+
+// bootTimeout names the stalled step. It wraps cause, so callers can still
+// test for context.DeadlineExceeded.
+func (p *HarmonyProvider) bootTimeout(i *instance, cause error, waited time.Duration, last error, answered bool) error {
+	var b strings.Builder
+	fmt.Fprintf(&b, "\n  step: hdc -t %s shell param get bootevent.boot.completed", i.hdc.Target)
+	if last != nil {
+		fmt.Fprintf(&b, "\n  last result: %v", last)
+	}
+	appendLog(&b, i)
+	if answered {
+		b.WriteString("\nhint: the guest answers hdc but has not finished booting. A first boot of a new image can take longer; boot the template once in DevEco Studio so clones start from an initialized image")
+	} else {
+		fmt.Fprintf(&b, "\nhint: hdc never got an answer from %s. Check %s above for startup errors and that no other process uses that port", i.hdc.Target, emulatorLog)
+	}
+	return fmt.Errorf("DevEco Emulator %q did not finish booting after %s: %w%s", p.cfg.Name, waited.Round(100*time.Millisecond), cause, b.String())
 }
 
 // The emulator log lives in the instance directory, so Destroy removes it.

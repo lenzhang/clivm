@@ -309,3 +309,32 @@ fi`)
 		}
 	}
 }
+
+func TestDevEcoBootTimeoutNamesStep(t *testing.T) {
+	for _, tc := range []struct{ name, hdc, last, hint string }{
+		{"unreachable", `echo '[Fail]Connect server failed'`, "last result: hdc: [Fail]Connect server failed", "hint: hdc never got an answer from 127.0.0.1:9020"},
+		{"booting", `echo 0`, `last result: bootevent.boot.completed is "0"`, "hint: the guest answers hdc"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, _ := fakeDevEco(t, "echo 'kernel: starting'\nexec sleep 30", `[ "$*" = "-t 127.0.0.1:9020 shell param get bootevent.boot.completed" ] || exit 2
+`+tc.hdc)
+			defer p.Destroy(context.Background(), "dev")
+			ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+			defer cancel()
+			err := p.Start(ctx, "dev")
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatal(err)
+			}
+			for _, part := range []string{`"Phone" did not finish booting after`, "step: hdc -t 127.0.0.1:9020 shell param get bootevent.boot.completed", tc.last, "kernel: starting", tc.hint} {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("missing %q in %v", part, err)
+				}
+			}
+			select {
+			case <-p.instances["dev"].done:
+			default:
+				t.Fatal("emulator still running")
+			}
+		})
+	}
+}
