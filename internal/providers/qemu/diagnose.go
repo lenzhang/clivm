@@ -69,9 +69,10 @@ func diskSize(path string) (int64, error) {
 	return info.Size(), nil
 }
 
-// logTail returns the end of the shared QEMU and swtpm stderr log.
-func logTail(dir string) string {
-	f, err := os.Open(filepath.Join(dir, "runtime.log"))
+// TailFile returns up to the last 20 lines of a log file, bounded to 4 KiB,
+// so the fatal line printed last by QEMU, swtpm or an emulator is kept.
+func TailFile(path string) string {
+	f, err := os.Open(path)
 	if err != nil {
 		return ""
 	}
@@ -90,7 +91,7 @@ func logTail(dir string) string {
 // startupError keeps err wrapped and adds what QEMU and swtpm printed.
 func (p *WindowsHVFProvider) startupError(i *instance, err error) error {
 	var extra string
-	if tail := logTail(i.dir); tail != "" {
+	if tail := TailFile(filepath.Join(i.dir, "runtime.log")); tail != "" {
 		extra += "\nruntime.log:\n" + tail
 	}
 	if !p.cfg.DisableTPM {
