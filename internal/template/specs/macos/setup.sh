@@ -14,7 +14,9 @@ seed=$1
 user=$2
 zone=${3:-}
 uid=$(id -u "$user")
-home=$(dscl . -read "/Users/$user" NFSHomeDirectory | awk '{print $2}')
+# The ninth field of the password entry is the home directory.
+home=$(id -P "$user" | cut -d: -f9)
+test -d "$home"
 helper=/usr/local/bin/clivm-macos-helper
 as_user() { launchctl asuser "$uid" sudo -u "$user" "$@"; }
 
