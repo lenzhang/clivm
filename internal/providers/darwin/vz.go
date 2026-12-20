@@ -1,12 +1,19 @@
 package darwin
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"image"
+	"image/png"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
+	"time"
 
 	"clivm/internal/adapters/apple"
 	p "clivm/internal/protocol"
@@ -36,8 +43,21 @@ type VZSnapshotRunner interface {
 	SaveSnapshot(ctx context.Context, id, statePath string) error
 }
 
+// VZPauser resumes a VM that SaveSnapshot left paused.
+type VZPauser interface {
+	Pause(ctx context.Context, id string) error
+	Resume(ctx context.Context, id string) error
+}
+
+// VZDisplay reads the VM's display from the host, without the guest helper.
+type VZDisplay interface {
+	Screenshot(ctx context.Context, id string) (png []byte, width, height int, err error)
+}
+
 type VZStartOptions struct {
 	RestoreStatePath string
+	// Provision creates the first user on a fresh install's first boot.
+	Provision *Provisioning
 }
 
 // Args appends to the native clivm-vz-runner run command.
@@ -50,7 +70,11 @@ func (o VZStartOptions) Args() []string {
 
 type CloneBundle func(ctx context.Context, src, dst string) error
 type vm struct {
-	dir     string
+	dir string
+	// source is the template or snapshot bundle the VM was cloned from. A
+	// device reset clones it again.
+	source  string
+	appID   string
 	options VZStartOptions
 	running bool
 	bridge  apple.GuestBridge
@@ -61,6 +85,18 @@ type VZProvider struct {
 	Runner   VZRunner
 	Clone    CloneBundle
 	machines map[string]*vm
+	// BarrierWait bounds how long the restore barrier waits for the guest
+	// helper after a cold boot.
+	BarrierWait time.Duration
+	// DiagnosticsDir keeps the screen of a failed barrier. The default is
+	// a diagnostics directory next to the instance directories.
+	DiagnosticsDir string
+	// Template is the configured VZ bundle. Available reports its absence
+	// so the daemon can name the fix.
+	Template string
+	// RunnerError says why the runner found cannot be used, such as an
+	// outdated build.
+	RunnerError error
 }
 
 var _ providers.RuntimeProvider = (*VZProvider)(nil)
@@ -68,13 +104,19 @@ var _ providers.RuntimeProvider = (*VZProvider)(nil)
 func NewVZProvider(runner VZRunner) *VZProvider { return &VZProvider{Runner: runner, Clone: CloneAPFS} }
 
 // ErrNoVZRunner explains why apple-vz cannot start a guest without a runner.
-var ErrNoVZRunner = errors.New("apple-vz: this clivmd has no Virtualization.framework runner, so it cannot start VZ guests. Use a UniXNU template with --provider unixnu-virt (CLIVM_UNIXNU_TEMPLATE_DIR)")
+var ErrNoVZRunner = errors.New("apple-vz: clivmd found no clivm-vz-runner next to itself, in ~/.clivm/bin or on PATH, so it cannot start VZ guests. Build it with clivm setup --target macos, or use a UniXNU template with --provider unixnu-virt")
+
+// ErrNoVZTemplate explains why apple-vz has nothing to boot.
+var ErrNoVZTemplate = errors.New("apple-vz: no macOS VZ template is configured. Create one with clivm template prepare --target macos, then clivm setup --target macos --dir DIR")
 
 func (r *VZProvider) Available() error {
-	if r.Runner == nil {
+	switch {
+	case r.Runner == nil:
 		return ErrNoVZRunner
+	case r.Template == "":
+		return ErrNoVZTemplate
 	}
-	return nil
+	return r.RunnerError
 }
 
 // Clone the entire powered-off template, including auxiliary storage.
@@ -143,7 +185,7 @@ func (r *VZProvider) Create(ctx context.Context, s providers.InstanceSpec) (*pro
 	if r.machines == nil {
 		r.machines = make(map[string]*vm)
 	}
-	r.machines[s.InstanceID] = &vm{dir: dir, options: VZStartOptions{RestoreStatePath: s.CheckpointPath}}
+	r.machines[s.InstanceID] = &vm{dir: dir, source: s.TemplateDir, appID: s.Recipe.AppID, options: VZStartOptions{RestoreStatePath: s.CheckpointPath}}
 	return &providers.InstanceHandle{InstanceID: s.InstanceID, Target: p.TargetMacOS, Execution: r.ExecutionKind(), ProviderName: r.Name(), WorkDir: dir, Metadata: map[string]string{"app_id": s.Recipe.AppID}, ControlEndpoint: "vsock://" + s.InstanceID}, nil
 }
 
@@ -200,12 +242,87 @@ func (*VZProvider) Resume(context.Context, string) error { return errors.ErrUnsu
 
 func (*VZProvider) FocusNativeWindow(context.Context, string) error { return errors.ErrUnsupported }
 
+// ResetScopes lists the resets the guest helper performs, and device,
+// which returns the whole VM to its template or snapshot.
+func (*VZProvider) ResetScopes() []p.ResetScope {
+	return []p.ResetScope{p.ResetProcess, p.ResetAppData, p.ResetDevice}
+}
+
 func (r *VZProvider) Reset(ctx context.Context, id string, scope p.ResetScope) error {
+	if scope == p.ResetDevice {
+		return r.resetDevice(ctx, id)
+	}
+	if scope != p.ResetProcess && scope != p.ResetAppData {
+		return errors.ErrUnsupported
+	}
 	bridge, err := r.Bridge(id)
 	if err != nil {
 		return err
 	}
-	return bridge.Call(ctx, "POST", "/reset", p.ResetRequest{Scope: scope}, nil)
+	r.mu.Lock()
+	appID := r.machines[id].appID
+	r.mu.Unlock()
+	return bridge.Call(ctx, "POST", "/reset", map[string]any{"scope": scope, "app_id": appID}, nil)
+}
+
+// resetDevice stops the VM, discards its disk and clones the template or
+// snapshot again, then starts it the way the session first started: a cold
+// boot with a fresh machine identity, or a restore of the saved state.
+func (r *VZProvider) resetDevice(ctx context.Context, id string) error {
+	r.mu.Lock()
+	v := r.machines[id]
+	if v == nil || !v.running {
+		r.mu.Unlock()
+		return errors.New("macOS VM not running")
+	}
+	r.mu.Unlock()
+	stopErr := r.Runner.Stop(ctx, id)
+	r.mu.Lock()
+	v.running = false
+	v.bridge = apple.GuestBridge{}
+	<-macSlots
+	r.mu.Unlock()
+	if stopErr != nil {
+		return stopErr
+	}
+	bundle := filepath.Join(v.dir, "bundle")
+	if err := os.RemoveAll(bundle); err != nil {
+		return err
+	}
+	if err := r.Clone(ctx, v.source, bundle); err != nil {
+		return fmt.Errorf("clone %s again: %w", v.source, err)
+	}
+	return r.Start(ctx, id)
+}
+
+// CaptureFrame reads the VM display through the runner. It shows the login
+// window and system alerts too, and needs no guest permission.
+func (r *VZProvider) CaptureFrame(ctx context.Context, id string) ([]byte, int, int, error) {
+	display, ok := r.Runner.(VZDisplay)
+	if !ok {
+		return nil, 0, 0, errors.ErrUnsupported
+	}
+	if _, err := r.Bridge(id); err != nil {
+		return nil, 0, 0, err
+	}
+	return display.Screenshot(ctx, id)
+}
+
+type barrierReply struct {
+	ChannelOK        bool   `json:"channel_ok"`
+	ClockSkewMS      int64  `json:"clock_skew_ms"`
+	NetworkResetOK   bool   `json:"network_reset_ok"`
+	GraphicsCanaryOK bool   `json:"graphics_canary_ok"`
+	FailureReason    string `json:"failure_reason"`
+	Protocol         int    `json:"protocol"`
+	ClockError       string `json:"clock_error"`
+	HelperVersion    string `json:"helper_version"`
+}
+
+// guestUnreachable reports a transport error: the helper is not serving yet.
+func guestUnreachable(err error) bool {
+	var transport *url.Error
+	return errors.As(err, &transport)
 }
 
 func (r *VZProvider) VerifyRestoreBarrier(ctx context.Context, id string) (providers.BarrierReport, error) {
@@ -214,17 +331,177 @@ func (r *VZProvider) VerifyRestoreBarrier(ctx context.Context, id string) (provi
 	if err != nil {
 		return report, err
 	}
-	var reply struct {
-		ChannelOK        bool   `json:"channel_ok"`
-		ClockSkewMS      int64  `json:"clock_skew_ms"`
-		NetworkResetOK   bool   `json:"network_reset_ok"`
-		GraphicsCanaryOK bool   `json:"graphics_canary_ok"`
-		FailureReason    string `json:"failure_reason"`
+	wait := r.BarrierWait
+	if wait <= 0 {
+		wait = 4 * time.Minute
 	}
-	if err := bridge.Call(ctx, "POST", "/barrier", nil, &reply); err != nil {
-		return report, err
+	start := time.Now()
+	waitCtx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	display, hostCanary := r.Runner.(VZDisplay)
+	canary := "guest"
+	if hostCanary {
+		canary = "host"
 	}
-	return providers.BarrierReport{ChannelOK: reply.ChannelOK, ClockSkewMS: reply.ClockSkewMS, NetworkResetOK: reply.NetworkResetOK, GraphicsCanaryOK: reply.GraphicsCanaryOK, FailureReason: reply.FailureReason}, nil
+	var reply barrierReply
+	for attempts := 1; ; attempts++ {
+		err = bridge.Call(waitCtx, "POST", "/barrier", map[string]any{"host_unix_ms": time.Now().UnixMilli(), "canary": canary}, &reply)
+		if err == nil {
+			break
+		}
+		if ctx.Err() != nil {
+			return report, errors.Join(ctx.Err(), err)
+		}
+		if !guestUnreachable(err) {
+			return report, r.barrierFailure(ctx, id, "the guest helper answered the barrier with an error",
+				"the helper in the guest may be older than this CLIVM. Run clivm template prepare --target macos again", err)
+		}
+		if waitCtx.Err() != nil {
+			return report, r.barrierFailure(ctx, id,
+				fmt.Sprintf("the guest helper did not answer on vsock port %d within %s after %d attempts", GuestHelperPort, time.Since(start).Round(time.Second), attempts),
+				"the guest may still be booting, stuck at the login window, or have no helper. Check the screen; prepare templates with clivm template prepare --target macos", err)
+		}
+		select {
+		case <-waitCtx.Done():
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	report = providers.BarrierReport{ChannelOK: reply.ChannelOK, ClockSkewMS: reply.ClockSkewMS, NetworkResetOK: reply.NetworkResetOK,
+		GraphicsCanaryOK: reply.GraphicsCanaryOK, FailureReason: reply.FailureReason}
+	if reply.Protocol >= 2 {
+		// Measure the clock here rather than trust the guest's own figure.
+		if skew, err := bridge.MeasureClock(ctx); err == nil {
+			report.ClockSkewMS = skew
+		}
+		if report.ClockSkewMS < -1000 || report.ClockSkewMS > 1000 {
+			hint := "the guest clock is more than a second off the host's"
+			if reply.ClockError != "" {
+				hint += ", and the helper could not set it: " + reply.ClockError
+			}
+			report.FailureReason = firstNonEmpty(report.FailureReason, hint)
+		}
+	}
+	if report.FailureReason == "" && hostCanary {
+		ok, err := checkCanary(ctx, bridge, func(ctx context.Context) ([]byte, error) {
+			data, _, _, err := display.Screenshot(ctx, id)
+			return data, err
+		})
+		switch {
+		case errors.Is(err, errors.ErrUnsupported):
+			// This macOS cannot read the display from the host. Fall back to
+			// the guest's own capture.
+			var guest barrierReply
+			if err := bridge.Call(ctx, "POST", "/barrier", map[string]any{"host_unix_ms": time.Now().UnixMilli(), "canary": "guest"}, &guest); err != nil {
+				return report, err
+			}
+			report.GraphicsCanaryOK = guest.GraphicsCanaryOK
+			report.FailureReason = guest.FailureReason
+		case err != nil:
+			return report, r.barrierFailure(ctx, id, "the graphics canary check failed", "the VM display could not be read", err)
+		default:
+			report.GraphicsCanaryOK = ok
+			if !ok {
+				report.FailureReason = "the graphics canary never appeared on the VM display"
+			}
+		}
+	}
+	if report.FailureReason != "" {
+		return report, r.barrierFailure(ctx, id, "the guest helper answered but the barrier failed",
+			"see the helper's reason; the screen shows the guest's state", errors.New(report.FailureReason))
+	}
+	return report, nil
+}
+
+var canaryColors = []struct {
+	hex     string
+	r, g, b float64
+}{{"ff00ff", 255, 0, 255}, {"00ffff", 0, 255, 255}}
+
+// checkCanary shows each canary color in the guest and waits for it on the
+// display the host reads.
+func checkCanary(ctx context.Context, bridge apple.GuestBridge, screenshot func(context.Context) ([]byte, error)) (bool, error) {
+	defer bridge.Call(context.WithoutCancel(ctx), "POST", "/canary", map[string]string{"color": "hide"}, nil)
+	for _, color := range canaryColors {
+		var rect struct{ X, Y, W, H, Scale float64 }
+		if err := bridge.Call(ctx, "POST", "/canary", map[string]string{"color": color.hex}, &rect); err != nil {
+			return false, err
+		}
+		if rect.Scale <= 0 {
+			rect.Scale = 1
+		}
+		seen := false
+		for attempt := 0; attempt < 20 && !seen; attempt++ {
+			select {
+			case <-ctx.Done():
+				return false, ctx.Err()
+			case <-time.After(100 * time.Millisecond):
+			}
+			data, err := screenshot(ctx)
+			if err != nil {
+				return false, err
+			}
+			img, err := png.Decode(bytes.NewReader(data))
+			if err != nil {
+				return false, err
+			}
+			x := int((rect.X + rect.W/2) * rect.Scale)
+			y := int((rect.Y + rect.H/2) * rect.Scale)
+			seen = near(img, x, y, color.r, color.g, color.b)
+		}
+		if !seen {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// near reports whether the pixel at x, y is within 48 of the color on every
+// channel, which absorbs the display's color conversion.
+func near(img image.Image, x, y int, r, g, b float64) bool {
+	if !(image.Point{x, y}.In(img.Bounds())) {
+		return false
+	}
+	cr, cg, cb, _ := img.At(x, y).RGBA()
+	diff := func(c uint32, want float64) float64 { d := float64(c>>8) - want; return max(d, -d) }
+	return diff(cr, r) < 48 && diff(cg, g) < 48 && diff(cb, b) < 48
+}
+
+// barrierFailure names the failed step and keeps the VM's screen.
+func (r *VZProvider) barrierFailure(ctx context.Context, id, summary, hint string, cause error) error {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s: %v", summary, cause)
+	if display, ok := r.Runner.(VZDisplay); ok {
+		shot, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		data, _, _, err := display.Screenshot(shot, id)
+		cancel()
+		if err == nil {
+			if path, err := r.saveDiagnostic(id, data); err == nil {
+				fmt.Fprintf(&b, "\n  screen: %s", path)
+			}
+		} else {
+			fmt.Fprintf(&b, "\n  screen: unavailable (%v)", err)
+		}
+	}
+	fmt.Fprintf(&b, "\n  hint: %s", hint)
+	return errors.New(b.String())
+}
+
+func (r *VZProvider) saveDiagnostic(id string, data []byte) (string, error) {
+	r.mu.Lock()
+	v := r.machines[id]
+	r.mu.Unlock()
+	if v == nil {
+		return "", errors.New("unknown macOS VM")
+	}
+	dir := r.DiagnosticsDir
+	if dir == "" {
+		dir = filepath.Join(filepath.Dir(v.dir), "diagnostics")
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, filepath.Base(v.dir)+"-barrier.png")
+	return path, os.WriteFile(path, data, 0600)
 }
 
 func (r *VZProvider) Destroy(ctx context.Context, id string) error {
@@ -248,19 +525,27 @@ func (r *VZProvider) Destroy(ctx context.Context, id string) error {
 	return nil
 }
 
-func (r *VZProvider) SaveSnapshot(ctx context.Context, id, dir string, _ providers.SnapshotSaveOptions) (providers.SnapshotArtifact, error) {
+// SaveSnapshot saves memory first, while the VM is paused, then clones the
+// bundle, so the disk matches the saved state. The VM resumes afterwards.
+func (r *VZProvider) SaveSnapshot(ctx context.Context, id, dir string, _ providers.SnapshotSaveOptions) (out providers.SnapshotArtifact, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	out := providers.SnapshotArtifact{Provider: r.Name(), Target: p.TargetMacOS, Portable: true}
+	out = providers.SnapshotArtifact{Provider: r.Name(), Target: p.TargetMacOS, Portable: true}
 	v := r.machines[id]
 	if v == nil || r.Clone == nil {
 		return out, errors.New("missing macOS VM or clone hook")
 	}
-	if err := r.Clone(ctx, filepath.Join(v.dir, "bundle"), filepath.Join(dir, "bundle")); err != nil {
-		return out, err
-	}
 	if saver, ok := r.Runner.(VZSnapshotRunner); ok && v.running {
-		return out, saver.SaveSnapshot(ctx, id, filepath.Join(dir, "state.vzvmsave"))
+		if err := saver.SaveSnapshot(ctx, id, filepath.Join(dir, "state.vzvmsave")); err != nil {
+			return out, err
+		}
+		if pauser, ok := r.Runner.(VZPauser); ok {
+			defer func() {
+				resume, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+				defer cancel()
+				err = errors.Join(err, pauser.Resume(resume, id))
+			}()
+		}
 	}
-	return out, nil
+	return out, r.Clone(ctx, filepath.Join(v.dir, "bundle"), filepath.Join(dir, "bundle"))
 }

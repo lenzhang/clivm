@@ -1,6 +1,7 @@
 package apple
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -410,6 +412,14 @@ func TestWDA(t *testing.T) {
 	}
 }
 
+func macosGuest(t *testing.T, handler http.HandlerFunc) GuestBridge {
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	return GuestBridge{Dial: func(ctx context.Context) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
+	}}
+}
+
 func TestMacOSInspectRunningApp(t *testing.T) {
 	root := AXNode{Role: "AXWindow", Title: "Demo", Children: []AXNode{
 		{Role: "AXGroup", Title: "Editor", Children: []AXNode{
@@ -421,7 +431,7 @@ func TestMacOSInspectRunningApp(t *testing.T) {
 		{Role: "AXButton", Title: "Save As", Enabled: true},
 	}}
 	var lookups atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	bridge := macosGuest(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.RequestURI {
 		case "GET /proc?app_id=dev.demo":
 			group := p.ProcessGroupStatus{AppID: "dev.demo", Members: []p.ProcessMember{
@@ -433,18 +443,16 @@ func TestMacOSInspectRunningApp(t *testing.T) {
 			json.NewEncoder(w).Encode(group)
 		case "GET /tree?pid=42":
 			json.NewEncoder(w).Encode(root)
+		case "GET /frontmost":
+			fmt.Fprint(w, `{"pid":42,"app_id":"dev.demo","name":"Demo"}`)
 		default:
 			t.Errorf("unexpected guest request %s %s", r.Method, r.RequestURI)
 			http.NotFound(w, r)
 		}
-	}))
-	defer server.Close()
-	bridge := GuestBridge{Dial: func(ctx context.Context) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
-	}}
+	})
 	m := NewMacOSGuestAdapter(bridge, "dev.demo")
-	if _, err := m.InspectUI(t.Context(), 7, p.UIQuery{}); err == nil {
-		t.Fatal("expected an error without a running main process")
+	if _, err := m.InspectUI(t.Context(), 7, p.UIQuery{}); err == nil || !strings.Contains(err.Error(), "not running") {
+		t.Fatal("expected an error without a running main process", err)
 	}
 	for _, tc := range []struct {
 		name      string
@@ -472,50 +480,191 @@ func TestMacOSInspectRunningApp(t *testing.T) {
 				refs = append(refs, node.Ref)
 			}
 			if s.Epoch != 7 || s.FocusedWindow != "Demo" || s.TotalNodes != 6 || s.ReturnedNodes != len(refs) ||
-				s.Truncated != tc.truncated || strings.Join(refs, " ") != tc.refs {
+				s.Truncated != tc.truncated || strings.Join(refs, " ") != tc.refs || s.Revision != 1 || s.SystemModal != nil {
 				t.Fatalf("unexpected snapshot %+v", s)
 			}
 		})
 	}
-	if lookups.Load() != 2 {
-		t.Fatalf("expected one failed lookup and one cached discovery, got %d lookups", lookups.Load())
+	// A changed tree gets a new revision and refs that never repeat old ones.
+	root.Children[1].Title = "Save Copy"
+	s, err := m.InspectUI(t.Context(), 7, p.UIQuery{})
+	if err != nil || s.Revision != 2 || s.Nodes[0].Ref != "@e7" {
+		t.Fatal(s, err)
 	}
 }
 
-func TestMacOSGuestHotDeploy(t *testing.T) {
-	var calls []string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			App  string       `json:"app_id"`
-			Path string       `json:"artifact_path"`
-			Mode p.DeployMode `json:"mode"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.App != "dev.demo" {
-			t.Error(req, err)
-		}
-		calls = append(calls, r.URL.Path)
-		switch r.URL.Path {
-		case "/deploy":
-			if req.Mode != "hot" || req.Path != "Demo.app" {
-				t.Error(req)
-			}
-			fmt.Fprint(w, `{"app_id":"dev.demo","build_id":"new","replaced":true}`)
-		case "/stop":
-			fmt.Fprint(w, `{}`)
-		case "/launch":
-			fmt.Fprint(w, `{"pid":44}`)
-		default:
-			t.Error(r.URL.Path)
-		}
-	}))
-	bridge := GuestBridge{Dial: func(ctx context.Context) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
+func TestMacOSPerformAction(t *testing.T) {
+	root := AXNode{Role: "AXWindow", Title: "Demo", Children: []AXNode{
+		{Role: "AXGroup", Title: "Left", Children: []AXNode{
+			{Role: "AXButton", Title: "OK", Enabled: true, Identifier: "left.ok"},
+		}},
+		{Role: "AXGroup", Title: "Right", Children: []AXNode{
+			{Role: "AXButton", Title: "OK", Enabled: true},
+			{Role: "AXButton", Title: "Off"},
+		}},
+		{Role: "AXSheet", Title: "Front"},
 	}}
+	root.Children[0].Children[0].Position.X, root.Children[0].Children[0].Position.Y = 10, 20
+	root.Children[0].Children[0].Size.Width, root.Children[0].Children[0].Size.Height = 40, 20
+	root.Children[1].Children[0].Position.X, root.Children[1].Children[0].Position.Y = 100, 20
+	root.Children[1].Children[0].Size.Width, root.Children[1].Children[0].Size.Height = 40, 20
+	inputs := make(chan map[string]any, 10)
+	front := `{"pid":42,"app_id":"dev.demo","name":"Demo"}`
+	bridge := macosGuest(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/proc":
+			fmt.Fprint(w, `{"app_id":"dev.demo","members":[{"role":"main","pid":42,"running":true}]}`)
+		case "/tree":
+			json.NewEncoder(w).Encode(root)
+		case "/frontmost":
+			fmt.Fprint(w, front)
+		case "/input":
+			var body map[string]any
+			json.NewDecoder(r.Body).Decode(&body)
+			inputs <- body
+			fmt.Fprint(w, `{"ok":true}`)
+		case "/launch":
+			fmt.Fprint(w, `{"pid":43}`)
+		default:
+			t.Errorf("unexpected %s", r.URL.Path)
+		}
+	})
 	m := NewMacOSGuestAdapter(bridge, "dev.demo")
-	rep, err := m.DeployApp(t.Context(), "Demo.app", "hot")
-	server.Close()
-	if err != nil || rep.PID != 44 || rep.BuildID != "new" || strings.Join(calls, " ") != "/deploy /stop /launch" {
-		t.Fatal(rep, err, calls)
+	ctx := t.Context()
+	act := func(r p.ActionRequest) p.ExecutionStatus {
+		t.Helper()
+		rep, err := m.PerformAction(ctx, 1, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rep.Status
+	}
+	point := func() string {
+		t.Helper()
+		body := <-inputs
+		from := body["action"].(map[string]any)["from"].(map[string]any)
+		return fmt.Sprintf("%v,%v", from["x"], from["y"])
+	}
+	if s := act(p.ActionRequest{Kind: p.ActionTap, Target: p.Selector{Name: "OK"}}); s != p.ExecAmbiguousTarget {
+		t.Fatal(s)
+	}
+	if s := act(p.ActionRequest{Kind: p.ActionTap, Target: p.Selector{Name: "OK", Within: &p.Selector{Name: "Right"}}}); s != p.ExecApplied || point() != "120,30" {
+		t.Fatal(s)
+	}
+	if s := act(p.ActionRequest{Kind: p.ActionTap, Target: p.Selector{TestID: "left.ok"}}); s != p.ExecApplied || point() != "30,30" {
+		t.Fatal(s)
+	}
+	if s := act(p.ActionRequest{Kind: p.ActionTap, Target: p.Selector{Name: "Off"}}); s != p.ExecBlocked {
+		t.Fatal(s)
+	}
+	snapshot, err := m.InspectUI(ctx, 1, p.UIQuery{FindText: "OK"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := snapshot.Nodes[0].Ref
+	if s := act(p.ActionRequest{Kind: p.ActionTap, Target: p.Selector{Ref: ref}}); s != p.ExecApplied || point() != "30,30" {
+		t.Fatal(s)
+	}
+	root.Children[2].Title = "Changed"
+	if s := act(p.ActionRequest{Kind: p.ActionTap, Target: p.Selector{Ref: ref}}); s != p.ExecStaleRef {
+		t.Fatal("a ref from an older tree was accepted", s)
+	}
+	if s := act(p.ActionRequest{Kind: p.ActionTap, From: &p.Rect{X: 5, Y: 6}}); s != p.ExecApplied || point() != "5,6" {
+		t.Fatal(s)
+	}
+	if s := act(p.ActionRequest{Kind: p.ActionKey, Key: "cmd+s"}); s != p.ExecApplied || (<-inputs)["action"].(map[string]any)["key"] != "cmd+s" {
+		t.Fatal(s)
+	}
+	if s := act(p.ActionRequest{Kind: p.ActionLaunch}); s != p.ExecApplied {
+		t.Fatal(s)
+	}
+	front = `{"pid":77,"app_id":"com.apple.UserNotificationCenter","name":"UserNotificationCenter"}`
+	snapshot, err = m.InspectUI(ctx, 1, p.UIQuery{})
+	if err != nil || snapshot.SystemModal == nil || snapshot.SystemModal.Status != p.OverlayBlockingInteractable {
+		t.Fatal(snapshot, err)
+	}
+}
+
+func TestMacOSGuestDeploy(t *testing.T) {
+	app := filepath.Join(t.TempDir(), "Demo.app")
+	for _, dir := range []string{"Contents/MacOS", "Contents/Frameworks/Kit.framework/Versions/A"} {
+		if err := os.MkdirAll(filepath.Join(app, dir), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.WriteFile(filepath.Join(app, "Contents/Info.plist"), []byte("<plist/>"), 0644)
+	os.WriteFile(filepath.Join(app, "Contents/MacOS/Demo"), []byte("binary"), 0755)
+	os.Symlink("A", filepath.Join(app, "Contents/Frameworks/Kit.framework/Versions/Current"))
+	var entries []string
+	bridge := macosGuest(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/deploy" || r.Header.Get("X-Clivm-App-Id") != "dev.demo" || r.Header.Get("X-Clivm-Mode") != "hot" || r.ContentLength <= 0 {
+			t.Errorf("unexpected %s %v", r.URL.Path, r.Header)
+		}
+		tr := tar.NewReader(r.Body)
+		for {
+			h, err := tr.Next()
+			if err != nil {
+				break
+			}
+			entry := h.Name
+			if h.Typeflag == tar.TypeSymlink {
+				entry += " -> " + h.Linkname
+			}
+			if h.Typeflag == tar.TypeReg && h.Mode&0111 != 0 {
+				entry += " (x)"
+			}
+			entries = append(entries, entry)
+		}
+		fmt.Fprint(w, `{"app_id":"dev.demo","build_id":"7","pid":44,"replaced":true}`)
+	})
+	m := NewMacOSGuestAdapter(bridge, "dev.demo")
+	rep, err := m.DeployApp(t.Context(), app, "hot")
+	if err != nil || rep.PID != 44 || rep.BuildID != "7" {
+		t.Fatal(rep, err)
+	}
+	for _, want := range []string{"Demo.app/", "Demo.app/Contents/MacOS/Demo (x)", "Demo.app/Contents/Frameworks/Kit.framework/Versions/Current -> A", "Demo.app/Contents/Info.plist"} {
+		if !slices.Contains(entries, want) {
+			t.Fatalf("missing %q in %q", want, entries)
+		}
+	}
+	if _, err := m.DeployApp(t.Context(), filepath.Join(app, "Contents/MacOS/Demo"), "hot"); err == nil {
+		t.Fatal("deployed a file that is not an .app bundle")
+	}
+}
+
+func TestMacOSCaptureFrame(t *testing.T) {
+	var frames atomic.Int32
+	bridge := macosGuest(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/version":
+			fmt.Fprint(w, `{"scale":2}`)
+		case "/frame":
+			frames.Add(1)
+			fmt.Fprint(w, `{"epoch":3,"format":"png","width":4,"height":4,"data":"aGk="}`)
+		case "/input":
+			var body struct{ Remote p.RemoteInputEvent }
+			json.NewDecoder(r.Body).Decode(&body)
+			if body.Remote.X != 50 || body.Remote.Y != 100 {
+				t.Errorf("remote input not converted to points: %+v", body.Remote)
+			}
+		}
+	})
+	m := NewMacOSGuestAdapter(bridge, "dev.demo")
+	m.Display = func(context.Context) ([]byte, int, int, error) { return []byte("png"), 8, 6, nil }
+	frame, err := m.CaptureFrame(t.Context(), 3)
+	if err != nil || frame.Width != 8 || frame.Scale != 2 || frames.Load() != 0 {
+		t.Fatal(frame, err)
+	}
+	m.Display = func(context.Context) ([]byte, int, int, error) { return nil, 0, 0, errors.ErrUnsupported }
+	if frame, err = m.CaptureFrame(t.Context(), 3); err != nil || string(frame.Data) != "hi" || frames.Load() != 1 {
+		t.Fatal(frame, err)
+	}
+	m.Display = func(context.Context) ([]byte, int, int, error) { return nil, 0, 0, errors.New("runner gone") }
+	if _, err = m.CaptureFrame(t.Context(), 3); err == nil {
+		t.Fatal("a failed host capture fell back silently")
+	}
+	if err := m.InjectRemoteInput(t.Context(), p.RemoteInputEvent{Kind: "tap", X: 100, Y: 200}); err != nil {
+		t.Fatal(err)
 	}
 }
 
