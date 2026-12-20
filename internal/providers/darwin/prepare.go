@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -46,6 +47,8 @@ type PreparedRecord struct {
 	TCC           []string  `json:"tcc"`
 	Verified      bool      `json:"verified"`
 	ClockSkewMS   int64     `json:"clock_skew_ms"`
+	// TimeZone is the host's time zone, which setup gave the guest.
+	TimeZone string `json:"time_zone,omitempty"`
 }
 
 // ReadPrepared returns the record of a template that clivm template
@@ -219,7 +222,8 @@ func PrepareMacOS(ctx context.Context, spec PrepareSpec) (report *PrepareReport,
 	ssh := &sshSession{host: ip, user: record.User, password: record.Password}
 	defer ssh.close()
 	say("Installing the guest helper over SSH at " + ip)
-	if err := installHelper(ctx, ssh, spec); err != nil {
+	record.TimeZone = hostTimeZone()
+	if err := installHelper(ctx, ssh, spec, record.TimeZone); err != nil {
 		return nil, fmt.Errorf("%w%s", err, diag("setup"))
 	}
 	var version struct {
@@ -334,12 +338,16 @@ func settleTemplate(ctx context.Context, runner *ProcessRunner, spec PrepareSpec
 		return "\n  screen: " + path
 	}
 	var reply barrierReply
+	// A barrier that answers a prompt is often not the one that settles:
+	// the prompt covered the canary. Keep what each one cleared.
+	var cleared []string
 	deadline := time.Now().Add(4 * time.Minute)
 	for {
 		call, cancel := context.WithTimeout(ctx, time.Minute)
 		reply = barrierReply{}
 		err = bridge.Call(call, "POST", "/barrier", apple.BarrierBody(), &reply)
 		cancel()
+		cleared = append(cleared, reply.ClearedPrompts...)
 		if err == nil && reply.settled() {
 			break
 		}
@@ -357,7 +365,6 @@ func settleTemplate(ctx context.Context, runner *ProcessRunner, spec PrepareSpec
 	if reply.FailureReason != "" {
 		return nil, fmt.Errorf("the template's first boot with its permissions: %s%s", reply.FailureReason, diag("settle"))
 	}
-	cleared := reply.ClearedPrompts
 	// Banners arrive a few seconds into the login session.
 	for range 5 {
 		time.Sleep(2 * time.Second)
@@ -640,7 +647,9 @@ func (s *sshSession) close() {
 	}
 }
 
-func installHelper(ctx context.Context, ssh *sshSession, spec PrepareSpec) error {
+// installHelper runs setup.sh in the guest, which installs the helper and
+// gives the guest the time zone zone, if it is not empty.
+func installHelper(ctx context.Context, ssh *sshSession, spec PrepareSpec, zone string) error {
 	const seed = "/tmp/clivm-seed"
 	if _, err := ssh.run(ctx, nil, "rm -rf "+seed+" && mkdir -m 700 "+seed); err != nil {
 		return err
@@ -663,7 +672,9 @@ func installHelper(ctx context.Context, ssh *sshSession, spec PrepareSpec) error
 	if _, err := ssh.run(ctx, []byte(ssh.password), "umask 077; cat > "+seed+"/password"); err != nil {
 		return err
 	}
-	out, err := ssh.run(ctx, []byte(ssh.password+"\n"), fmt.Sprintf("sudo -S -p '' /bin/sh %s/setup.sh %s %s; rc=$?; rm -rf %s; exit $rc", seed, seed, ssh.user, seed))
+	// hostTimeZone allows only letters, digits and _+-/, so the name
+	// needs no quoting.
+	out, err := ssh.run(ctx, []byte(ssh.password+"\n"), fmt.Sprintf("sudo -S -p '' /bin/sh %s/setup.sh %s %s %s; rc=$?; rm -rf %s; exit $rc", seed, seed, ssh.user, zone, seed))
 	if err != nil {
 		return fmt.Errorf("setup.sh failed: %w", err)
 	}
@@ -671,6 +682,26 @@ func installHelper(ctx context.Context, ssh *sshSession, spec PrepareSpec) error
 		return fmt.Errorf("setup.sh did not report the helper version: %s", strings.TrimSpace(out))
 	}
 	return nil
+}
+
+var zoneName = regexp.MustCompile(`^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$`)
+
+// hostTimeZone names the host's time zone, such as Asia/Singapore, from TZ
+// or /etc/localtime. It returns "" for a zone without such a name.
+func hostTimeZone() string {
+	zone := time.Local.String()
+	if zone == "Local" {
+		link, err := os.Readlink("/etc/localtime")
+		if err != nil {
+			return ""
+		}
+		_, zone, _ = strings.Cut(link, "zoneinfo/")
+	}
+	zone = strings.TrimPrefix(zone, ":")
+	if !zoneName.MatchString(zone) || strings.Contains(zone, "..") {
+		return ""
+	}
+	return zone
 }
 
 // callUntil retries a guest call until the helper answers.

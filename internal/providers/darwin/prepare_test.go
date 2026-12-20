@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLeaseIP(t *testing.T) {
@@ -133,5 +134,27 @@ func TestInstallBundleReusesFinishedInstall(t *testing.T) {
 	got, reused, err := installBundle(t.Context(), spec, say)
 	if err != nil || !reused || got != dir {
 		t.Fatal(got, reused, err)
+	}
+}
+
+func TestHostTimeZone(t *testing.T) {
+	for _, tc := range []struct{ tz, want string }{
+		{"Asia/Singapore", "Asia/Singapore"},
+		{":America/Los_Angeles", "America/Los_Angeles"},
+		{"Etc/GMT+8", "Etc/GMT+8"},
+		{"UTC", "UTC"},
+		{"../../etc/passwd", ""},
+		{"Asia/Singapore; reboot", ""},
+	} {
+		saved := time.Local
+		time.Local = time.FixedZone(tc.tz, 0)
+		got := hostTimeZone()
+		time.Local = saved
+		if got != tc.want {
+			t.Errorf("TZ %q: got %q, want %q", tc.tz, got, tc.want)
+		}
+	}
+	if zone := hostTimeZone(); zone != "" && !zoneName.MatchString(zone) {
+		t.Fatal(zone)
 	}
 }
