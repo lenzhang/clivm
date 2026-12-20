@@ -38,6 +38,8 @@ Session precedence is explicit ID or --session, CLIVM_SESSION, .clivm/current_se
   template prepare --target windows --source TEMPLATE --name NAME [--out DIR]
       (--app-id ID --executable PATH [--root DIR]... | --guest-json FILE)
       [--virtio-win ISO | --download] [--helper EXE] [--disk-size 64G]
+  template prepare --target macos --name NAME [--out DIR]
+      (--ipsw FILE | --download | --source BUNDLE) [--helper PATH] [--disk-size 64G]
   template warm [SESSION] --name SNAP [--template-dir DIR]
   snapshot save [SESSION] NAME [--description TEXT]
   snapshot list [--target OS] | snapshot inspect NAME | snapshot delete NAME

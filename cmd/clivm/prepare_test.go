@@ -56,6 +56,25 @@ func TestTemplatePrepareArguments(t *testing.T) {
 	}
 }
 
+func TestUseMacOSTemplateNote(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "macos")
+	t.Setenv("CLIVM_HOST_CONFIG", filepath.Join(dir, "host.json"))
+	t.Setenv("CLIVM_UNIXNU_TEMPLATE_DIR", "")
+	t.Setenv("CLIVM_MACOS_TEMPLATE_DIR", "")
+	if note := useMacOSTemplateNote(out); note != "clivmd has no macOS template yet. To use this one, run clivm setup --target macos --dir "+out {
+		t.Fatal(note)
+	}
+	t.Setenv("CLIVM_MACOS_TEMPLATE_DIR", filepath.Join(dir, "old"))
+	if note := useMacOSTemplateNote(out); !strings.Contains(note, "from "+filepath.Join(dir, "old")+".") {
+		t.Fatal(note)
+	}
+	t.Setenv("CLIVM_MACOS_TEMPLATE_DIR", out)
+	if note := useMacOSTemplateNote(out); note != "" {
+		t.Fatal(note)
+	}
+}
+
 // A prepared template names the setup command unless clivmd uses it already.
 func TestUseTemplateNote(t *testing.T) {
 	dir := t.TempDir()

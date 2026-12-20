@@ -114,11 +114,10 @@ func useMacOSTemplateNote(out string) string {
 	if current != "" && filepath.Clean(current) == out {
 		return ""
 	}
-	from := "no macOS template"
-	if current != "" {
-		from = current
+	if current == "" {
+		return "clivmd has no macOS template yet. To use this one, run clivm setup --target macos --dir " + out
 	}
-	return fmt.Sprintf("clivmd starts macOS sessions from %s. To use this template, run clivm setup --target macos --dir %s", from, out)
+	return fmt.Sprintf("clivmd starts macOS sessions from %s. To use this template, run clivm setup --target macos --dir %s", current, out)
 }
 
 // macTool finds a Swift tool: CLIVM_VZ_RUNNER for the runner, next to this
