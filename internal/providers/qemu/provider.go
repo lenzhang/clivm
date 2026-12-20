@@ -563,7 +563,7 @@ func (p *WindowsHVFProvider) VerifyRestoreBarrier(ctx context.Context, id string
 		r.ChannelOK = true
 		r.ClockSkewMS = guest - time.Now().UnixMilli()
 		if r.ClockSkewMS < -5000 || r.ClockSkewMS > 5000 {
-			return errors.New("guest clock skew exceeds five seconds")
+			return clockSkewError(r.ClockSkewMS)
 		}
 		if !state.graphics {
 			return p.barrierFailure(i, errors.New("graphics canary failed"), state, time.Since(start))

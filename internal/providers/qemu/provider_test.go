@@ -500,3 +500,18 @@ func TestLiveSnapshotResumesOnFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestClockSkewError(t *testing.T) {
+	for skew, want := range map[int64]string{
+		-28_801_000: "guest clock is 8h0m1s behind the host, more than the 5s limit. That is a time zone offset",
+		12_000:      "guest clock is 12s ahead of the host, more than the 5s limit",
+		-19_800_000: "5h30m0s behind the host, more than the 5s limit. That is a time zone offset",
+	} {
+		if got := clockSkewError(skew).Error(); !strings.Contains(got, want) {
+			t.Errorf("%d: %s", skew, got)
+		}
+	}
+	if got := clockSkewError(12_000).Error(); strings.Contains(got, "RealTimeIsUniversal") {
+		t.Error(got)
+	}
+}

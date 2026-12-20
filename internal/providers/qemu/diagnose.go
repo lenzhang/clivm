@@ -88,6 +88,21 @@ func TailFile(path string) string {
 	return strings.TrimSpace(strings.Join(lines, "\n"))
 }
 
+// clockSkewError explains a guest clock that differs from the host by more
+// than five seconds. A difference of whole hours is a time zone offset.
+func clockSkewError(skewMS int64) error {
+	skew := time.Duration(skewMS) * time.Millisecond
+	direction := "ahead of"
+	if skew < 0 {
+		direction, skew = "behind", -skew
+	}
+	msg := fmt.Sprintf("guest clock is %s %s the host, more than the 5s limit", skew.Round(time.Second), direction)
+	if hours := skew.Round(15 * time.Minute); hours >= 15*time.Minute && (skew-hours).Abs() < time.Minute {
+		msg += ". That is a time zone offset: Windows reads the UTC hardware clock as local time. Run setup.ps1 from this CLIVM version in the guest, or set HKLM\\SYSTEM\\CurrentControlSet\\Control\\TimeZoneInformation\\RealTimeIsUniversal to DWORD 1, then shut down"
+	}
+	return errors.New(msg)
+}
+
 // startupError keeps err wrapped and adds what QEMU and swtpm printed.
 func (p *WindowsHVFProvider) startupError(i *instance, err error) error {
 	var extra string
