@@ -306,10 +306,8 @@ func TestOpenHarmonyValidationAndTimeout(t *testing.T) {
 	if err = p.Start(ctx, h.InstanceID); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal(err)
 	}
-	select {
-	case <-i.done:
-	default:
-		t.Fatal("VM still running")
+	if i.cmd != nil || i.done != nil {
+		t.Fatal("VM still tracked after a failed start")
 	}
 	if err = os.Remove(filepath.Join(s.TemplateDir, "vendor.img")); err != nil {
 		t.Fatal(err)
@@ -345,6 +343,21 @@ func TestOpenHarmonyStartFailure(t *testing.T) {
 	}
 	if strings.Contains(msg, "early line 0\n") {
 		t.Error("kept the start of qemu.log instead of its end", msg)
+	}
+	// The failed instance can start again without Destroy, on its own port.
+	i := p.instances[s.InstanceID]
+	if i.cmd != nil || i.reservation == nil || i.reservation.Addr().String() != h.ControlEndpoint {
+		t.Fatal("failed start left the instance unusable")
+	}
+	t.Setenv("OHOS_QEMU_FAIL", "")
+	if err = p.Start(ctx, h.InstanceID); err != nil {
+		t.Fatal(err)
+	}
+	if hdc, err := p.HDC(h.InstanceID); err != nil || hdc.Target != h.ControlEndpoint {
+		t.Fatal(hdc, err)
+	}
+	if err = p.Start(ctx, h.InstanceID); err == nil {
+		t.Fatal("started twice")
 	}
 }
 

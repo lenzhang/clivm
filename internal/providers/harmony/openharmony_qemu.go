@@ -378,10 +378,14 @@ func (p *OpenHarmonyQEMUProvider) Start(ctx context.Context, id string) error {
 		return err
 	}
 	cmd.Stderr = log
-	i.reservation.Close()
+	if i.reservation != nil {
+		i.reservation.Close()
+		i.reservation = nil
+	}
 	err = cmd.Start()
 	log.Close()
 	if err != nil {
+		i.reserve()
 		i.mu.Unlock()
 		return err
 	}
@@ -404,14 +408,35 @@ func (p *OpenHarmonyQEMUProvider) Start(ctx context.Context, id string) error {
 			if waitErr != nil {
 				status = waitErr.Error()
 			}
-			return fmt.Errorf("QEMU exited before boot completed: %s%s", status, i.logTails())
+			err = fmt.Errorf("QEMU exited before boot completed: %s%s", status, i.logTails())
 		default:
 			cmd.Process.Kill()
 			<-done
-			return fmt.Errorf("OpenHarmony boot: %w%s", err, i.logTails())
+			err = fmt.Errorf("OpenHarmony boot: %w%s", err, i.logTails())
 		}
+		i.release()
+		return err
 	}
 	return nil
+}
+
+// release forgets a QEMU process that has exited, so Start can run again
+// without Destroy. Call it with i.mu held.
+func (i *ohosInstance) release() {
+	if i.qmp != nil {
+		i.qmp.Close()
+		i.qmp = nil
+	}
+	i.cmd, i.done = nil, nil
+	os.Remove(i.socket)
+	i.reserve()
+}
+
+// reserve holds the HDC forward port again until the next Start.
+func (i *ohosInstance) reserve() {
+	if l, err := net.Listen("tcp4", i.hdc.Target); err == nil {
+		i.reservation = l
+	}
 }
 
 // logTails returns the end of QEMU's stderr, where it prints a fatal error
@@ -451,6 +476,7 @@ func (i *ohosInstance) stopServer() {
 		i.server.Process.Kill()
 		i.server.Wait()
 		i.server = nil
+		i.hdc.Server = ""
 	}
 }
 
