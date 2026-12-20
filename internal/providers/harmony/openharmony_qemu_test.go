@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/color"
+	"image/draw"
 	"image/png"
 	"net"
 	"os"
@@ -111,7 +114,12 @@ func TestQMPHelper(t *testing.T) {
 		result := map[string]any{}
 		switch msg.Execute {
 		case "screendump":
-			if err := os.WriteFile(msg.Arguments["filename"], []byte("P6\n1 1\n255\n\x20\x0a\x23"), 0600); err != nil {
+			// Two different pixels, or the frame the test left in OHOS_FRAME.
+			frame := []byte("P6\n2 1\n255\n\x20\x0a\x23\x00\x00\x00")
+			if data, err := os.ReadFile(os.Getenv("OHOS_FRAME")); err == nil {
+				frame = data
+			}
+			if err := os.WriteFile(msg.Arguments["filename"], frame, 0600); err != nil {
 				t.Fatal(err)
 			}
 		case "query-status":
@@ -120,6 +128,49 @@ func TestQMPHelper(t *testing.T) {
 		enc.Encode(map[string]any{"id": msg.ID, "return": result})
 		if msg.Execute == "quit" {
 			return
+		}
+	}
+}
+
+// setFrame replaces the fake QEMU's next screendump atomically.
+func setFrame(t *testing.T, ppm string) {
+	path := os.Getenv("OHOS_FRAME")
+	if err := os.WriteFile(path+".new", []byte(ppm), 0600); err != nil {
+		t.Error(err)
+	}
+	if err := os.Rename(path+".new", path); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestFrameDetail(t *testing.T) {
+	encode := func(img image.Image) []byte {
+		var b bytes.Buffer
+		if err := png.Encode(&b, img); err != nil {
+			t.Fatal(err)
+		}
+		return b.Bytes()
+	}
+	black := image.NewRGBA(image.Rect(0, 0, 360, 720))
+	draw.Draw(black, black.Bounds(), image.NewUniform(color.Black), image.Point{}, draw.Src)
+	static := image.NewRGBA(black.Bounds())
+	draw.Draw(static, static.Bounds(), image.NewUniform(color.Black), image.Point{}, draw.Src)
+	static.Set(359, 719, color.RGBA{0x30, 0x30, 0x30, 0xff}) // a lone status bar pixel
+	gray := image.NewGray(image.Rect(0, 0, 4, 4))
+	for _, tc := range []struct {
+		name string
+		data []byte
+		want string
+	}{
+		{"static", encode(static), ""},
+		{"black", encode(black), "360x720 screen is a single color (#000000)"},
+		{"gray", encode(gray), "4x4 screen is a single color"},
+		{"garbage", []byte("P6\n1 1\n255\nABC"), "not a PNG"},
+		{"empty", nil, "not a PNG"},
+	} {
+		err := frameDetail(tc.data)
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: %v", tc.name, err)
 		}
 	}
 }
@@ -152,6 +203,7 @@ func ohosFixture(t *testing.T, kernel string) (OpenHarmonyQEMUConfig, providers.
 	t.Setenv("OHOS_READY", filepath.Join(dir, "ready"))
 	t.Setenv("OHOS_QMP_LOG", filepath.Join(dir, "monitor"))
 	t.Setenv("OHOS_HDC_LOG", filepath.Join(dir, "hdc.log"))
+	t.Setenv("OHOS_FRAME", filepath.Join(dir, "frame.ppm"))
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	write(filepath.Join(dir, "qemu-img"), `#!/bin/sh
 [ "$1 $2 $3 $4 $5 $6" = "create -f qcow2 -F raw -b" ] || exit 1
@@ -258,6 +310,18 @@ func TestOpenHarmonyQEMU(t *testing.T) {
 		}
 	}
 	verifyOHOS(t, p, h)
+	// A screen of one color fails the canary. One that is drawn while the
+	// barrier retries passes.
+	p.graphicsWait = 0
+	setFrame(t, "P6\n2 1\n255\n\x00\x00\x00\x00\x00\x00")
+	if r, err := p.VerifyRestoreBarrier(ctx, h.InstanceID); err == nil || r.GraphicsCanaryOK || !strings.Contains(r.FailureReason, "2x1 screen is a single color (#000000)") {
+		t.Fatal(r, err)
+	}
+	p.graphicsWait = 5 * time.Second
+	time.AfterFunc(700*time.Millisecond, func() { setFrame(t, "P6\n2 1\n255\n\x00\x00\x00\xff\xff\xff") })
+	if r, err := p.VerifyRestoreBarrier(ctx, h.InstanceID); err != nil || !r.GraphicsCanaryOK {
+		t.Fatal(r, err)
+	}
 	t.Setenv("OHOS_CLOCK", "1")
 	if r, err := p.VerifyRestoreBarrier(ctx, h.InstanceID); err == nil || r.FailureReason == "" {
 		t.Fatal("accepted stale guest clock")
@@ -268,7 +332,7 @@ func TestOpenHarmonyQEMU(t *testing.T) {
 	if _, err := os.Stat(h.WorkDir); !os.IsNotExist(err) || len(p.instances) != 0 {
 		t.Fatal("instance leaked")
 	}
-	if got := read(os.Getenv("OHOS_QMP_LOG")); got != "qmp_capabilities\nscreendump\nstop\ncont\nscreendump\nquit" {
+	if got := read(os.Getenv("OHOS_QMP_LOG")); !regexp.MustCompile(`^qmp_capabilities\nscreendump\nstop\ncont\nscreendump\nscreendump\n(screendump\n){2,}quit$`).MatchString(got) {
 		t.Fatal(got)
 	}
 	lines := strings.Split(read(os.Getenv("OHOS_HDC_LOG")), "\n")

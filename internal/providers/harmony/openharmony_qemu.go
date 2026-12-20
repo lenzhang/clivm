@@ -1,9 +1,12 @@
 package harmony
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"image/color"
+	"image/png"
 	"net"
 	"os"
 	"os/exec"
@@ -34,6 +37,9 @@ type OpenHarmonyQEMUProvider struct {
 	cfg       OpenHarmonyQEMUConfig
 	mu        sync.Mutex
 	instances map[string]*ohosInstance
+	// How long the barrier retries a screen of a single color, e.g. while
+	// the launcher draws its first frame after boot.
+	graphicsWait time.Duration
 }
 
 type ohosInstance struct {
@@ -70,7 +76,7 @@ func NewOpenHarmonyQEMUProvider(cfg OpenHarmonyQEMUConfig) *OpenHarmonyQEMUProvi
 	if cfg.BootTimeout == 0 {
 		cfg.BootTimeout = 3 * time.Minute
 	}
-	return &OpenHarmonyQEMUProvider{cfg: cfg, instances: make(map[string]*ohosInstance)}
+	return &OpenHarmonyQEMUProvider{cfg: cfg, instances: make(map[string]*ohosInstance), graphicsWait: 10 * time.Second}
 }
 
 // validate rejects sizes and limits that QEMU or the guest cannot use.
@@ -868,15 +874,58 @@ func (p *OpenHarmonyQEMUProvider) VerifyRestoreBarrier(ctx context.Context, id s
 		// A fresh param read traverses the loopback-only TCP guest forward.
 		r.NetworkResetOK = booted(ctx, h)
 		if r.NetworkResetOK {
-			var frame []byte
-			frame, err = p.ScreendumpPNG(ctx, id)
-			r.GraphicsCanaryOK = len(frame) > 0
+			err = p.graphicsCanary(ctx, id)
+			r.GraphicsCanaryOK = err == nil
 		}
 	}
 	if err == nil && (!r.NetworkResetOK || !r.GraphicsCanaryOK) {
 		err = errors.New("OpenHarmony network or graphics probe failed")
 	}
 	return r, err
+}
+
+// graphicsCanary requires a screendump that decodes and is not a single
+// color. A static launcher or lock screen passes.
+func (p *OpenHarmonyQEMUProvider) graphicsCanary(ctx context.Context, id string) error {
+	deadline := time.Now().Add(p.graphicsWait)
+	for {
+		frame, err := p.ScreendumpPNG(ctx, id)
+		if err != nil {
+			return fmt.Errorf("graphics canary: %w", err)
+		}
+		err = frameDetail(frame)
+		if err == nil || !time.Now().Before(deadline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return errors.Join(err, ctx.Err())
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
+// frameDetail rejects a frame that does not decode or has only one color.
+func frameDetail(data []byte) error {
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return fmt.Errorf("graphics canary: screendump is not a PNG: %w", err)
+	}
+	b := img.Bounds()
+	if b.Empty() {
+		return errors.New("graphics canary: empty screendump")
+	}
+	first := color.NRGBA64Model.Convert(img.At(b.Min.X, b.Min.Y))
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			if color.NRGBA64Model.Convert(img.At(x, y)) != first {
+				return nil
+			}
+		}
+	}
+	c := first.(color.NRGBA64)
+	return fmt.Errorf("graphics canary: the %dx%d screen is a single color (#%02x%02x%02x): the display may be off or nothing has been drawn",
+		b.Dx(), b.Dy(), c.R>>8, c.G>>8, c.B>>8)
 }
 
 func (p *OpenHarmonyQEMUProvider) Destroy(ctx context.Context, id string) error {
