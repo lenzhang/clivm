@@ -97,8 +97,9 @@ func (c *command) template() (any, error) {
 	meta := f.String("template-dir", "", "record snapshot in this template")
 	var prep prepareOptions
 	f.StringVar(&prep.virtio, "virtio-win", "", "prepare: virtio-win driver ISO")
-	f.BoolVar(&prep.download, "download", false, "prepare: download the virtio-win ISO to ~/.clivm/cache")
-	f.StringVar(&prep.helper, "helper", "", "prepare: ClivmWinHelper.exe (default: the template's provisioning folder, or a build from this checkout)")
+	f.BoolVar(&prep.download, "download", false, "prepare: download the virtio-win ISO, or for macOS the latest restore image, to ~/.clivm/cache")
+	f.StringVar(&prep.ipsw, "ipsw", "", "prepare: install macOS from this restore image")
+	f.StringVar(&prep.helper, "helper", "", "prepare: ClivmWinHelper.exe or clivm-macos-helper (default: an installed one, or a build from this checkout)")
 	f.StringVar(&prep.appID, "app-id", "", "prepare: app ID the guest helper serves")
 	f.StringVar(&prep.executable, "executable", "", `prepare: the app's executable in the guest, such as C:\App\App.exe`)
 	f.Func("root", "prepare: app state folder in the guest, such as %APPDATA%/App (repeatable)", func(v string) error {
@@ -154,11 +155,17 @@ func (c *command) template() (any, error) {
 			SourceImage: *source, FromISO: iso, FromIPSW: ipsw,
 		})
 	case "prepare":
-		if len(pos) != 1 || p.TargetOS(*target) != p.TargetWindows {
-			return nil, errors.New("expected template prepare --target windows --source TEMPLATE --name NAME")
-		}
 		prep.source, prep.name, prep.out = *source, *name, *out
-		return c.prepareWindows(prep, *dir)
+		switch {
+		case len(pos) == 1 && p.TargetOS(*target) == p.TargetWindows:
+			return c.prepareWindows(prep, *dir)
+		case len(pos) == 1 && p.TargetOS(*target) == p.TargetMacOS:
+			if prep.virtio != "" || prep.appID != "" || prep.executable != "" || prep.json != "" || len(prep.roots) > 0 {
+				return nil, errors.New("--virtio-win, --app-id, --executable, --root and --guest-json are for Windows. macOS sessions name the app with clivm up --app-id")
+			}
+			return c.prepareMacOS(prep)
+		}
+		return nil, errors.New("expected template prepare --target windows --source TEMPLATE --name NAME, or --target macos --name NAME (--ipsw FILE | --download | --source BUNDLE)")
 	case "warm":
 		if *name == "" {
 			return nil, errors.New("snapshot --name required")

@@ -39,7 +39,13 @@ func TestTemplatePrepareArguments(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"template", "prepare", "--target", "macos", "--source", "x", "--name", "y"}, "--target windows"},
+		{[]string{"template", "prepare", "--target", "linux", "--source", "x", "--name", "y"}, "--target windows"},
+		{[]string{"template", "prepare", "--target", "macos", "--source", "x", "--name", "y", "--out", root}, "is not a VZ macOS bundle"},
+		{[]string{"template", "prepare", "--target", "macos", "--name", "y", "--out", root}, "give one of --ipsw FILE, --download or --source BUNDLE"},
+		{[]string{"template", "prepare", "--target", "macos", "--ipsw", "x.ipsw", "--source", "b", "--name", "y", "--out", root}, "give one of"},
+		{[]string{"template", "prepare", "--target", "macos", "--ipsw", filepath.Join(root, "none.ipsw"), "--name", "y", "--out", root}, "is not a restore image file"},
+		{[]string{"template", "prepare", "--target", "macos", "--ipsw", "x.ipsw", "--name", "a/b", "--out", root}, "--name NAME"},
+		{[]string{"template", "prepare", "--target", "macos", "--download", "--app-id", "x", "--name", "y", "--out", root}, "are for Windows"},
 		{[]string{"template", "prepare", "--target", "windows", "--name", "y", "--out", root}, "--source TEMPLATE"},
 		{[]string{"template", "prepare", "--target", "windows", "--source", root, "--name", "y", "--out", root}, "is not a Windows template"},
 	} {

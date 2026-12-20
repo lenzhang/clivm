@@ -28,6 +28,7 @@ const virtioWinURL = "https://fedorapeople.org/groups/virt/virtio-win/direct-dow
 type prepareOptions struct {
 	source, name, out       string
 	virtio, helper          string
+	ipsw                    string
 	download                bool
 	appID, executable, json string
 	roots                   []string
