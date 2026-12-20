@@ -503,7 +503,7 @@ func probeUnixnuGuest(ctx context.Context, endpoint string) (providers.BarrierRe
 	}
 	// QMP can report running before the guest HTTP helper accepts connections.
 	// Retry transport errors within the provider's boot deadline only.
-	for {
+	for attempts := 1; ; attempts++ {
 		var report providers.BarrierReport
 		err := bridge.Call(ctx, "POST", "/barrier", nil, &report)
 		var transportErr *url.Error
@@ -512,7 +512,7 @@ func probeUnixnuGuest(ctx context.Context, endpoint string) (providers.BarrierRe
 		}
 		select {
 		case <-ctx.Done():
-			return providers.BarrierReport{}, errors.Join(ctx.Err(), err)
+			return providers.BarrierReport{}, errors.Join(ctx.Err(), &unixnu.GuestUnreachableError{Attempts: attempts, Err: err})
 		case <-time.After(250 * time.Millisecond):
 		}
 	}

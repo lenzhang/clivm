@@ -51,7 +51,21 @@ type TemplateBundle struct {
 // GuestProbe reconnects to the given loopback address, measures signed clock
 // skew, resets stale network sessions and checks two changing canary frames.
 // It must honor ctx, including while waiting for the guest helper to boot.
+// When the helper never answers, it should return a GuestUnreachableError.
 type GuestProbe func(ctx context.Context, address string) (providers.BarrierReport, error)
+
+// GuestUnreachableError reports a guest helper that did not accept a request
+// before the probe's context ended. Err is the last transport error.
+type GuestUnreachableError struct {
+	Attempts int
+	Err      error
+}
+
+func (e *GuestUnreachableError) Error() string {
+	return fmt.Sprintf("guest helper did not answer after %d attempts: %v", e.Attempts, e.Err)
+}
+
+func (e *GuestUnreachableError) Unwrap() error { return e.Err }
 
 type Config struct {
 	Backend                          Backend
@@ -71,6 +85,9 @@ type Config struct {
 	GuestProbe GuestProbe
 	Storage    storage.Driver
 	Starter    ProcessStarter
+	// DiagnosticsDir keeps the screendump of a guest that fails the restore
+	// barrier. It defaults to "diagnostics" beside the instance directories.
+	DiagnosticsDir string
 }
 
 func (c Config) useQCOW2(data, dir string) (bool, error) {

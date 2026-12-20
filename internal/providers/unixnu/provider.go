@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -24,6 +26,8 @@ type Provider struct {
 	cfg       Config
 	mu        sync.Mutex
 	instances map[string]*instance
+	// How long the restore barrier waits for the guest helper.
+	barrierWait time.Duration
 }
 
 type instance struct {
@@ -53,7 +57,7 @@ func NewProvider(cfg Config) *Provider {
 	if cfg.Starter == nil {
 		cfg.Starter = execStarter{}
 	}
-	return &Provider{cfg: cfg.defaults(), instances: make(map[string]*instance)}
+	return &Provider{cfg: cfg.defaults(), instances: make(map[string]*instance), barrierWait: 90 * time.Second}
 }
 
 func (*Provider) Name() string { return "unixnu-virt" }
@@ -514,31 +518,64 @@ func (p *Provider) VerifyRestoreBarrier(ctx context.Context, id string) (r provi
 		if i.paused || p.cfg.GuestProbe == nil {
 			return errors.New("restore requires a running guest and a guest probe")
 		}
-		ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(ctx, p.barrierWait)
 		defer cancel()
 		if p.cfg.Backend.qemu() {
 			if err := i.qmp(ctx, running); err != nil {
-				return err
+				if errors.Is(err, context.Canceled) {
+					return err
+				}
+				return p.barrierFailure(i, "QEMU did not report a running guest",
+					"a paused guest must be resumed first. guest-panicked or internal-error means the guest crashed: check the screen", err)
 			}
 		}
-		r, err = p.cfg.GuestProbe(ctx, loopback(i.paths.ControlPort))
-		if err != nil {
-			return err
+		endpoint := loopback(i.paths.ControlPort)
+		r, err = p.cfg.GuestProbe(ctx, endpoint)
+		var unreachable *GuestUnreachableError
+		switch {
+		case err != nil && errors.Is(ctx.Err(), context.Canceled):
+			return errors.Join(ctx.Err(), err)
+		case errors.As(err, &unreachable) || err != nil && ctx.Err() != nil:
+			last, attempts := err, 0
+			if unreachable != nil {
+				last, attempts = unreachable.Err, unreachable.Attempts
+			}
+			summary := fmt.Sprintf("guest helper did not answer on %s (guest TCP %d) within %s", endpoint, p.cfg.GuestHelperPort,
+				time.Since(start).Round(100*time.Millisecond))
+			if attempts > 0 {
+				summary += fmt.Sprintf(" after %d attempts", attempts)
+			}
+			cause := ctx.Err()
+			if cause == nil {
+				cause = err
+			}
+			if last != cause {
+				summary += fmt.Sprintf(", last error: %v", last)
+			}
+			return p.barrierFailure(i, summary, p.unreachableHint(endpoint, last), cause)
+		case err != nil:
+			return p.barrierFailure(i, fmt.Sprintf("guest helper on %s answered with an error", endpoint),
+				"the guest helper is running but could not complete the barrier. Check that it matches this CLIVM release", err)
 		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
+		var failed error
+		hint := "the guest helper reported the failure. Its log in the guest has details"
 		switch {
 		case r.FailureReason != "":
-			return errors.New(r.FailureReason)
+			failed = errors.New(r.FailureReason)
 		case !r.ChannelOK:
-			return errors.New("guest helper disconnected")
+			failed = errors.New("guest helper disconnected")
 		case r.ClockSkewMS < -1000 || r.ClockSkewMS > 1000:
-			return fmt.Errorf("guest clock skew %d ms", r.ClockSkewMS)
+			failed = fmt.Errorf("guest clock skew %d ms", r.ClockSkewMS)
+			hint = "the guest clock differs from the host by more than one second. Enable time sync in the guest"
 		case !r.NetworkResetOK:
-			return errors.New("guest network reset failed")
+			failed = errors.New("guest network reset failed")
 		case !r.GraphicsCanaryOK:
-			return errors.New("graphics canary did not change")
+			failed = errors.New("graphics canary did not change")
+			hint = "the helper saw no change between two canary frames. Check the screen and the display device (CLIVM_UNIXNU_GPU)"
+		}
+		if failed != nil {
+			return p.barrierFailure(i, fmt.Sprintf("guest helper on %s answered but the barrier failed", endpoint), hint, failed)
 		}
 		return i.alive()
 	})
@@ -546,6 +583,79 @@ func (p *Provider) VerifyRestoreBarrier(ctx context.Context, id string) (r provi
 		r.FailureReason = err.Error()
 	}
 	return
+}
+
+func (p *Provider) unreachableHint(endpoint string, last error) string {
+	switch {
+	case !p.cfg.Backend.qemu():
+		return fmt.Sprintf("crosvm has no user-mode network. The host network manager (CrosvmNet) must forward %s to guest TCP %d", endpoint, p.cfg.GuestHelperPort)
+	case refused(last):
+		return fmt.Sprintf("the guest network is up but nothing listens on TCP %d. Start the CLIVM guest helper at boot in the image", p.cfg.GuestHelperPort)
+	default:
+		return fmt.Sprintf("the guest never accepted the connection. Check the screen: the guest may be stuck in firmware or still booting, or its firewall drops TCP %d", p.cfg.GuestHelperPort)
+	}
+}
+
+// QEMU's user network accepts the host connection itself and closes it when
+// the guest resets the forwarded one.
+func refused(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED)
+}
+
+// barrierFailure adds the QEMU state, a screendump saved outside the instance
+// directory so it outlives the session, and a hint to a failed barrier step.
+// cause stays wrapped, so a timeout still matches context.DeadlineExceeded.
+func (p *Provider) barrierFailure(i *instance, summary, hint string, cause error) error {
+	var b strings.Builder
+	exited := i.alive()
+	switch {
+	case exited != nil:
+		fmt.Fprintf(&b, "\n  %v", exited)
+	case p.cfg.Backend.qemu():
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var frame []byte
+		err := i.qmp(ctx, func(c *qemu.QMPClient, ctx context.Context) error {
+			status, err := c.QueryStatus(ctx)
+			if err != nil {
+				return err
+			}
+			state := status.Status
+			if state == "" {
+				state = map[bool]string{true: "running", false: "stopped"}[status.Running]
+			}
+			fmt.Fprintf(&b, "\n  QEMU: %s", state)
+			frame, _, _, err = c.ScreendumpPNG(ctx, i.paths.WorkDir)
+			return err
+		})
+		if err != nil {
+			fmt.Fprintf(&b, "\n  QEMU monitor: %v", err)
+		}
+		if len(frame) > 0 {
+			if path, err := p.saveDiagnostic(i, frame); err != nil {
+				fmt.Fprintf(&b, "\n  screen not saved: %v", err)
+			} else {
+				fmt.Fprintf(&b, "\n  screen: %s", path)
+			}
+		}
+	default:
+		fmt.Fprintf(&b, "\n  screen: crosvm has no screendump. Its VNC server listens on 127.0.0.1:%d", i.paths.VNCPort)
+	}
+	fmt.Fprintf(&b, "\n  hint: %s", hint)
+	return fmt.Errorf("%s: %w%s", summary, cause, b.String())
+}
+
+func (p *Provider) saveDiagnostic(i *instance, png []byte) (string, error) {
+	dir := p.cfg.DiagnosticsDir
+	if dir == "" {
+		dir = filepath.Join(filepath.Dir(i.paths.WorkDir), "diagnostics")
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, filepath.Base(i.paths.WorkDir)+"-barrier.png")
+	return path, os.WriteFile(path, png, 0600)
 }
 
 func (p *Provider) Destroy(_ context.Context, id string) error {

@@ -1,11 +1,13 @@
 package unixnu
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/png"
 	"io"
 	"net"
 	"os"
@@ -19,6 +21,7 @@ import (
 
 	"clivm/internal/protocol"
 	"clivm/internal/providers"
+	"clivm/internal/providers/qemu"
 	"clivm/internal/storage"
 )
 
@@ -895,6 +898,67 @@ func TestStartupErrorsIncludeLog(t *testing.T) {
 			}
 			must(t, p.Destroy(t.Context(), h.InstanceID))
 			absent(t, h.WorkDir)
+		})
+	}
+}
+
+// A failed barrier names the step, the QEMU state, a screen saved beside the
+// instance directories and a hint, instead of a bare deadline error.
+func TestRestoreBarrierDiagnostics(t *testing.T) {
+	unreachable := func(ctx context.Context, _ string) (providers.BarrierReport, error) {
+		<-ctx.Done()
+		return providers.BarrierReport{}, errors.Join(ctx.Err(), &GuestUnreachableError{Attempts: 3, Err: io.EOF})
+	}
+	silent := func(ctx context.Context, _ string) (providers.BarrierReport, error) {
+		<-ctx.Done()
+		return providers.BarrierReport{}, ctx.Err()
+	}
+	blank := func(context.Context, string) (providers.BarrierReport, error) {
+		return providers.BarrierReport{ChannelOK: true, NetworkResetOK: true}, nil
+	}
+	for _, tc := range []struct {
+		name     string
+		probe    GuestProbe
+		pause    bool
+		deadline bool
+		want     []string
+	}{
+		{"refused", unreachable, false, true, []string{"guest helper did not answer on 127.0.0.1:", "(guest TCP 7733) within", "after 3 attempts, last error: EOF: context deadline exceeded\n", "nothing listens on TCP 7733"}},
+		{"silent", silent, false, true, []string{"guest helper did not answer on", "within 300ms: context deadline exceeded\n", "stuck in firmware"}},
+		{"canary", blank, false, false, []string{"answered but the barrier failed: graphics canary did not change\n", "CLIVM_UNIXNU_GPU"}},
+		{"stopped", healthy, true, false, []string{"QEMU did not report a running guest: guest not running", "QEMU: stopped", "guest-panicked"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := template(t)
+			p := NewProvider(Config{Backend: BackendQEMUHVF, Starter: &mockStarter{}, GuestProbe: tc.probe})
+			p.barrierWait = 300 * time.Millisecond
+			h, err := p.Create(t.Context(), s)
+			must(t, err)
+			defer p.Destroy(t.Context(), h.InstanceID)
+			must(t, p.Start(t.Context(), h.InstanceID))
+			if tc.pause {
+				// Stop the guest behind the provider's back, as a crash would.
+				must(t, p.instances[h.InstanceID].qmp(t.Context(), (*qemu.QMPClient).Stop))
+			}
+			r, err := p.VerifyRestoreBarrier(t.Context(), h.InstanceID)
+			if err == nil || r.FailureReason != err.Error() || errors.Is(err, context.DeadlineExceeded) != tc.deadline {
+				t.Fatal(r, err)
+			}
+			screen := filepath.Join(s.WorkDir, "diagnostics", filepath.Base(h.WorkDir)+"-barrier.png")
+			want := append(tc.want, "screen: "+screen, "hint: ")
+			if !tc.pause {
+				want = append(want, "QEMU: running")
+			}
+			for _, w := range want {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("missing %q in %v", w, err)
+				}
+			}
+			data, err := os.ReadFile(screen)
+			must(t, err)
+			if _, err := png.Decode(bytes.NewReader(data)); err != nil {
+				t.Fatal(err)
+			}
 		})
 	}
 }

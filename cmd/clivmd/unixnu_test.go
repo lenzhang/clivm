@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -43,6 +44,25 @@ func TestUnixnuGuestSocket(t *testing.T) {
 	report, err := probeUnixnuGuest(ctx, ln.Addr().String())
 	if err != nil || !report.ChannelOK {
 		t.Fatalf("Unix guest barrier: %+v, %v", report, err)
+	}
+}
+
+// A helper that never answers is reported as unreachable with its last
+// transport error, so the provider can name the stalled barrier step.
+func TestUnixnuGuestUnreachable(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 600*time.Millisecond)
+	defer cancel()
+	_, err = probeUnixnuGuest(ctx, addr)
+	var unreachable *unixnu.GuestUnreachableError
+	if !errors.As(err, &unreachable) || unreachable.Attempts < 2 || !errors.Is(err, context.DeadlineExceeded) ||
+		!strings.Contains(unreachable.Err.Error(), "connection refused") {
+		t.Fatalf("%#v %v", unreachable, err)
 	}
 }
 
