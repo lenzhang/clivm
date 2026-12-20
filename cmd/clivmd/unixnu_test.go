@@ -261,9 +261,26 @@ func TestStorageTiers(t *testing.T) {
 	t.Setenv("CLIVM_EPHEMERAL_DIR", work)
 	t.Setenv("CLIVM_UNIXNU_TEMPLATE_DIR", "")
 	t.Setenv("CLIVM_UNIXNU_OVERLAY_MODE", "qcow2")
+	for _, key := range []string{"CLIVM_UNIXNU_GPU", "CLIVM_UNIXNU_RESOLUTION", "CLIVM_UNIXNU_EXTRA_ARGS"} {
+		t.Setenv(key, "")
+	}
 	cfg := unixnuConfigFromEnv()
-	if cfg.TemplateDir != base || cfg.OverlayMode != "qcow2" {
+	if cfg.TemplateDir != base || cfg.OverlayMode != "qcow2" || cfg.GPU != "" || cfg.Resolution != "" || cfg.ExtraArgs != nil {
 		t.Fatal(cfg)
+	}
+	t.Setenv("CLIVM_UNIXNU_GPU", " Virtio-GPU ")
+	t.Setenv("CLIVM_UNIXNU_RESOLUTION", "1280x800")
+	t.Setenv("CLIVM_UNIXNU_EXTRA_ARGS", `-device 'usb-storage,drive=iso' -drive "if=none,id=iso,file=/My Disk/tools.iso"`)
+	if c := unixnuConfigFromEnv(); c.GPU != "virtio-gpu" || c.Resolution != "1280x800" ||
+		!slices.Equal(c.ExtraArgs, []string{"-device", "usb-storage,drive=iso", "-drive", "if=none,id=iso,file=/My Disk/tools.iso"}) {
+		t.Fatal(c)
+	}
+	t.Setenv("CLIVM_UNIXNU_EXTRA_ARGS", `-drive "unterminated`)
+	if c := unixnuConfigFromEnv(); c.ExtraArgs != nil {
+		t.Fatal(c.ExtraArgs)
+	}
+	for _, key := range []string{"CLIVM_UNIXNU_GPU", "CLIVM_UNIXNU_RESOLUTION", "CLIVM_UNIXNU_EXTRA_ARGS"} {
+		t.Setenv(key, "")
 	}
 	t.Setenv("CLIVM_QEMU_TEMPLATE_DIR", "")
 	t.Setenv("CLIVM_QEMU_KERNEL", "")

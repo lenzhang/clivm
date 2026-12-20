@@ -453,14 +453,26 @@ func unixnuConfigFromEnv() unixnu.Config {
 	}
 	cpus, _ := strconv.Atoi(strings.TrimSpace(os.Getenv("CLIVM_UNIXNU_CPUS")))
 	memory, _ := strconv.Atoi(strings.TrimSpace(os.Getenv("CLIVM_UNIXNU_MEMORY_MIB")))
-	return unixnu.Config{
+	cfg := unixnu.Config{
 		TemplateDir: dir,
 		OverlayMode: strings.TrimSpace(os.Getenv("CLIVM_UNIXNU_OVERLAY_MODE")),
 		Backend:     unixnu.Backend(strings.TrimSpace(os.Getenv("CLIVM_UNIXNU_BACKEND"))),
 		CPUs:        cpus,
 		MemoryMiB:   memory,
 		EnableKSM:   strings.TrimSpace(os.Getenv("CLIVM_UNIXNU_KSM")) == "1",
+		// Create rejects an unknown GPU, a malformed resolution and extra
+		// options that open a window or replace the managed endpoints.
+		GPU:        strings.ToLower(strings.TrimSpace(os.Getenv("CLIVM_UNIXNU_GPU"))),
+		Resolution: strings.TrimSpace(os.Getenv("CLIVM_UNIXNU_RESOLUTION")),
 	}
+	if extra := os.Getenv("CLIVM_UNIXNU_EXTRA_ARGS"); strings.TrimSpace(extra) != "" {
+		args, err := qemu.SplitArgs(extra)
+		if err != nil {
+			log.Printf("Ignoring CLIVM_UNIXNU_EXTRA_ARGS: %v", err)
+		}
+		cfg.ExtraArgs = args
+	}
+	return cfg
 }
 
 // Adapt the provider's handle to the device and App Bridge factory contracts.

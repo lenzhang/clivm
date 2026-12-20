@@ -85,6 +85,12 @@ type Config struct {
 	GuestProbe GuestProbe
 	Storage    storage.Driver
 	Starter    ProcessStarter
+	// Resolution, as WIDTHxHEIGHT, sets the QEMU virtio-gpu preferred mode
+	// or the crosvm ramfb (simplefb) size, 1920x1080 by default.
+	Resolution string
+	// ExtraArgs are appended to the QEMU command line. Options that open a
+	// window or replace the managed VNC and QMP endpoints are rejected.
+	ExtraArgs []string
 	// DiagnosticsDir keeps the screendump of a guest that fails the restore
 	// barrier. It defaults to "diagnostics" beside the instance directories.
 	DiagnosticsDir string

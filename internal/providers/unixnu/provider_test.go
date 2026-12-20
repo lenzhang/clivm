@@ -97,6 +97,14 @@ func TestBuildQEMUArgs(t *testing.T) {
 	if !slices.Contains(a, "ramfb") || !strings.HasSuffix(values(a, "-drive")[1], "readonly=on,file.locking=off,file=/base/os,,readonly=off") {
 		t.Fatal(a)
 	}
+	extra := []string{"-drive", "if=none,id=iso,media=cdrom,file=/My Disk/tools.iso", "-device", "usb-storage,drive=iso"}
+	a, err = BuildQEMUArgs(Config{Backend: BackendQEMUHVF, Resolution: "1280X800", ExtraArgs: extra}, x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(a, "virtio-gpu-pci,xres=1280,yres=800") || !slices.Equal(a[len(a)-len(extra):], extra) {
+		t.Fatal(a)
+	}
 }
 
 func TestBuildCrosvmArgs(t *testing.T) {
@@ -134,6 +142,12 @@ func TestBuildCrosvmArgs(t *testing.T) {
 	if err != nil || slices.Contains(a, "--cpu-affinity") || !slices.Contains(a, "--hugepages") || !slices.Contains(a, "--simplefb") {
 		t.Fatal(a, err)
 	}
+	expect(t, a, "--simplefb", "width=1920,height=1080")
+	a, err = BuildCrosvmArgs(Config{Backend: BackendCrosvmKVM, GPU: "ramfb", Resolution: "1280x800"}, x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, a, "--simplefb", "width=1280,height=800")
 }
 
 func TestInvalidArgs(t *testing.T) {
@@ -141,6 +155,25 @@ func TestInvalidArgs(t *testing.T) {
 		{Backend: BackendQEMUKVM, GPU: "bad"}, {Backend: BackendQEMUHVF, CPUs: -1}, {Backend: BackendQEMUHVF, GPU: "droidvm-gpu"}} {
 		if _, err := BuildQEMUArgs(c, paths()); err == nil {
 			t.Fatal(c)
+		}
+	}
+	for name, c := range map[string]Config{
+		"ramfb resolution":  {Backend: BackendQEMUHVF, GPU: "ramfb", Resolution: "1280x800"},
+		"bad resolution":    {Backend: BackendQEMUHVF, Resolution: "1280"},
+		"tiny resolution":   {Backend: BackendQEMUHVF, Resolution: "10x10"},
+		"crosvm virtio-gpu": {Backend: BackendCrosvmKVM, Resolution: "1280x800"},
+		"crosvm extra":      {Backend: BackendCrosvmKVM, ExtraArgs: []string{"--gpu", "x"}},
+		"window":            {Backend: BackendQEMUHVF, ExtraArgs: []string{"-display", "cocoa"}},
+		"monitor":           {Backend: BackendQEMUHVF, ExtraArgs: []string{"--monitor=stdio"}},
+		"qmp":               {Backend: BackendQEMUHVF, ExtraArgs: []string{"-qmp", "tcp:0.0.0.0:4444"}},
+		"vnc":               {Backend: BackendQEMUKVM, ExtraArgs: []string{"-vnc", ":0"}},
+	} {
+		build := BuildQEMUArgs
+		if !c.Backend.qemu() {
+			build = BuildCrosvmArgs
+		}
+		if a, err := build(c, paths()); err == nil {
+			t.Errorf("%s: accepted %q", name, a)
 		}
 	}
 	// DroidVM's crosvm accepts its own GPU name.
