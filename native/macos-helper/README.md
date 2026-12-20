@@ -52,7 +52,7 @@ or a session not on the console.
 | `GET /tree?pid=N` | The app's Accessibility tree, with `focused_window` |
 | `GET /frontmost` | The frontmost app's PID, bundle ID and name |
 | `POST /input` | `{"action": ActionRequest}` or `{"remote": RemoteInputEvent}`, in points |
-| `POST /launch`, `POST /stop` | `{"app_id": ID}` |
+| `POST /launch`, `POST /stop` | `{"app_id": ID}`. Launch waits up to 5 s for a regular app's first window |
 | `GET /proc?app_id=ID` | The app's process group |
 | `POST /deploy` | A tar stream of one `.app`, with `X-Clivm-App-Id` and `X-Clivm-Mode` headers. JSON `{"app_id", "artifact_path", "mode"}` installs a bundle that is already in the guest, or restarts the installed app when the path is empty |
 | `POST /reset` | `{"scope": "process"\|"app-data", "app_id": ID}` stops the app and, for app-data, deletes its containers, preferences, caches and saved state. The host starts it again |

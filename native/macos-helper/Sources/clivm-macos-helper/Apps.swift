@@ -8,10 +8,22 @@ final class AppState {
     static let shared = AppState()
     private let lock = NSLock()
     private var current = ""
+    private var installed: [String: URL] = [:]
 
     var appID: String {
         get { lock.lock(); defer { lock.unlock() }; return current }
         set { lock.lock(); current = newValue; lock.unlock() }
+    }
+
+    /// Where this helper installed each app. Launch Services can take a
+    /// moment to learn a new bundle, longer while the guest is busy.
+    func installed(_ id: String) -> URL? {
+        lock.lock(); defer { lock.unlock() }
+        return installed[id]
+    }
+
+    func setInstalled(_ id: String, at url: URL) {
+        lock.lock(); installed[id] = url; lock.unlock()
     }
 
     func resolve(_ id: String?) throws -> String {
@@ -44,7 +56,10 @@ func run(_ path: String, _ arguments: [String]) throws -> String {
 }
 
 func applicationURL(_ id: String) -> URL? {
-    NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)
+    if let url = AppState.shared.installed(id), FileManager.default.fileExists(atPath: url.path) {
+        return url
+    }
+    return NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)
 }
 
 func running(_ id: String) -> [NSRunningApplication] {
@@ -65,6 +80,14 @@ func launch(_ id: String) throws -> pid_t {
         usleep(100_000)
     }
     _ = onMain { app.activate() }
+    // A regular app's first window comes a moment after it finishes
+    // launching. Actions sent before then find nothing, so wait a little.
+    if app.activationPolicy == .regular, AXIsProcessTrusted() {
+        let element = AXUIElementCreateApplication(app.processIdentifier)
+        for _ in 0..<50 where (attribute(element, kAXWindowsAttribute) as? [AXUIElement] ?? []).isEmpty {
+            usleep(100_000)
+        }
+    }
     Events.shared.add("proc", "launched \(id) (pid \(app.processIdentifier))", fields: ["pid": "\(app.processIdentifier)"])
     return app.processIdentifier
 }
@@ -207,6 +230,7 @@ func deploy(_ request: HTTPRequest) throws -> [String: Any] {
     _ = try? run("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister",
                  ["-f", "-R", "-trusted", destination.path])
     AppState.shared.appID = bundleID
+    AppState.shared.setInstalled(bundleID, at: destination)
     let pid = try launch(bundleID)
     return [
         "app_id": bundleID, "build_id": info["CFBundleVersion"] as? String ?? "", "pid": pid, "replaced": replaced,
