@@ -445,6 +445,8 @@ func TestMacOSInspectRunningApp(t *testing.T) {
 			json.NewEncoder(w).Encode(root)
 		case "GET /frontmost":
 			fmt.Fprint(w, `{"pid":42,"app_id":"dev.demo","name":"Demo"}`)
+		case "GET /version":
+			fmt.Fprint(w, `{"scale":1}`)
 		default:
 			t.Errorf("unexpected guest request %s %s", r.Method, r.RequestURI)
 			http.NotFound(w, r)
@@ -525,6 +527,8 @@ func TestMacOSPerformAction(t *testing.T) {
 			fmt.Fprint(w, `{"ok":true}`)
 		case "/launch":
 			fmt.Fprint(w, `{"pid":43}`)
+		case "/version":
+			fmt.Fprint(w, `{"scale":1}`)
 		default:
 			t.Errorf("unexpected %s", r.URL.Path)
 		}
@@ -832,5 +836,62 @@ func TestMacOSPerformActionAfterUnrelatedChange(t *testing.T) {
 	reads.Store(0)
 	if s := tap(); s != p.ExecStaleRef {
 		t.Fatal(s)
+	}
+}
+
+// On a 2x display the tree reports bounds in frame pixels, like the
+// screenshot, and the guest gets taps in points.
+func TestMacOSRetinaCoordinates(t *testing.T) {
+	button := AXNode{Role: "AXButton", Title: "Go", Enabled: true, Identifier: "go"}
+	button.Position.X, button.Position.Y = 100, 20
+	button.Size.Width, button.Size.Height = 40, 20
+	inputs := make(chan map[string]any, 4)
+	bridge := macosGuest(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/proc":
+			fmt.Fprint(w, `{"app_id":"dev.demo","members":[{"role":"main","pid":42,"running":true}]}`)
+		case "/tree":
+			json.NewEncoder(w).Encode(AXNode{Role: "AXWindow", Title: "Demo", Children: []AXNode{button}})
+		case "/frontmost":
+			fmt.Fprint(w, `{"pid":42,"app_id":"dev.demo","name":"Demo"}`)
+		case "/version":
+			fmt.Fprint(w, `{"scale":2}`)
+		case "/input":
+			var body map[string]any
+			json.NewDecoder(r.Body).Decode(&body)
+			inputs <- body
+			fmt.Fprint(w, `{"ok":true}`)
+		}
+	})
+	m := NewMacOSGuestAdapter(bridge, "dev.demo")
+	s, err := m.InspectUI(t.Context(), 1, p.UIQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b p.Rect
+	for _, n := range s.Nodes {
+		if n.TestID == "go" {
+			b = n.Bounds
+		}
+	}
+	if b != (p.Rect{X: 200, Y: 40, W: 80, H: 40}) {
+		t.Fatal(b)
+	}
+	from := func() string {
+		body := <-inputs
+		f := body["action"].(map[string]any)["from"].(map[string]any)
+		return fmt.Sprintf("%v,%v", f["x"], f["y"])
+	}
+	for _, r := range []p.ActionRequest{
+		{Kind: p.ActionTap, Target: p.Selector{TestID: "go"}},
+		{Kind: p.ActionTap, From: &p.Rect{X: 240, Y: 60}},
+	} {
+		rep, err := m.PerformAction(t.Context(), 1, r)
+		if err != nil || rep.Status != p.ExecApplied {
+			t.Fatal(rep, err)
+		}
+		if got := from(); got != "120,30" {
+			t.Fatal(got)
+		}
 	}
 }

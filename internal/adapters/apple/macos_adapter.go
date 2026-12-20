@@ -11,6 +11,7 @@ import (
 	"image/png"
 	"io"
 	"io/fs"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -262,7 +263,7 @@ func (m *MacOSGuestAdapter) inspect(ctx context.Context, epoch uint64, q p.UIQue
 		m.hash, m.epoch = hash, epoch
 	}
 	s := &p.UISnapshot{Epoch: epoch, Revision: m.revision, FocusedWindow: firstText(root.FocusedWindow, root.Title)}
-	nodes := flattenAX(root, q, s, m.refBase)
+	nodes := flattenAX(root, q, s, m.refBase, m.displayScale(ctx))
 	m.refEnd = m.refBase + uint64(s.TotalNodes)
 	var front struct {
 		PID   int    `json:"pid"`
@@ -300,7 +301,11 @@ var interactiveRoles = map[string]bool{
 	"AXStepper": true, "AXDateField": true, "AXSegmentedControl": true, "AXDockItem": true,
 }
 
-func axUINode(n AXNode, ref string, rev uint64) p.UINode {
+func axUINode(n AXNode, ref string, rev uint64, scale float64) p.UINode {
+	if scale <= 0 {
+		scale = 1
+	}
+	px := func(v float64) int { return int(math.Round(v * scale)) }
 	val := ""
 	if n.Value != nil {
 		val = fmt.Sprint(n.Value)
@@ -313,7 +318,7 @@ func axUINode(n AXNode, ref string, rev uint64) p.UINode {
 		Name:            firstText(n.Title, n.Description, n.Placeholder),
 		Value:           val,
 		TestID:          n.Identifier,
-		Bounds:          p.Rect{X: int(n.Position.X), Y: int(n.Position.Y), W: int(n.Size.Width), H: int(n.Size.Height)},
+		Bounds:          p.Rect{X: px(n.Position.X), Y: px(n.Position.Y), W: px(n.Size.Width), H: px(n.Size.Height)},
 		Enabled:         n.Enabled,
 		Focused:         n.Focused,
 		Interactive:     n.Enabled && (interactiveRoles[n.Role] || interactiveRoles[n.Subrole]),
@@ -327,7 +332,9 @@ type flatNode struct {
 	ancestors []string
 }
 
-func flattenAX(root AXNode, q p.UIQuery, s *p.UISnapshot, base uint64) []flatNode {
+// flattenAX lists the tree in full-tree order. Bounds come in points and
+// leave in frame pixels, the space of screenshots and coordinate actions.
+func flattenAX(root AXNode, q p.UIQuery, s *p.UISnapshot, base uint64, scale float64) []flatNode {
 	const tokensPerNode = 32
 	find := strings.ToLower(q.FindText)
 	matches := func(n p.UINode) bool {
@@ -341,7 +348,7 @@ func flattenAX(root AXNode, q p.UIQuery, s *p.UISnapshot, base uint64) []flatNod
 		s.TotalNodes++
 		ref := "@e" + strconv.FormatUint(base+uint64(s.TotalNodes), 10)
 		within = within || ref == q.WithinRef
-		node := axUINode(n, ref, s.Revision)
+		node := axUINode(n, ref, s.Revision, scale)
 		all = append(all, flatNode{node, ancestors})
 		if within && !s.Truncated {
 			if (!q.Interactive || node.Interactive) && matches(node) {
@@ -492,6 +499,17 @@ func (m *MacOSGuestAdapter) PerformAction(ctx context.Context, epoch uint64, r p
 	default:
 		return rep, errors.ErrUnsupported
 	}
+	// Coordinates arrive in frame pixels. The guest takes points.
+	if scale := m.displayScale(ctx); scale > 1 {
+		points := func(px *p.Rect) *p.Rect {
+			if px == nil {
+				return nil
+			}
+			at := func(v int) int { return int(math.Round(float64(v) / scale)) }
+			return &p.Rect{X: at(px.X), Y: at(px.Y), W: at(px.W), H: at(px.H)}
+		}
+		r.From, r.To = points(r.From), points(r.To)
+	}
 	var applied struct {
 		InputMethod p.InputMethod `json:"input_method"`
 	}
@@ -512,8 +530,8 @@ func (m *MacOSGuestAdapter) PerformAction(ctx context.Context, epoch uint64, r p
 	return rep, nil
 }
 
-// displayScale is the guest's backing scale: frames are in pixels, input
-// and the UI tree in points.
+// displayScale is the guest's backing scale: frames are in pixels, the
+// guest's input and accessibility tree in points.
 func (m *MacOSGuestAdapter) displayScale(ctx context.Context) float64 {
 	m.state.Lock()
 	scale := m.scale
