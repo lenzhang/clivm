@@ -363,6 +363,7 @@ func TestOpenHarmonyValidationAndTimeout(t *testing.T) {
 		"width":   func(c *OpenHarmonyQEMUConfig) { c.Width = 100 },
 		"height":  func(c *OpenHarmonyQEMUConfig) { c.Height = -720 },
 		"cpus":    func(c *OpenHarmonyQEMUConfig) { c.CPUs = -1 },
+		"one cpu": func(c *OpenHarmonyQEMUConfig) { c.CPUs = 1 },
 		"memory":  func(c *OpenHarmonyQEMUConfig) { c.MemoryMiB = 512 },
 		"timeout": func(c *OpenHarmonyQEMUConfig) { c.BootTimeout = -time.Second },
 	} {

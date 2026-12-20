@@ -72,7 +72,7 @@ window or replace an endpoint CLIVM manages are rejected.
 | Android | `CLIVM_ANDROID_GPU` sets the emulator `-gpu` mode (default `swiftshader_indirect`). `CLIVM_ANDROID_EMULATOR_ARGS` adds emulator options, such as `-memory 4096`. |
 | Windows | `CLIVM_QEMU_DISPLAY`, `CLIVM_QEMU_RESOLUTION`, `CLIVM_QEMU_DISK_BUS` and `CLIVM_QEMU_EXTRA_ARGS`. |
 | macOS, UniXNU | `CLIVM_UNIXNU_GPU` (`virtio-gpu`, `ramfb`, or `droidvm-gpu` with crosvm), `CLIVM_UNIXNU_RESOLUTION` and, with QEMU, `CLIVM_UNIXNU_EXTRA_ARGS`. |
-| OpenHarmony | `CLIVM_OPENHARMONY_RESOLUTION` (default 360x720), `CLIVM_OPENHARMONY_CPUS`, `CLIVM_OPENHARMONY_MEMORY_MIB` (default 4096) and `CLIVM_OPENHARMONY_BOOT_TIMEOUT` (default 3m; TCG emulation may need 10m). |
+| OpenHarmony | `CLIVM_OPENHARMONY_RESOLUTION` (default 360x720), `CLIVM_OPENHARMONY_CPUS` (at least 2), `CLIVM_OPENHARMONY_MEMORY_MIB` (default 4096) and `CLIVM_OPENHARMONY_BOOT_TIMEOUT` (default 3m; TCG emulation may need 10m). |
 
 Extra-argument variables are split like a shell command line, with quotes
 and backslashes but no expansion. clivmd starts macOS guests from UniXNU

@@ -65,7 +65,7 @@ func NewOpenHarmonyQEMUProvider(cfg OpenHarmonyQEMUConfig) *OpenHarmonyQEMUProvi
 		cfg.Height = 720
 	}
 	if cfg.CPUs == 0 {
-		cfg.CPUs = min(runtime.NumCPU(), 6)
+		cfg.CPUs = min(max(runtime.NumCPU(), 2), 6)
 	}
 	if cfg.MemoryMiB == 0 {
 		cfg.MemoryMiB = 4096
@@ -84,8 +84,10 @@ func (c OpenHarmonyQEMUConfig) validate() error {
 	if _, _, err := qemu.ParseResolution(fmt.Sprintf("%dx%d", c.Width, c.Height)); err != nil {
 		return fmt.Errorf("OpenHarmony display: %w", err)
 	}
-	if c.CPUs < 1 || c.CPUs > 256 {
-		return fmt.Errorf("invalid OpenHarmony CPU count %d: expected 1 to 256", c.CPUs)
+	// With one vCPU the window manager never becomes ready, so the guest
+	// does not finish booting however long it is given.
+	if c.CPUs < 2 || c.CPUs > 256 {
+		return fmt.Errorf("invalid OpenHarmony CPU count %d: expected 2 to 256, as the guest does not finish booting on one", c.CPUs)
 	}
 	if c.MemoryMiB < 1024 {
 		return fmt.Errorf("OpenHarmony needs at least 1024 MiB of memory, not %d", c.MemoryMiB)
