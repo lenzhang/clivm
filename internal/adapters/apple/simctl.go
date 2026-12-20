@@ -30,17 +30,36 @@ func (run Runner) command(ctx context.Context, bin string, args ...string) ([]by
 	if run != nil {
 		return run(ctx, bin, args...)
 	}
+	start := time.Now()
 	cmd := exec.CommandContext(ctx, bin, args...)
+	// A child that inherits stdout must not delay the error after a kill.
+	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
+	if err == nil {
+		return out, nil
+	}
+	var stderr string
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
-		return nil, fmt.Errorf("%s: %w: %s", bin, err, exit.Stderr)
+		out, stderr = nil, strings.TrimSpace(string(exit.Stderr))
 	}
-	return out, err
+	// Report the expired context rather than "signal: killed".
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		err = fmt.Errorf("killed after %s: %w", time.Since(start).Round(100*time.Millisecond), ctxErr)
+	}
+	if stderr != "" {
+		return out, fmt.Errorf("%s: %w: %s", bin, err, stderr)
+	}
+	return out, fmt.Errorf("%s: %w", bin, err)
 }
 
+// Simctl errors start with the subcommand, such as "simctl bootstatus: ".
 func (run Runner) Simctl(ctx context.Context, args ...string) ([]byte, error) {
-	return run.command(ctx, "xcrun", append([]string{"simctl"}, args...)...)
+	out, err := run.command(ctx, "xcrun", append([]string{"simctl"}, args...)...)
+	if err != nil && len(args) > 0 {
+		err = fmt.Errorf("simctl %s: %w", args[0], err)
+	}
+	return out, err
 }
 
 type Simulator struct {
