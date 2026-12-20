@@ -855,3 +855,46 @@ func TestSnapshotRestore(t *testing.T) {
 		}
 	}
 }
+
+// Startup failures name the step and keep the end of runtime.log, which
+// Destroy removes together with the instance.
+func TestStartupErrorsIncludeLog(t *testing.T) {
+	for _, tc := range []struct {
+		name, script string
+		timeout      time.Duration
+		want         []string
+	}{
+		{"exit", `echo "qemu-system-aarch64: -device droidvm-gpu: 'droidvm-gpu' is not a valid device model name" >&2; exit 1`, 10 * time.Second,
+			[]string{"start qemu: VM process exited: exit status 1", "runtime.log:\nqemu-system-aarch64: -device droidvm-gpu"}},
+		{"silent", `echo "qemu-system-aarch64: warning: host does not support a requested feature" >&2; exec sleep 30`, 500 * time.Millisecond,
+			[]string{"start qemu: QEMU monitor ", "did not answer within", "last error: ", "context deadline exceeded", "runtime.log:\nqemu-system-aarch64: warning"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := template(t)
+			bin := filepath.Join(t.TempDir(), "qemu")
+			must(t, os.WriteFile(bin, []byte("#!/bin/sh\n"+tc.script+"\n"), 0700))
+			p := NewProvider(Config{Backend: BackendQEMUHVF, Binary: bin})
+			h, err := p.Create(t.Context(), s)
+			must(t, err)
+			ctx, cancel := context.WithTimeout(t.Context(), tc.timeout)
+			defer cancel()
+			err = p.Start(ctx, h.InstanceID)
+			if err == nil {
+				t.Fatal("started")
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("missing %q in %v", want, err)
+				}
+			}
+			if strings.Count(err.Error(), "runtime.log:") != 1 {
+				t.Error("log repeated", err)
+			}
+			if tc.name == "silent" && !errors.Is(err, context.DeadlineExceeded) {
+				t.Error(err)
+			}
+			must(t, p.Destroy(t.Context(), h.InstanceID))
+			absent(t, h.WorkDir)
+		})
+	}
+}

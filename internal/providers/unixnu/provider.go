@@ -271,16 +271,33 @@ func (p *Provider) withInstance(id string, fn func(*instance) error) error {
 	return fn(i)
 }
 
+// errExited marks errors about a VM process that is no longer running.
+var errExited = errors.New("VM process exited")
+
 func (i *instance) alive() error {
 	if i.vm == nil {
 		return errors.New("instance not started")
 	}
 	select {
 	case <-i.vm.Done():
-		return errors.Join(errors.New("VM process exited"), i.vm.Err())
+		err := errExited
+		if e := i.vm.Err(); e != nil {
+			err = fmt.Errorf("%w: %w", errExited, e)
+		}
+		return i.withLog(err)
 	default:
 		return nil
 	}
+}
+
+// withLog keeps err wrapped and appends the end of the VM's output, where
+// QEMU and crosvm print the fatal error before they exit. Destroy removes
+// runtime.log, so the error is the only place it survives.
+func (i *instance) withLog(err error) error {
+	if tail := qemu.TailFile(filepath.Join(i.paths.WorkDir, "runtime.log")); tail != "" {
+		return fmt.Errorf("%w\nruntime.log:\n%s", err, tail)
+	}
+	return err
 }
 
 func (i *instance) stop() error {
@@ -337,11 +354,14 @@ func (p *Provider) start(ctx context.Context, i *instance) error {
 	}
 	vm, err := p.cfg.Starter.Start(ctx, i.paths.WorkDir, p.cfg.Binary, i.args)
 	if err != nil {
-		return err
+		return fmt.Errorf("start %s: %w", filepath.Base(p.cfg.Binary), err)
 	}
 	i.vm = vm
 	if err := i.waitReady(ctx, p.cfg.Backend); err != nil {
-		return errors.Join(err, i.stop())
+		if !errors.Is(err, errExited) {
+			err = i.withLog(err)
+		}
+		return errors.Join(fmt.Errorf("start %s: %w", filepath.Base(p.cfg.Binary), err), i.stop())
 	}
 	return nil
 }
@@ -349,6 +369,11 @@ func (p *Provider) start(ctx context.Context, i *instance) error {
 func (i *instance) waitReady(ctx context.Context, backend Backend) error {
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
+	start := time.Now()
+	what := "QEMU monitor"
+	if !backend.qemu() {
+		what = "crosvm control socket"
+	}
 	for {
 		// The socket can exist briefly between bind and listen.
 		var err error
@@ -365,11 +390,12 @@ func (i *instance) waitReady(ctx context.Context, backend Backend) error {
 			return errors.Join(ctx.Err(), i.alive())
 		}
 		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ECONNREFUSED) {
-			return err
+			return fmt.Errorf("%s: %w", what, err)
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return fmt.Errorf("%s %s did not answer within %s, last error: %v: %w",
+				what, i.paths.SocketPath, time.Since(start).Round(100*time.Millisecond), err, ctx.Err())
 		case <-i.vm.Done():
 			return i.alive()
 		case <-ticker.C:
