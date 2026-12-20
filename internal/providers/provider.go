@@ -2,9 +2,22 @@ package providers
 
 import (
 	"context"
+	"errors"
 
 	"clivm/internal/protocol"
 )
+
+// ErrBusy matches a start that other sessions hold up. It succeeds once one
+// of them ends.
+var ErrBusy = errors.New("held by another session")
+
+// Busy returns an error that reads msg and matches ErrBusy.
+func Busy(msg string) error { return busyError(msg) }
+
+type busyError string
+
+func (e busyError) Error() string      { return string(e) }
+func (busyError) Is(target error) bool { return target == ErrBusy }
 
 // InstanceSpec specifies how a RuntimeProvider allocates or clones a target instance.
 type InstanceSpec struct {
@@ -66,6 +79,21 @@ type Availability interface {
 // returns PNG data and the frame size.
 type DisplayCapturer interface {
 	CaptureFrame(ctx context.Context, instanceID string) (data []byte, width, height int, err error)
+}
+
+type latestFrameKey struct{}
+
+// WithLatestFrame marks a capture that may return the newest frame the
+// display already has. A recorder polls again a frame later, so it need not
+// wait for a frame newer than its request, as a screenshot after input does.
+func WithLatestFrame(ctx context.Context) context.Context {
+	return context.WithValue(ctx, latestFrameKey{}, true)
+}
+
+// LatestFrame reports whether ctx came from WithLatestFrame.
+func LatestFrame(ctx context.Context) bool {
+	latest, _ := ctx.Value(latestFrameKey{}).(bool)
+	return latest
 }
 
 // ResetScoper is optional. A provider that resets only some scopes lists

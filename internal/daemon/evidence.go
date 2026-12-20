@@ -137,7 +137,7 @@ type recordingDevice struct{ s *session }
 func (v recordingDevice) CaptureFrame(ctx context.Context, epoch uint64) (*p.FramePacket, error) {
 	v.s.mu.Lock()
 	defer v.s.mu.Unlock()
-	return v.s.capture(ctx, epoch)
+	return v.s.capture(providers.WithLatestFrame(ctx), epoch)
 }
 
 func (s *session) stopRecording(ctx context.Context, q p.RecordStopRequest) (p.RecordStopResponse, error) {

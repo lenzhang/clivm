@@ -642,14 +642,35 @@ func TestCanceledDeployDoesNotPassStability(t *testing.T) {
 
 type displayStub struct {
 	*runtimeStub
-	err error
+	err    error
+	latest *[]bool
 }
 
-func (d displayStub) CaptureFrame(_ context.Context, id string) ([]byte, int, int, error) {
+func (d displayStub) CaptureFrame(ctx context.Context, id string) ([]byte, int, int, error) {
 	if id != "vm" {
 		return nil, 0, 0, errors.New("wrong instance")
 	}
+	if d.latest != nil {
+		*d.latest = append(*d.latest, providers.LatestFrame(ctx))
+	}
 	return []byte("qmp"), 2, 1, d.err
+}
+
+// A recording may take the newest frame the display has. A screenshot,
+// often taken right after input, waits for one that shows it.
+func TestRecordingTakesLatestFrame(t *testing.T) {
+	var latest []bool
+	s := &session{provider: displayStub{runtimeStub: &runtimeStub{}, latest: &latest}, device: &devStub{}}
+	s.info.Identity = p.IdentityTuple{InstanceID: "vm", Epoch: 3}
+	if _, err := (recordingDevice{s}).CaptureFrame(t.Context(), 3); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.capture(t.Context(), 3); err != nil {
+		t.Fatal(err)
+	}
+	if len(latest) != 2 || !latest[0] || latest[1] {
+		t.Fatalf("latest-frame marks: %v", latest)
+	}
 }
 
 // Recording prefers the hypervisor display and falls back to the device.
@@ -660,7 +681,7 @@ func TestRecordingDisplaySource(t *testing.T) {
 		want     string
 	}{
 		{"hypervisor", displayStub{runtimeStub: &runtimeStub{}}, "qmp"},
-		{"unsupported", displayStub{&runtimeStub{}, errors.ErrUnsupported}, "\x01"},
+		{"unsupported", displayStub{runtimeStub: &runtimeStub{}, err: errors.ErrUnsupported}, "\x01"},
 		{"device", &runtimeStub{}, "\x01"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -678,7 +699,7 @@ func TestRecordingDisplaySource(t *testing.T) {
 			}
 		})
 	}
-	s := &session{provider: displayStub{&runtimeStub{}, errors.New("monitor busy")}, device: &devStub{}}
+	s := &session{provider: displayStub{runtimeStub: &runtimeStub{}, err: errors.New("monitor busy")}, device: &devStub{}}
 	s.info.Identity = p.IdentityTuple{InstanceID: "vm", Epoch: 3}
 	if _, err := (recordingDevice{s}).CaptureFrame(t.Context(), 3); err == nil {
 		t.Fatal("hid display error")
@@ -709,6 +730,51 @@ func TestUnavailableProviderFallsThrough(t *testing.T) {
 	_, err = d.Up(t.Context(), p.UpRequest{Target: p.TargetIOS, Provider: "unavailable"})
 	if err == nil || !strings.Contains(err.Error(), "no runner in this build") {
 		t.Fatal(err)
+	}
+}
+
+// busyStub refuses to make an instance while another session holds what it
+// needs, or starts one that it then cannot run.
+type busyStub struct {
+	*runtimeStub
+	inCreate bool
+}
+
+func (b busyStub) Create(ctx context.Context, s providers.InstanceSpec) (*providers.InstanceHandle, error) {
+	if b.inCreate {
+		return nil, providers.Busy("the snapshot runs in another session")
+	}
+	return b.runtimeStub.Create(ctx, s)
+}
+
+func (b busyStub) Start(context.Context, string) error {
+	return providers.Busy("two VMs run already")
+}
+
+func (b busyStub) Destroy(ctx context.Context, id string) error {
+	b.destroyed.Add(1)
+	return errors.New("unknown instance")
+}
+
+// A start held up by other sessions is a conflict, and a refused Create
+// leaves no cleanup error behind.
+func TestUpBusy(t *testing.T) {
+	for _, inCreate := range []bool{true, false} {
+		rt := &runtimeStub{}
+		reg := Registry{}
+		reg.Register(func() providers.RuntimeProvider { return busyStub{rt, inCreate} }, func(context.Context, *providers.InstanceHandle) (adapters.DeviceAdapter, error) {
+			return &devStub{}, nil
+		}, nil)
+		d := New(reg)
+		_, err := d.Up(t.Context(), p.UpRequest{Target: p.TargetIOS})
+		var api *apiError
+		if !errors.As(err, &api) || api.status != 409 || api.code != "host_busy" {
+			t.Fatal(inCreate, err)
+		}
+		if strings.Contains(err.Error(), "unknown instance") != !inCreate || rt.destroyed.Load() == 0 {
+			t.Fatal(inCreate, err, rt.destroyed.Load())
+		}
+		d.Close()
 	}
 }
 

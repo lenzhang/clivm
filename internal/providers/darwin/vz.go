@@ -21,7 +21,16 @@ import (
 
 // Shared across all providers in the worker. A paused VM still owns its slot.
 var macSlots = make(chan struct{}, 2)
-var ErrVZCapacity = errors.New("apple-vz: two macOS VMs are already running, the most macOS allows on one Mac. End one with clivm down")
+var ErrVZCapacity = providers.Busy("apple-vz: two macOS VMs are already running, the most macOS allows on one Mac. End one with clivm down")
+
+// A restored VM needs the machine identifier and MAC address it was saved
+// with, and Virtualization refuses a second VM with them.
+const snapshotOneCopy = "A macOS snapshot restores the saved VM itself, and macOS runs one copy of it at a time"
+
+// ErrVZSnapshotInUse explains why a macOS snapshot runs in one session at a
+// time.
+var ErrVZSnapshotInUse = providers.Busy("apple-vz: this snapshot, or a clone of it, is already running in another session. " + snapshotOneCopy +
+	". End that session with clivm down first, or start the second session from the template and deploy the app")
 
 // VZRunner owns the entitled Virtualization.framework boundary. Start must
 // create a fresh machine identity and return a VM-bound guest transport.
@@ -70,8 +79,19 @@ type vm struct {
 	source  string
 	appID   string
 	options VZStartOptions
-	running bool
-	bridge  apple.GuestBridge
+	// restored names the saved VM a restore brought back, or is empty.
+	restored string
+	running  bool
+	bridge   apple.GuestBridge
+}
+
+// restoreKey names the saved VM that a restore brings back: its machine
+// identifier, which clones of a snapshot share.
+func restoreKey(bundle, state string) string {
+	if id, err := os.ReadFile(filepath.Join(bundle, BundleIdentity)); err == nil && len(id) > 0 {
+		return string(id)
+	}
+	return state
 }
 
 type VZProvider struct {
@@ -155,6 +175,15 @@ func (r *VZProvider) Create(ctx context.Context, s providers.InstanceSpec) (*pro
 	if s.InstanceID == "" || s.TemplateDir == "" || r.machines[s.InstanceID] != nil {
 		return nil, errors.New("expected unique instance ID and a powered-off VM template directory")
 	}
+	restored := ""
+	if s.CheckpointPath != "" {
+		restored = restoreKey(s.TemplateDir, s.CheckpointPath)
+		for _, other := range r.machines {
+			if other.restored == restored {
+				return nil, ErrVZSnapshotInUse
+			}
+		}
+	}
 	if s.CheckpointPath != "" {
 		if _, ok := r.Runner.(VZRestoreRunner); !ok {
 			return nil, errors.New("checkpoint requires a restore-capable VZ runner")
@@ -179,7 +208,7 @@ func (r *VZProvider) Create(ctx context.Context, s providers.InstanceSpec) (*pro
 	if r.machines == nil {
 		r.machines = make(map[string]*vm)
 	}
-	r.machines[s.InstanceID] = &vm{dir: dir, source: s.TemplateDir, appID: s.Recipe.AppID, options: VZStartOptions{RestoreStatePath: s.CheckpointPath}}
+	r.machines[s.InstanceID] = &vm{dir: dir, source: s.TemplateDir, appID: s.Recipe.AppID, options: VZStartOptions{RestoreStatePath: s.CheckpointPath}, restored: restored}
 	return &providers.InstanceHandle{InstanceID: s.InstanceID, Target: p.TargetMacOS, Execution: r.ExecutionKind(), ProviderName: r.Name(), WorkDir: dir, Metadata: map[string]string{"app_id": s.Recipe.AppID}, ControlEndpoint: "vsock://" + s.InstanceID}, nil
 }
 
@@ -444,14 +473,13 @@ func (r *VZProvider) screen(ctx context.Context, id string) ([]byte, error) {
 
 // GuestScreen asks the guest helper for a PNG of the screen.
 func GuestScreen(ctx context.Context, bridge apple.GuestBridge) ([]byte, error) {
-	var frame struct {
-		Data []byte `json:"data"`
+	capture := bridge.CaptureFrame
+	if providers.LatestFrame(ctx) {
+		capture = bridge.CaptureLatestFrame
 	}
-	if err := bridge.Call(ctx, "GET", "/frame", nil, &frame); err != nil {
+	frame, err := capture(ctx, 0)
+	if err != nil {
 		return nil, err
-	}
-	if len(frame.Data) == 0 {
-		return nil, errors.New("the guest helper returned an empty frame")
 	}
 	return frame.Data, nil
 }

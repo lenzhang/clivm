@@ -243,7 +243,12 @@ func (r *ProcessRunner) start(ctx context.Context, bundle string, opts VZStartOp
 		return p, nil
 	case <-p.done:
 		os.RemoveAll(sockets)
-		return nil, fmt.Errorf("apple-vz: clivm-vz-runner exited before the VM ran: %v%s", p.err, p.stderr.suffix())
+		hint := ""
+		if opts.RestoreStatePath != "" && strings.Contains(p.stderr.suffix(), "failed to restore") {
+			// Another daemon may run the same snapshot.
+			hint = "\n  " + snapshotOneCopy + ": end any session that runs this snapshot. If none does, save the snapshot again"
+		}
+		return nil, fmt.Errorf("apple-vz: clivm-vz-runner exited before the VM ran: %v%s%s", p.err, p.stderr.suffix(), hint)
 	case <-ctx.Done():
 		err = ctx.Err()
 	case <-timer.C:

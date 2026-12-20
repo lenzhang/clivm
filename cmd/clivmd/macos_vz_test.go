@@ -17,8 +17,9 @@ import (
 
 // TestLocalMacOSVZSession runs a macOS guest from a template that clivm
 // template prepare --target macos wrote, through the daemon. It deploys the
-// Verify Lab app, drives it, reads its database, resets it, and saves and
-// restores a snapshot. Set CLIVM_TEST_MACOS_VZ_TEMPLATE to the template,
+// Verify Lab app, drives it, reads its database, records it, resets it, and
+// saves a snapshot that it restores twice, one session at a time. Set
+// CLIVM_TEST_MACOS_VZ_TEMPLATE to the template,
 // CLIVM_TEST_MACOS_APP to CLIVMVerifyLabMac.app and CLIVM_VZ_RUNNER to a
 // signed clivm-vz-runner. The VM has no window.
 func TestLocalMacOSVZSession(t *testing.T) {
@@ -115,6 +116,23 @@ func TestLocalMacOSVZSession(t *testing.T) {
 		t.Fatalf("screenshot %dx%d: %v", img.Width, img.Height, err)
 	}
 
+	// The helper streams the screen, so a recording keeps its rate.
+	if _, err := c.RecordStart(ctx, sid, p.RecordStartRequest{FPS: 30}); err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		act(p.ActionRequest{Kind: p.ActionTap, Target: p.Selector{TestID: "btn_inc1"}})
+		time.Sleep(400 * time.Millisecond)
+	}
+	rec, err := c.RecordStop(ctx, sid, p.RecordStopRequest{MP4Path: filepath.Join(root, "demo.mp4"), StripPath: filepath.Join(root, "strip.png")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fps := float64(rec.Frames) * 1000 / float64(max(rec.DurationMS, 1)); rec.UniqueFrames < 4 || fps < 25 {
+		t.Fatalf("recording %+v: %.1f fps", rec, fps)
+	}
+	t.Logf("recorded %d frames, %d unique, in %d ms", rec.Frames, rec.UniqueFrames, rec.DurationMS)
+
 	if _, err := c.Reset(ctx, sid, p.ResetRequest{Scope: p.ResetProcess}); err != nil {
 		t.Fatal(err)
 	}
@@ -138,18 +156,41 @@ func TestLocalMacOSVZSession(t *testing.T) {
 	}
 	// Time passes between save and restore; the barrier sets the clock.
 	time.Sleep(5 * time.Second)
+	counter := func() string { n := find("tv_counter"); return n.Name + n.Value }
+	restore := func() string {
+		t.Helper()
+		start := time.Now()
+		s, err := c.Up(ctx, p.UpRequest{Target: p.TargetMacOS, Snapshot: "macos-warm"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Provider != "apple-vz" || s.ClockSkewMS < -1000 || s.ClockSkewMS > 1000 {
+			t.Fatalf("unexpected restored session %+v", s)
+		}
+		t.Logf("restore took %s, clock skew %d ms", time.Since(start).Round(time.Second), s.ClockSkewMS)
+		return s.Identity.SessionID
+	}
+	sid = restore()
+	defer c.Down(context.WithoutCancel(ctx), sid)
+	waitFor(t, func() bool { return strings.Contains(counter(), "1") })
+	act(p.ActionRequest{Kind: p.ActionTap, Target: p.Selector{TestID: "btn_inc5"}})
+	waitFor(t, func() bool { return strings.Contains(counter(), "6") })
+	// The restored VM keeps the saved identity, so a second session from
+	// the snapshot waits for this one and is refused at once.
 	start = time.Now()
-	s, err = c.Up(ctx, p.UpRequest{Target: p.TargetMacOS, Snapshot: "macos-warm"})
-	if err != nil {
+	if _, err := c.Up(ctx, p.UpRequest{Target: p.TargetMacOS, Snapshot: "macos-warm"}); err == nil ||
+		!strings.Contains(err.Error(), "already running in another session") || time.Since(start) > 10*time.Second {
+		t.Fatalf("a second restore of a running snapshot: %v after %s", err, time.Since(start))
+	}
+	if _, err := c.Down(ctx, sid); err != nil {
 		t.Fatal(err)
 	}
-	sid = s.Identity.SessionID
+	// The snapshot restores again, unchanged by the first session.
+	sid = restore()
 	defer c.Down(context.WithoutCancel(ctx), sid)
-	if s.Provider != "apple-vz" || s.ClockSkewMS < -1000 || s.ClockSkewMS > 1000 {
-		t.Fatalf("unexpected restored session %+v", s)
+	if got := counter(); !strings.Contains(got, "1") || strings.Contains(got, "6") {
+		t.Fatalf("the second restore kept the first session's state: %q", got)
 	}
-	t.Logf("restore took %s, clock skew %d ms", time.Since(start).Round(time.Second), s.ClockSkewMS)
-	waitFor(t, func() bool { n := find("tv_counter"); return strings.Contains(n.Name+n.Value, "1") })
 	if _, err := c.Reset(ctx, sid, p.ResetRequest{Scope: p.ResetDevice}); err != nil {
 		t.Fatal(err)
 	}

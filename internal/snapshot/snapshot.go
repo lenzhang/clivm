@@ -56,6 +56,7 @@ type Store struct {
 	ReleaseSimulator func(string) error
 	root             string
 	mu               sync.RWMutex
+	hashes           hashes
 }
 
 func NewStore(root string) *Store { return &Store{root: root} }
@@ -144,7 +145,7 @@ func (s *Store) ResolveContext(ctx context.Context, name string) (p.SnapshotInfo
 	info, err := s.inspect(name)
 	dir := filepath.Join(s.root, name)
 	if err == nil {
-		err = verify(ctx, dir, info)
+		err = verify(ctx, &s.hashes, dir, info)
 	}
 	return info, dir, err
 }
@@ -228,7 +229,9 @@ func digest(ctx context.Context, path string) (string, int64, error) {
 	return hex.EncodeToString(h.Sum(nil)), n, err
 }
 
-func verify(ctx context.Context, dir string, info p.SnapshotInfo) error {
+// verify checks every file against the manifest. h may skip files it read
+// before that have not changed.
+func verify(ctx context.Context, h *hashes, dir string, info p.SnapshotInfo) error {
 	files := map[string]p.SnapshotFile{}
 	for _, f := range info.Files {
 		files[f.Path] = f
@@ -241,7 +244,7 @@ func verify(ctx context.Context, dir string, info p.SnapshotInfo) error {
 		if !ok {
 			return fmt.Errorf("%w: unexpected file %q", ErrInvalid, rel)
 		}
-		sum, n, err := digest(ctx, path)
+		sum, n, err := h.digest(ctx, path)
 		if err != nil {
 			return err
 		}
@@ -262,10 +265,10 @@ func Verify(dir string) error {
 	if err != nil {
 		return err
 	}
-	return verify(context.Background(), dir, info)
+	return verify(context.Background(), nil, dir, info)
 }
 
-func seal(ctx context.Context, dir, template string, info *p.SnapshotInfo) error {
+func seal(ctx context.Context, h *hashes, dir, template string, info *p.SnapshotInfo) error {
 	previous := map[string]string{}
 	for _, f := range info.Files {
 		previous[f.Path] = f.BackingRel
@@ -283,7 +286,7 @@ func seal(ctx context.Context, dir, template string, info *p.SnapshotInfo) error
 		if d.IsDir() || rel == manifest {
 			return nil
 		}
-		sum, n, err := digest(ctx, path)
+		sum, n, err := h.digest(ctx, path)
 		if err != nil {
 			return err
 		}
@@ -394,7 +397,7 @@ func (s *Store) Create(ctx context.Context, info p.SnapshotInfo, templateDir str
 			info.Arch = a.Arch
 		}
 		info.Metadata, info.Portable = a.Metadata, a.Portable
-		err = seal(ctx, dir, templateDir, &info)
+		err = seal(ctx, &s.hashes, dir, templateDir, &info)
 		return info, err
 	})
 	if err != nil && udid != "" && s.ReleaseSimulator != nil {

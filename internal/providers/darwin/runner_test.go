@@ -300,6 +300,29 @@ func TestProcessRunnerSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer vz.Destroy(context.WithoutCancel(ctx), "r")
+	// A second restore of the snapshot, or of a clone of it, needs the same
+	// identity and MAC as the first, so it is refused before anything is
+	// cloned or started.
+	clone := filepath.Join(t.TempDir(), "clone")
+	if _, err := storage.NewDriver().CloneDir(ctx, dir, clone); err != nil {
+		t.Fatal(err)
+	}
+	for _, saved := range []string{dir, clone} {
+		_, err := vz.Create(ctx, providers.InstanceSpec{InstanceID: "r2", TemplateDir: filepath.Join(saved, "bundle"), WorkDir: t.TempDir(),
+			CheckpointPath: filepath.Join(saved, "state.vzvmsave")})
+		if !errors.Is(err, ErrVZSnapshotInUse) || !errors.Is(err, providers.ErrBusy) {
+			t.Fatal(saved, err)
+		}
+	}
+	// A restore that Virtualization refuses, as when another daemon runs
+	// the snapshot, says why.
+	if err := os.WriteFile(filepath.Join(dir, "bundle", BundleMAC), []byte("4e:1f:0:2a:b:d\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = runner.StartWithOptions(ctx, "r3", filepath.Join(dir, "bundle"), VZStartOptions{RestoreStatePath: filepath.Join(dir, "state.vzvmsave")})
+	if err == nil || !strings.Contains(err.Error(), "invalid argument") || !strings.Contains(err.Error(), "one copy of it at a time") {
+		t.Fatal(err)
+	}
 }
 
 func TestProcessRunnerStartFailure(t *testing.T) {

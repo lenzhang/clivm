@@ -152,7 +152,7 @@ func (s *Store) Import(ctx context.Context, src, name string) (p.SnapshotInfo, e
 		switch {
 		case st.IsDir():
 			if info, err = read(src); err == nil {
-				err = verify(ctx, src, info)
+				err = verify(ctx, &s.hashes, src, info)
 			}
 			if err == nil {
 				err = copyTree(ctx, src, dir)
@@ -167,7 +167,7 @@ func (s *Store) Import(ctx context.Context, src, name string) (p.SnapshotInfo, e
 		if err != nil {
 			return info, fmt.Errorf("%w: %w", ErrInvalid, err)
 		}
-		if err = verify(ctx, dir, info); err != nil {
+		if err = verify(ctx, &s.hashes, dir, info); err != nil {
 			return info, err
 		}
 		if name != "" {
@@ -177,7 +177,7 @@ func (s *Store) Import(ctx context.Context, src, name string) (p.SnapshotInfo, e
 			return info, err
 		}
 		if info.Provider == "apple-simctl" {
-			err = seal(ctx, dir, "", &info)
+			err = seal(ctx, &s.hashes, dir, "", &info)
 		}
 		return info, err
 	})
@@ -217,7 +217,7 @@ func (s *Store) Export(ctx context.Context, name, output string, standalone bool
 		return result, fmt.Errorf("%w: destination inside snapshot store", ErrInvalid)
 	}
 	src := filepath.Join(s.root, name)
-	if err = verify(ctx, src, info); err != nil {
+	if err = verify(ctx, &s.hashes, src, info); err != nil {
 		return result, err
 	}
 	// For archive exports stage on the source filesystem, where CoW is
@@ -269,7 +269,7 @@ func (s *Store) Export(ctx context.Context, name, output string, standalone bool
 			}
 		}
 	}
-	if err = seal(ctx, dir, "", &info); err != nil {
+	if err = seal(ctx, &s.hashes, dir, "", &info); err != nil {
 		return result, err
 	}
 	if err = write(dir, info); err != nil {

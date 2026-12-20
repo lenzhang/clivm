@@ -117,6 +117,20 @@ func mouse(_ type: CGEventType, _ point: CGPoint, button: CGMouseButton = .left,
     let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: button)
     event?.setIntegerValueField(.mouseEventClickState, value: clicks)
     try post(event)
+    awaitPointer(at: point)
+}
+
+/// Wait up to 30 ms for the window server to move the pointer, so a frame
+/// requested after the reply is measured from when the input took effect.
+/// A busy guest can take longer than a display refresh. Points off every
+/// display are clamped, so they return at the deadline.
+func awaitPointer(at point: CGPoint) {
+    let deadline = DispatchTime.now() + .milliseconds(30)
+    while let location = CGEvent(source: nil)?.location,
+          abs(location.x - point.x) > 0.5 || abs(location.y - point.y) > 0.5,
+          DispatchTime.now() < deadline {
+        usleep(1_000)
+    }
 }
 
 func click(_ point: CGPoint) throws {
