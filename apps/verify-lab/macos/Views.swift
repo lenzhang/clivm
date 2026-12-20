@@ -135,9 +135,11 @@ final class Lab: NSObject, FrameSource {
     var pressed: CGPoint?
     var nextFrame: UInt64 = 0
 
-    init(directory: URL, readOnly: Bool = false) throws {
+    init(directory: URL, readOnly: Bool = false, windowed: Bool = false) throws {
         store = try LabStore(directory: directory, readOnly: readOnly)
-        window = NSWindow(contentRect: content.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+        window = NSWindow(
+            contentRect: content.bounds, styleMask: windowed ? [.titled, .closable, .miniaturizable] : [.borderless],
+            backing: .buffered, defer: false)
         super.init()
         window.contentView = content
         window.isReleasedWhenClosed = false
