@@ -17,7 +17,9 @@ jobs:
       matrix:
         os: [darwin, linux, windows]
         arch: [arm64, amd64]
-    runs-on: ${{ matrix.os == 'darwin' && matrix.arch == 'arm64' && 'macos-latest' || 'ubuntu-latest' }}
+    # The VZ runner provisions guests with the macOS 27 SDK, which only the
+    # Xcode 27 image has.
+    runs-on: ${{ matrix.os == 'darwin' && matrix.arch == 'arm64' && 'xcode-27' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7

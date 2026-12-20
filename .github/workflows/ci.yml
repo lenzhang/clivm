@@ -41,6 +41,16 @@ jobs:
           GOOS=windows GOARCH=arm64 go build ./cmd/clivm ./apps/verify-lab/windows
           GOOS=linux GOARCH=arm64 go build ./cmd/clivm ./cmd/clivmd ./cmd/clivm-relay
 
+  swift:
+    # Release builds these on the same image. The VZ runner needs the macOS
+    # 27 SDK.
+    name: Swift tools (Xcode 27)
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v7
+      - run: swift build -c release --package-path native/macos-helper
+      - run: swift build -c release --package-path native/macos-vz-runner
+
   site:
     name: Site & Hygiene Audit
     runs-on: ubuntu-latest
