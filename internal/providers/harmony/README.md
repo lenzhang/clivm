@@ -17,5 +17,7 @@ debug-signed bundle. Launch uses EntryAbility. For other entry points, start
 the app through the image's own setup.
 
 Provide Config.VerifyGuest to reset guest-specific network connections and
-verify a changing graphics canary. Without that callback the restore barrier
-reports a failure. Pause, resume and memory checkpoints are unsupported.
+verify a graphics canary. clivmd accepts one fresh screenshot that is not a
+single flat colour, so a static home screen passes. Without that callback
+the restore barrier reports a failure. Pause, resume and memory checkpoints
+are unsupported.

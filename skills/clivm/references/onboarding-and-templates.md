@@ -61,6 +61,29 @@ for an image with viogpudo. Restart clivmd after changing these variables.
 If `clivm up` reports that the guest helper did not answer, open the
 screendump path in the error before retrying.
 
+## Tune emulator and VM options
+
+clivmd reads these optional variables at startup. Restart it after a change.
+Defaults are unchanged when a variable is unset. Options that would open a
+window or replace an endpoint CLIVM manages are rejected.
+
+| Target | Variables |
+| --- | --- |
+| Android | `CLIVM_ANDROID_GPU` sets the emulator `-gpu` mode (default `swiftshader_indirect`). `CLIVM_ANDROID_EMULATOR_ARGS` adds emulator options, such as `-memory 4096`. |
+| Windows | `CLIVM_QEMU_DISPLAY`, `CLIVM_QEMU_RESOLUTION`, `CLIVM_QEMU_DISK_BUS` and `CLIVM_QEMU_EXTRA_ARGS`. |
+| macOS, UniXNU | `CLIVM_UNIXNU_GPU` (`virtio-gpu`, `ramfb`, or `droidvm-gpu` with crosvm), `CLIVM_UNIXNU_RESOLUTION` and, with QEMU, `CLIVM_UNIXNU_EXTRA_ARGS`. |
+| OpenHarmony | `CLIVM_OPENHARMONY_RESOLUTION` (default 360x720), `CLIVM_OPENHARMONY_CPUS`, `CLIVM_OPENHARMONY_MEMORY_MIB` (default 4096) and `CLIVM_OPENHARMONY_BOOT_TIMEOUT` (default 3m; TCG emulation may need 10m). |
+
+Extra-argument variables are split like a shell command line, with quotes
+and backslashes but no expansion. clivmd starts macOS guests from UniXNU
+templates. It cannot start a VZ bundle, and `clivm doctor` lists the VZ
+runner as missing for one.
+
+When a guest fails to start, the error names the step that stalled, the
+last error and the end of the emulator or QEMU log. QEMU guests also save
+a screenshot under `diagnostics/` next to the session directories. Read
+that path before retrying.
+
 ## First checkout
 
 - Where available, run `clivm init` at the app root. Review the detected
