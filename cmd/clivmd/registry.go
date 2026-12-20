@@ -598,15 +598,18 @@ func probeUnixnuGuest(ctx context.Context, endpoint string) (providers.BarrierRe
 			Protocol   int    `json:"protocol"`
 			ClockError string `json:"clock_error"`
 		}
-		// The host's time lets a current helper set the guest clock, which
-		// the emulated RTC only keeps to the second.
-		err := bridge.Call(ctx, "POST", "/barrier", map[string]any{"host_unix_ms": time.Now().UnixMilli(), "canary": "guest"}, &report)
+		// The emulated RTC only keeps the guest clock to the second. The
+		// host sets it after the barrier, from round-trip measurements.
+		err := bridge.Call(ctx, "POST", "/barrier", apple.BarrierBody(), &report)
 		var transportErr *url.Error
 		if !errors.As(err, &transportErr) {
 			if err == nil && report.Protocol >= 2 {
-				// Measure the skew here rather than trust the guest's figure.
-				if skew, cerr := bridge.MeasureClock(ctx); cerr == nil {
+				skew, cerr := bridge.SyncClock(ctx, report.Protocol)
+				if cerr == nil || skew != 0 {
 					report.ClockSkewMS = skew
+				}
+				if cerr != nil && report.ClockError == "" {
+					report.ClockError = cerr.Error()
 				}
 				if (report.ClockSkewMS < -1000 || report.ClockSkewMS > 1000) && report.ClockError != "" && report.FailureReason == "" {
 					report.FailureReason = fmt.Sprintf("guest clock skew %d ms; the helper could not set the clock: %s", report.ClockSkewMS, report.ClockError)

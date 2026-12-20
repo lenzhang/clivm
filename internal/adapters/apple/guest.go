@@ -160,6 +160,34 @@ func (g GuestBridge) MeasureClock(ctx context.Context) (int64, error) {
 	return skew, nil
 }
 
+// BarrierBody is the barrier request for the guest helper. Helpers before
+// protocol 3 set their clock from host_unix_ms. That figure is one-way, and
+// a request held up in a guest busy booting counts its wait as clock error,
+// so later helpers leave the clock to SyncClock when told "clock": "host".
+func BarrierBody() map[string]any {
+	return map[string]any{"host_unix_ms": time.Now().UnixMilli(), "canary": "guest", "clock": "host"}
+}
+
+// ClockTolerance is how far off the guest clock may stay without a step.
+const ClockTolerance = 100
+
+// SyncClock steps the guest clock to the host's and returns how far off it
+// still is, in milliseconds. It measures the offset over round trips, as
+// MeasureClock does, has the helper shift the clock by exactly that, and
+// measures again. Helpers before protocol 3 cannot be stepped; for them it
+// only measures.
+func (g GuestBridge) SyncClock(ctx context.Context, protocol int) (int64, error) {
+	for attempt := 0; ; attempt++ {
+		skew, err := g.MeasureClock(ctx)
+		if err != nil || protocol < 3 || (skew >= -ClockTolerance && skew <= ClockTolerance) || attempt == 2 {
+			return skew, err
+		}
+		if err := g.Call(ctx, "POST", "/clock", map[string]int64{"offset_ms": -skew}, nil); err != nil {
+			return skew, fmt.Errorf("the guest helper could not set its clock: %w", err)
+		}
+	}
+}
+
 // InjectRemoteInput sends a share viewer's input. The helper takes it as
 // {"remote": event}, beside {"action": ...} for agent actions.
 func (g GuestBridge) InjectRemoteInput(ctx context.Context, event p.RemoteInputEvent) error {

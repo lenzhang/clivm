@@ -700,3 +700,44 @@ func TestSimulatorStopApp(t *testing.T) {
 		}
 	}
 }
+
+// The host steps a protocol 3 guest's clock by what it measured over round
+// trips, and only measures an older one.
+func TestGuestSyncClock(t *testing.T) {
+	for _, tc := range []struct {
+		protocol int
+		want     func(int64) bool
+		steps    int
+	}{
+		{3, func(s int64) bool { return s > -50 && s < 50 }, 1},
+		{2, func(s int64) bool { return s > 1200 }, 0},
+	} {
+		var mu sync.Mutex
+		offset, steps := int64(1300), 0
+		bridge := macosGuest(t, func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch r.Method + " " + r.URL.Path {
+			case "GET /clock":
+				fmt.Fprintf(w, `{"unix_ms":%d}`, time.Now().UnixMilli()+offset)
+			case "POST /clock":
+				var body struct {
+					OffsetMS int64 `json:"offset_ms"`
+				}
+				json.NewDecoder(r.Body).Decode(&body)
+				offset += body.OffsetMS
+				steps++
+				fmt.Fprint(w, `{}`)
+			default:
+				http.NotFound(w, r)
+			}
+		})
+		skew, err := bridge.SyncClock(t.Context(), tc.protocol)
+		if err != nil || !tc.want(skew) || steps != tc.steps {
+			t.Fatal(tc.protocol, skew, steps, err)
+		}
+	}
+	if body := BarrierBody(); body["clock"] != "host" || body["host_unix_ms"] == nil {
+		t.Fatal(body)
+	}
+}
