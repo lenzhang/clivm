@@ -36,6 +36,8 @@ type SetupReport struct {
 	DryRun     bool              `json:"dry_run"`
 	Steps      []string          `json:"steps"`
 	ConfigPath string            `json:"config_path,omitempty"`
+	// Saved is true when Setup wrote a changed host configuration.
+	Saved bool `json:"saved,omitempty"`
 }
 
 func (r SetupReport) String() string {
@@ -129,6 +131,7 @@ func Setup(ctx context.Context, o SetupOptions) (SetupReport, error) {
 				return r, errors.Join(setupErr, err)
 			}
 			r.Steps = append(r.Steps, "Saved "+r.ConfigPath)
+			r.Saved = true
 		}
 	}
 	return r, setupErr

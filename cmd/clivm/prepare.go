@@ -129,9 +129,38 @@ func (c *command) prepareWindows(o prepareOptions, root string) (any, error) {
 		return nil, errors.New("no UEFI firmware found. Install QEMU or set CLIVM_QEMU_FIRMWARE")
 	}
 	cfg.DiagnosticsDir = filepath.Join(o.out, ".prepare-diagnostics")
-	return qemu.PrepareWindows(c.ctx, cfg, qemu.PrepareSpec{
+	report, err := qemu.PrepareWindows(c.ctx, cfg, qemu.PrepareSpec{
 		Source: source, Output: out, Seed: seed, VirtioWin: virtio, DiskSize: size, Progress: say,
 	})
+	if err == nil {
+		if note := useTemplateNote(out); note != "" {
+			if report.Notes == nil {
+				report.Notes = map[string]string{}
+			}
+			report.Notes["next"] = note
+		}
+	}
+	return report, err
+}
+
+// useTemplateNote says how to make clivmd start Windows sessions from a new
+// template, unless the host configuration or the environment names it
+// already. Otherwise clivmd keeps the unprepared source, as it looks for
+// win11-arm64 and similar names in the registry.
+func useTemplateNote(out string) string {
+	if abs, err := filepath.Abs(out); err == nil {
+		out = abs
+	}
+	saved, _ := bootstrap.LoadHostConfig()
+	current := saved.Effective().WindowsTemplate
+	if current != "" && filepath.Clean(current) == out {
+		return ""
+	}
+	from := "the first Windows template it finds"
+	if current != "" {
+		from = current
+	}
+	return fmt.Sprintf("clivmd starts Windows sessions from %s. To use this template, run clivm setup --target windows --dir %s", from, out)
 }
 
 func guestJSON(o prepareOptions) ([]byte, error) {

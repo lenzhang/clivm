@@ -2,6 +2,7 @@
 package main
 
 import (
+	"clivm/internal/upgrade"
 	"context"
 	"encoding/json"
 	"errors"
@@ -232,7 +233,16 @@ func (c *command) execute(name string) (any, error) {
 			return bootstrap.Doctor(ctx, p.TargetOS(*target))
 		}
 		opts.Target = p.TargetOS(*target)
-		return bootstrap.Setup(ctx, opts)
+		report, err := bootstrap.Setup(ctx, opts)
+		if report.Saved {
+			// clivmd reads the host configuration when it starts.
+			restart := upgrade.RestartIdleDaemons(ctx)
+			report.Steps = append(report.Steps, restartLines(restart, "the saved configuration")...)
+			for _, warning := range restart.Warnings {
+				report.Steps = append(report.Steps, "Warning: "+warning)
+			}
+		}
+		return report, err
 	case "init":
 		return c.initProject()
 	case "skill":

@@ -160,7 +160,7 @@ func TestSetupPartialHarmonyRepair(t *testing.T) {
 	checkText(t, err.Error(), "403 Forbidden", "boot images", o.Dir, "hdc", "CLIVM_HDC_PATH", "DevEco Studio", "--from-sdk-archive PATH", "--sdk-url URL")
 	cfg, err := LoadHostConfig()
 	must(t, err)
-	if cfg != (HostConfig{OpenHarmonyDir: o.Dir, AndroidAVD: "keep"}) || r.ConfigPath != os.Getenv("CLIVM_HOST_CONFIG") {
+	if cfg != (HostConfig{OpenHarmonyDir: o.Dir, AndroidAVD: "keep"}) || r.ConfigPath != os.Getenv("CLIVM_HOST_CONFIG") || !r.Saved {
 		t.Fatal(cfg, r)
 	}
 	for _, tool := range []string{"qemu-system-aarch64", "qemu-img"} {

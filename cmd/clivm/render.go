@@ -155,14 +155,22 @@ func renderUpgrade(r upgrade.Report) string {
 	if len(r.RefreshedSkills) > 0 {
 		lines = append(lines, "Refreshed skills for "+strings.Join(r.RefreshedSkills, ", ")+".")
 	}
-	for _, socket := range r.RestartedDaemons {
-		lines = append(lines, fmt.Sprintf("Sent SIGTERM to idle clivmd at %s. The next daemon command will start the new version.", socket))
-	}
-	for _, busy := range r.BusyDaemons {
-		lines = append(lines, fmt.Sprintf("Kept clivmd running at %s (%d active sessions). Finish or stop those sessions, then restart clivmd.", busy.Socket, busy.Sessions))
-	}
+	lines = append(lines, restartLines(r, "the new version")...)
 	for _, warning := range r.Warnings {
 		lines = append(lines, "Warning: "+warning)
 	}
 	return strings.Join(lines, "\n")
+}
+
+// restartLines reports the daemons that RestartIdleDaemons stopped or kept.
+// what names what a restarted daemon picks up.
+func restartLines(r upgrade.Report, what string) []string {
+	var lines []string
+	for _, socket := range r.RestartedDaemons {
+		lines = append(lines, fmt.Sprintf("Sent SIGTERM to idle clivmd at %s. The next daemon command will start it with %s.", socket, what))
+	}
+	for _, busy := range r.BusyDaemons {
+		lines = append(lines, fmt.Sprintf("Kept clivmd running at %s (%d active sessions). Finish or stop those sessions, then restart clivmd to use %s.", busy.Socket, busy.Sessions, what))
+	}
+	return lines
 }

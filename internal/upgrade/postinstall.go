@@ -50,6 +50,16 @@ func (r *Report) refreshSkills(stage string) {
 	}
 }
 
+// RestartIdleDaemons sends SIGTERM to each local clivmd without sessions, so
+// that the next daemon command starts it again with the installed binary and
+// the saved host configuration, which clivmd reads only when it starts.
+// Daemons with sessions keep running and are listed in BusyDaemons.
+func RestartIdleDaemons(ctx context.Context) Report {
+	var r Report
+	r.restartDaemons(ctx)
+	return r
+}
+
 func (r *Report) restartDaemons(ctx context.Context) {
 	daemons, err := client.DiscoverDaemons(ctx)
 	if err != nil {
