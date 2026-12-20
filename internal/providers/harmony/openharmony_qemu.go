@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"image/color"
 	"image/png"
+	"math"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -823,6 +825,7 @@ func (p *OpenHarmonyQEMUProvider) Resume(ctx context.Context, id string) error {
 func (*OpenHarmonyQEMUProvider) FocusNativeWindow(context.Context, string) error {
 	return errors.ErrUnsupported
 }
+
 // ResetScopes reports that only the device resets. The daemon restarts the
 // app through hdc for a process reset.
 func (*OpenHarmonyQEMUProvider) ResetScopes() []protocol.ResetScope {
@@ -897,6 +900,7 @@ func (p *OpenHarmonyQEMUProvider) VerifyRestoreBarrier(ctx context.Context, id s
 			return r, errors.Join(err, syncErr)
 		}
 	}
+	p.keepAwake(ctx, h)
 	if p.cfg.VerifyGuest != nil {
 		r.NetworkResetOK, r.GraphicsCanaryOK, err = p.cfg.VerifyGuest(ctx, h)
 	} else {
@@ -911,6 +915,42 @@ func (p *OpenHarmonyQEMUProvider) VerifyRestoreBarrier(ctx context.Context, id s
 		err = errors.New("OpenHarmony network or graphics probe failed")
 	}
 	return r, err
+}
+
+var screenLocked = regexp.MustCompile(`screenLocked\s+(true|false)`)
+
+// keepAwake dismisses the lock screen and keeps the display on. The
+// OpenHarmony images boot to a swipe lock screen, which turns the display off
+// after 10 seconds without input. Then screendumps are black, and taps only
+// wake the screen or land on the lock screen. The override must come before
+// the wakeup, which restarts the screen-off timer, and the lock screen
+// replaces it with its own while it shows, so repeat until both hold. Images
+// without power-shell or a PIN lock keep their state, and the graphics canary
+// or the next action shows it.
+func (p *OpenHarmonyQEMUProvider) keepAwake(ctx context.Context, h HDC) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	forever := strconv.Itoa(math.MaxInt32)
+	for {
+		_, _ = h.Run(ctx, "shell", "power-shell", "timeout", "-o", forever)
+		_, _ = h.Run(ctx, "shell", "power-shell", "wakeup")
+		lock, _ := h.Run(ctx, "shell", "hidumper", "-s", "3704", "-a", "-all")
+		locked := screenLocked.FindSubmatch(lock)
+		if locked != nil && string(locked[1]) == "true" {
+			// Swipe up from the bottom edge, as a person unlocks the device.
+			w, ht := strconv.Itoa(p.cfg.Width/2), p.cfg.Height
+			_, _ = h.Run(ctx, "shell", "uitest", "uiInput", "swipe", w, strconv.Itoa(ht*9/10), w, strconv.Itoa(ht/5), "1000")
+		}
+		power, err := h.Run(ctx, "shell", "hidumper", "-s", "3301", "-a", "-a")
+		if err != nil || locked == nil || string(locked[1]) == "false" && bytes.Contains(power, []byte("OverrideTimeout="+forever+"ms")) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
+		}
+	}
 }
 
 // graphicsCanary requires a screendump that decodes and is not a single

@@ -709,3 +709,35 @@ esac`)
 		})
 	}
 }
+
+// The barrier swipes the lock screen away and keeps the display on until
+// the guest reports both.
+func TestKeepAwake(t *testing.T) {
+	dir := t.TempDir()
+	h := HDC{Path: filepath.Join(dir, "fake-hdc"), Target: "127.0.0.1:9020"}
+	script := `#!/bin/sh
+shift 3
+echo "$*" >> "$0.log"
+state=$(dirname "$0")
+case "$*" in
+"power-shell timeout -o 2147483647") touch "$state/override" ;;
+"uitest uiInput swipe 180 648 180 144 1000") touch "$state/unlocked" ;;
+"hidumper -s 3704 -a -all") [ -e "$state/unlocked" ] && echo " * screenLocked  		false" || echo " * screenLocked  		true" ;;
+"hidumper -s 3301 -a -a") [ -e "$state/override" ] && echo "OverrideTimeout=2147483647ms" || echo "OverrideTimeout=10000ms" ;;
+esac
+`
+	if err := os.WriteFile(h.Path, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	p := NewOpenHarmonyQEMUProvider(OpenHarmonyQEMUConfig{})
+	p.keepAwake(t.Context(), h)
+	log, err := os.ReadFile(h.Path + ".log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "power-shell timeout -o 2147483647\npower-shell wakeup\nhidumper -s 3704 -a -all\nuitest uiInput swipe 180 648 180 144 1000\nhidumper -s 3301 -a -a\n" +
+		"power-shell timeout -o 2147483647\npower-shell wakeup\nhidumper -s 3704 -a -all\nhidumper -s 3301 -a -a\n"
+	if string(log) != want {
+		t.Fatalf("%s", log)
+	}
+}
