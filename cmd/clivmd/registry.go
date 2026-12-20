@@ -297,7 +297,7 @@ func buildTieredRegistry(shareMgr *share.Manager, cfg unixnu.Config, tiers stora
 		if firmware == "" {
 			firmware = bootstrap.WindowsFirmware(winDir)
 		}
-		registerQEMU(qemu.Config{Firmware: firmware, Probe: windows.ProbeGuest}, winDir)
+		registerQEMU(qemu.Config{Firmware: firmware, Probe: windows.ProbeGuest, SyncClock: windows.SyncGuestClock}, winDir)
 		if template != "" {
 			registerQEMU(qcfg, template)
 		}
@@ -416,7 +416,7 @@ func qemuConfigFromEnv(template string) (qemu.Config, string) {
 	if err != nil {
 		log.Printf("Ignoring CLIVM_QEMU_EXTRA_ARGS: %v", err)
 	}
-	cfg.Probe = windows.ProbeGuest
+	cfg.Probe, cfg.SyncClock = windows.ProbeGuest, windows.SyncGuestClock
 	return cfg, template
 }
 

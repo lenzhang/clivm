@@ -22,11 +22,23 @@ import (
 // windows.WindowsAdapter.Probe implements this contract.
 type GuestProbe func(ctx context.Context, address string) (guestUnixMS int64, graphicsOK bool, err error)
 
+// ClockSync sets the guest clock to the host's and returns the offset the
+// guest applied. windows.SyncGuestClock implements it.
+type ClockSync func(ctx context.Context, address string) (offsetMS int64, err error)
+
+// syncClockMS is the clock skew above which the barrier corrects the guest
+// clock. Windows reads the hardware clock in whole seconds at boot and runs
+// up to a second behind.
+const syncClockMS = 100
+
 type Config struct {
-	QEMU, QEMUImg, SWTPM, Firmware       string
-	CPUs, MemoryMiB                      int
-	ControlPort, VNCPort                 int // TCP ports, zero selects free loopback ports
-	Probe                                GuestProbe
+	QEMU, QEMUImg, SWTPM, Firmware string
+	CPUs, MemoryMiB                int
+	ControlPort, VNCPort           int // TCP ports, zero selects free loopback ports
+	Probe                          GuestProbe
+	// SyncClock, if set, corrects a guest clock that the probe finds more
+	// than 100 ms off. Helpers without it keep the skew they report.
+	SyncClock                            ClockSync
 	DisableTPM                           bool
 	KernelPath, InitrdPath, KernelAppend string
 	GuestPort                            int
@@ -570,6 +582,14 @@ func (p *WindowsHVFProvider) VerifyRestoreBarrier(ctx context.Context, id string
 		r.ClockSkewMS = guest - time.Now().UnixMilli()
 		if r.ClockSkewMS < -5000 || r.ClockSkewMS > 5000 {
 			return clockSkewError(r.ClockSkewMS)
+		}
+		if p.cfg.SyncClock != nil && (r.ClockSkewMS < -syncClockMS || r.ClockSkewMS > syncClockMS) {
+			if _, err := p.cfg.SyncClock(ctx, i.endpoint); err == nil {
+				if guest, ok, err := p.cfg.Probe(ctx, i.endpoint); err == nil {
+					r.ClockSkewMS = guest - time.Now().UnixMilli()
+					state.graphics = state.graphics || ok
+				}
+			}
 		}
 		if !state.graphics {
 			return p.barrierFailure(i, errors.New("graphics canary failed"), state, time.Since(start))

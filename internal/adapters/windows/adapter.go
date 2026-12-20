@@ -54,6 +54,19 @@ func ProbeGuest(ctx context.Context, address string) (int64, bool, error) {
 	return (&WindowsAdapter{client: &Client{Address: address}}).Probe(ctx, address)
 }
 
+// SyncGuestClock sends the host time to the helper at address, whose service
+// sets the guest clock by the difference, up to 5 seconds. It corrects the
+// up to one second that Windows loses when it reads the hardware clock at
+// boot, and returns the offset applied. It can be assigned to
+// qemu.Config.SyncClock.
+func SyncGuestClock(ctx context.Context, address string) (int64, error) {
+	var reply struct {
+		OffsetMS int64 `json:"offset_ms"`
+	}
+	err := (&Client{Address: address}).Call(ctx, "clock", map[string]int64{"unix_ms": time.Now().UnixMilli()}, &reply)
+	return reply.OffsetMS, err
+}
+
 func (a *WindowsAdapter) Probe(ctx context.Context, address string) (int64, bool, error) {
 	if address != a.client.Address {
 		return 0, false, errors.New("guest endpoint mismatch")

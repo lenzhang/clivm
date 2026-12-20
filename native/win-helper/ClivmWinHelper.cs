@@ -3,11 +3,14 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Pipes;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.ServiceProcess;
 using System.Text;
 using System.Text.Json;
@@ -68,6 +71,88 @@ sealed class ClivmWinHelper : ServiceBase
         key.SetValue("DumpFolder", @"%LOCALAPPDATA%\CrashDumps", RegistryValueKind.ExpandString);
         key.SetValue("DumpType", 1, RegistryValueKind.DWord);
         timer = new Timer(_ => Supervise(), null, 0, 2000);
+        new Thread(ServeClock) { IsBackground = true }.Start();
+    }
+
+    // Windows sets its clock from the hardware clock in whole seconds at boot,
+    // so a guest runs up to a second behind the host. The host sends its time
+    // to the worker, which lacks the privilege to set the clock and forwards
+    // the difference here. Only small corrections pass, so the pipe cannot
+    // move the clock far.
+    const string ClockPipe = "clivm-clock";
+    const long MaxClockOffsetMS = 5000;
+    [StructLayout(LayoutKind.Sequential)]
+    struct Luid { public uint low; public int high; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct TokenPrivilege { public int count; public Luid luid; public int attributes; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct SystemTime { public short year, month, dayOfWeek, day, hour, minute, second, ms; }
+    [DllImport("advapi32", SetLastError=true)]
+    static extern bool OpenProcessToken(IntPtr process, int access, out IntPtr token);
+    [DllImport("advapi32", SetLastError=true, CharSet=CharSet.Unicode)]
+    static extern bool LookupPrivilegeValue(string? system, string name, out Luid luid);
+    [DllImport("advapi32", SetLastError=true)]
+    static extern bool AdjustTokenPrivileges(IntPtr token, bool disableAll, ref TokenPrivilege state,
+        int length, IntPtr previous, IntPtr returned);
+    [DllImport("kernel32")] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32", SetLastError=true)] static extern bool SetSystemTime(ref SystemTime time);
+
+    void ServeClock()
+    {
+        var security = new PipeSecurity();
+        security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+            PipeAccessRights.FullControl, AccessControlType.Allow));
+        security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.InteractiveSid, null),
+            PipeAccessRights.ReadWrite, AccessControlType.Allow));
+        while (!stopped)
+        {
+            try {
+                using var pipe = NamedPipeServerStreamAcl.Create(ClockPipe, PipeDirection.InOut, 1,
+                    PipeTransmissionMode.Byte, PipeOptions.None, 64, 256, security);
+                pipe.WaitForConnection();
+                var offset = new byte[8];
+                pipe.ReadExactly(offset);
+                pipe.Write(Encoding.UTF8.GetBytes(ShiftClock(BitConverter.ToInt64(offset)) ?? "ok"));
+            } catch (Exception ex) when (!stopped) {
+                EventLog.WriteEntry("clock: " + ex.Message, EventLogEntryType.Warning);
+                Thread.Sleep(1000);
+            }
+        }
+    }
+
+    static string? ShiftClock(long offsetMS)
+    {
+        if (Math.Abs(offsetMS) > MaxClockOffsetMS) return $"offset {offsetMS} ms exceeds {MaxClockOffsetMS} ms";
+        if (!OpenProcessToken(GetCurrentProcess(), 0x28, out var token)) return new Win32Exception().Message;
+        try {
+            var privilege = new TokenPrivilege { count = 1, attributes = 2 };
+            if (!LookupPrivilegeValue(null, "SeSystemtimePrivilege", out privilege.luid) ||
+                !AdjustTokenPrivileges(token, false, ref privilege, 0, IntPtr.Zero, IntPtr.Zero))
+                return new Win32Exception().Message;
+            if (Marshal.GetLastWin32Error() == 1300) return "SeSystemtimePrivilege not held";
+        } finally { CloseHandle(token); }
+        var t = DateTime.UtcNow.AddMilliseconds(offsetMS);
+        var st = new SystemTime { year = (short)t.Year, month = (short)t.Month, day = (short)t.Day,
+            hour = (short)t.Hour, minute = (short)t.Minute, second = (short)t.Second, ms = (short)t.Millisecond };
+        return SetSystemTime(ref st) ? null : new Win32Exception().Message;
+    }
+
+    // SyncClock runs in the worker. It returns the offset that the service
+    // applied, in milliseconds.
+    static object SyncClock(long hostMS)
+    {
+        long offset = hostMS - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        if (Math.Abs(offset) > MaxClockOffsetMS)
+            throw new InvalidDataException($"guest clock differs from the host by {offset} ms, more than {MaxClockOffsetMS} ms");
+        if (offset != 0) {
+            using var pipe = new NamedPipeClientStream(".", ClockPipe, PipeDirection.InOut);
+            pipe.Connect(2000);
+            pipe.Write(BitConverter.GetBytes(offset));
+            using var reader = new StreamReader(pipe, Encoding.UTF8);
+            string status = reader.ReadToEnd();
+            if (status != "ok") throw new InvalidOperationException("set clock: " + status);
+        }
+        return new { offset_ms = offset };
     }
 
     void Retire()
@@ -271,6 +356,7 @@ sealed class ClivmWinHelper : ServiceBase
                 Input(p);
                 return true;
             case "dxgi": return Dxgi.Capture();
+            case "clock": return SyncClock(p.GetProperty("unix_ms").GetInt64());
             case "probe":
                 // Two fixed colors prove that the captured pixel changes with the marker.
                 string? first = Canary(Magenta), second = first == null ? Canary(Cyan) : null;
@@ -281,7 +367,7 @@ sealed class ClivmWinHelper : ServiceBase
     }
 
     static readonly string[] Methods =
-        { "version", "root", "read", "process", "stop", "wer", "launch", "uia", "input", "dxgi", "probe" };
+        { "version", "root", "read", "process", "stop", "wer", "launch", "uia", "input", "dxgi", "probe", "clock" };
 
     // A 24-pixel nonactivating guest-only marker tests actual pixel changes
     // on an otherwise static desktop. Its own window class fills it with an

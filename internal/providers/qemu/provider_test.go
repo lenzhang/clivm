@@ -109,6 +109,48 @@ func TestRestoreBarrier(t *testing.T) {
 	}
 }
 
+// The barrier corrects a guest clock that is more than 100 ms off and
+// measures it again. A helper without the clock method keeps its skew.
+func TestRestoreBarrierClockSync(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		skew         int64
+		syncErr      error
+		syncs        int
+		wantMin, max int64
+	}{
+		{"behind", -900, nil, 1, -50, 50},
+		{"close", -60, nil, 0, -110, -10},
+		{"old helper", -900, errors.New("Unknown method"), 1, -950, -850},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			skew := tc.skew
+			p, _ := barrierProvider(t, func(context.Context, string) (int64, bool, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				return time.Now().UnixMilli() + skew, true, nil
+			})
+			syncs := 0
+			p.cfg.SyncClock = func(_ context.Context, address string) (int64, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				syncs++
+				if address != "127.0.0.1:7788" || tc.syncErr != nil {
+					return 0, tc.syncErr
+				}
+				offset := -skew
+				skew = 0
+				return offset, nil
+			}
+			r, err := p.VerifyRestoreBarrier(t.Context(), "id")
+			if err != nil || syncs != tc.syncs || r.ClockSkewMS < tc.wantMin || r.ClockSkewMS > tc.max || !r.GraphicsCanaryOK {
+				t.Fatalf("%+v %v after %d syncs", r, err, syncs)
+			}
+		})
+	}
+}
+
 // A helper that never answers must produce a report naming the stuck step,
 // the QEMU state, a saved screen and a hint, not a bare deadline error.
 func TestRestoreBarrierDiagnostics(t *testing.T) {

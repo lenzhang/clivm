@@ -202,3 +202,19 @@ func TestWindowsProbes(t *testing.T) {
 		t.Fatal(unix, ok, err)
 	}
 }
+
+// SyncGuestClock sends the host time and returns the offset the helper applied.
+func TestSyncGuestClock(t *testing.T) {
+	c := helper(t, func(req rpcRequest) (any, *RPCError) {
+		var p struct {
+			UnixMS int64 `json:"unix_ms"`
+		}
+		if req.Method != "clock" || json.Unmarshal(req.Params, &p) != nil || time.Since(time.UnixMilli(p.UnixMS)).Abs() > time.Second {
+			t.Errorf("%s %s", req.Method, req.Params)
+		}
+		return map[string]any{"offset_ms": 640}, nil
+	})
+	if offset, err := SyncGuestClock(t.Context(), c.Address); err != nil || offset != 640 {
+		t.Fatal(offset, err)
+	}
+}

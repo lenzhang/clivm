@@ -117,7 +117,7 @@ func (c *command) prepareWindows(o prepareOptions, root string) (any, error) {
 	if cfg.KernelPath != "" {
 		return nil, errors.New("unset CLIVM_QEMU_KERNEL: it starts a Linux guest instead of Windows")
 	}
-	cfg.Probe = windows.ProbeGuest
+	cfg.Probe, cfg.SyncClock = windows.ProbeGuest, windows.SyncGuestClock
 	if cfg.Firmware == "" {
 		saved, _ := bootstrap.LoadHostConfig()
 		cfg.Firmware = saved.Effective().WindowsFirmware
