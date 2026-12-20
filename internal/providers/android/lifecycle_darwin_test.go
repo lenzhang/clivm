@@ -35,7 +35,7 @@ exit 1
 	}
 	r := NewProvider("test", 5556)
 	ctx := t.Context()
-	if _, err := r.Create(ctx, providers.InstanceSpec{InstanceID: "local"}); err != nil {
+	if _, err := r.Create(ctx, providers.InstanceSpec{InstanceID: "local", WorkDir: t.TempDir()}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -98,7 +98,7 @@ exit 1
 	if err = r.Resume(ctx, "local"); err != nil {
 		t.Fatal(err)
 	}
-	cmd := r.cmd
+	cmd := r.emu.cmd
 	if err = r.Destroy(ctx, "local"); err != nil {
 		t.Fatal(err)
 	}

@@ -17,11 +17,19 @@ func TestHeadless(t *testing.T) {
 		t.Fatal(args, err)
 	}
 	r := NewProvider("Pixel_9", 5554)
-	h, err := r.Create(t.Context(), providers.InstanceSpec{InstanceID: "test"})
-	if err != nil || h.ControlEndpoint != "emulator-5554" {
+	work := t.TempDir()
+	h, err := r.Create(t.Context(), providers.InstanceSpec{InstanceID: "test", WorkDir: work})
+	if err != nil || h.ControlEndpoint != "emulator-5554" || filepath.Dir(h.WorkDir) != work {
 		t.Fatal(h, err)
 	}
 	if err = r.Destroy(t.Context(), "test"); err != nil {
+		t.Fatal(err)
+	}
+	// The instance directory is removed and the shared work root is kept.
+	if _, err = os.Stat(h.WorkDir); !os.IsNotExist(err) {
+		t.Fatal("instance directory left behind", err)
+	}
+	if _, err = os.Stat(work); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -34,7 +42,7 @@ func TestWarmSnapshot(t *testing.T) {
 		t.Fatal(args, err)
 	}
 	ctx := t.Context()
-	if _, err := r.Create(ctx, providers.InstanceSpec{InstanceID: "one"}); err != nil {
+	if _, err := r.Create(ctx, providers.InstanceSpec{InstanceID: "one", WorkDir: t.TempDir()}); err != nil {
 		t.Fatal(err)
 	}
 	a, err := r.Adapter("one")
@@ -78,7 +86,7 @@ func TestAVDSnapshotRestore(t *testing.T) {
 	t.Setenv("CLIVM_ANDROID_SNAPSHOT", "")
 	ctx := t.Context()
 	r := NewProvider("Pixel", 5554)
-	if _, err := r.Create(ctx, providers.InstanceSpec{InstanceID: "source"}); err != nil {
+	if _, err := r.Create(ctx, providers.InstanceSpec{InstanceID: "source", WorkDir: t.TempDir()}); err != nil {
 		t.Fatal(err)
 	}
 	defer r.Destroy(ctx, "source")
@@ -104,7 +112,7 @@ func TestAVDSnapshotRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	fork := NewProvider("Pixel", 5556)
-	if _, err = fork.Create(ctx, providers.InstanceSpec{InstanceID: "fork", CheckpointPath: dir}); err != nil {
+	if _, err = fork.Create(ctx, providers.InstanceSpec{InstanceID: "fork", CheckpointPath: dir, WorkDir: t.TempDir()}); err != nil {
 		t.Fatal(err)
 	}
 	defer fork.Destroy(ctx, "fork")
