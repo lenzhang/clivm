@@ -1,11 +1,13 @@
 package unixnu
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/png"
 	"io"
 	"net"
 	"os"
@@ -19,6 +21,7 @@ import (
 
 	"clivm/internal/protocol"
 	"clivm/internal/providers"
+	"clivm/internal/providers/qemu"
 	"clivm/internal/storage"
 )
 
@@ -94,6 +97,14 @@ func TestBuildQEMUArgs(t *testing.T) {
 	if !slices.Contains(a, "ramfb") || !strings.HasSuffix(values(a, "-drive")[1], "readonly=on,file.locking=off,file=/base/os,,readonly=off") {
 		t.Fatal(a)
 	}
+	extra := []string{"-drive", "if=none,id=iso,media=cdrom,file=/My Disk/tools.iso", "-device", "usb-storage,drive=iso"}
+	a, err = BuildQEMUArgs(Config{Backend: BackendQEMUHVF, Resolution: "1280X800", ExtraArgs: extra}, x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(a, "virtio-gpu-pci,xres=1280,yres=800") || !slices.Equal(a[len(a)-len(extra):], extra) {
+		t.Fatal(a)
+	}
 }
 
 func TestBuildCrosvmArgs(t *testing.T) {
@@ -131,14 +142,43 @@ func TestBuildCrosvmArgs(t *testing.T) {
 	if err != nil || slices.Contains(a, "--cpu-affinity") || !slices.Contains(a, "--hugepages") || !slices.Contains(a, "--simplefb") {
 		t.Fatal(a, err)
 	}
+	expect(t, a, "--simplefb", "width=1920,height=1080")
+	a, err = BuildCrosvmArgs(Config{Backend: BackendCrosvmKVM, GPU: "ramfb", Resolution: "1280x800"}, x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, a, "--simplefb", "width=1280,height=800")
 }
 
 func TestInvalidArgs(t *testing.T) {
 	for _, c := range []Config{{Backend: BackendCrosvmKVM}, {Backend: BackendQEMUHVF, EnableKSM: true},
-		{Backend: BackendQEMUKVM, GPU: "bad"}, {Backend: BackendQEMUHVF, CPUs: -1}} {
+		{Backend: BackendQEMUKVM, GPU: "bad"}, {Backend: BackendQEMUHVF, CPUs: -1}, {Backend: BackendQEMUHVF, GPU: "droidvm-gpu"}} {
 		if _, err := BuildQEMUArgs(c, paths()); err == nil {
 			t.Fatal(c)
 		}
+	}
+	for name, c := range map[string]Config{
+		"ramfb resolution":  {Backend: BackendQEMUHVF, GPU: "ramfb", Resolution: "1280x800"},
+		"bad resolution":    {Backend: BackendQEMUHVF, Resolution: "1280"},
+		"tiny resolution":   {Backend: BackendQEMUHVF, Resolution: "10x10"},
+		"crosvm virtio-gpu": {Backend: BackendCrosvmKVM, Resolution: "1280x800"},
+		"crosvm extra":      {Backend: BackendCrosvmKVM, ExtraArgs: []string{"--gpu", "x"}},
+		"window":            {Backend: BackendQEMUHVF, ExtraArgs: []string{"-display", "cocoa"}},
+		"monitor":           {Backend: BackendQEMUHVF, ExtraArgs: []string{"--monitor=stdio"}},
+		"qmp":               {Backend: BackendQEMUHVF, ExtraArgs: []string{"-qmp", "tcp:0.0.0.0:4444"}},
+		"vnc":               {Backend: BackendQEMUKVM, ExtraArgs: []string{"-vnc", ":0"}},
+	} {
+		build := BuildQEMUArgs
+		if !c.Backend.qemu() {
+			build = BuildCrosvmArgs
+		}
+		if a, err := build(c, paths()); err == nil {
+			t.Errorf("%s: accepted %q", name, a)
+		}
+	}
+	// DroidVM's crosvm accepts its own GPU name.
+	if a, err := BuildCrosvmArgs(Config{Backend: BackendCrosvmGunyah, GPU: "droidvm-gpu"}, paths()); err != nil || !slices.Contains(a, "--gpu") {
+		t.Fatal(a, err)
 	}
 	x := paths()
 	x.ControlPort = x.AppBridgePort
@@ -853,5 +893,109 @@ func TestSnapshotRestore(t *testing.T) {
 			must(t, os.WriteFile(filepath.Join(copy.WorkDir, "data-store.img"), []byte("changed"), 0600))
 			contents(t, filepath.Join(s.CheckpointPath, "data-store.img"), "data-store.img")
 		}
+	}
+}
+
+// Startup failures name the step and keep the end of runtime.log, which
+// Destroy removes together with the instance.
+func TestStartupErrorsIncludeLog(t *testing.T) {
+	for _, tc := range []struct {
+		name, script string
+		timeout      time.Duration
+		want         []string
+	}{
+		{"exit", `echo "qemu-system-aarch64: -device droidvm-gpu: 'droidvm-gpu' is not a valid device model name" >&2; exit 1`, 10 * time.Second,
+			[]string{"start qemu: VM process exited: exit status 1", "runtime.log:\nqemu-system-aarch64: -device droidvm-gpu"}},
+		{"silent", `echo "qemu-system-aarch64: warning: host does not support a requested feature" >&2; exec sleep 30`, 500 * time.Millisecond,
+			[]string{"start qemu: QEMU monitor ", "did not answer within", "last error: ", "context deadline exceeded", "runtime.log:\nqemu-system-aarch64: warning"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := template(t)
+			bin := filepath.Join(t.TempDir(), "qemu")
+			must(t, os.WriteFile(bin, []byte("#!/bin/sh\n"+tc.script+"\n"), 0700))
+			p := NewProvider(Config{Backend: BackendQEMUHVF, Binary: bin})
+			h, err := p.Create(t.Context(), s)
+			must(t, err)
+			ctx, cancel := context.WithTimeout(t.Context(), tc.timeout)
+			defer cancel()
+			err = p.Start(ctx, h.InstanceID)
+			if err == nil {
+				t.Fatal("started")
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("missing %q in %v", want, err)
+				}
+			}
+			if strings.Count(err.Error(), "runtime.log:") != 1 {
+				t.Error("log repeated", err)
+			}
+			if tc.name == "silent" && !errors.Is(err, context.DeadlineExceeded) {
+				t.Error(err)
+			}
+			must(t, p.Destroy(t.Context(), h.InstanceID))
+			absent(t, h.WorkDir)
+		})
+	}
+}
+
+// A failed barrier names the step, the QEMU state, a screen saved beside the
+// instance directories and a hint, instead of a bare deadline error.
+func TestRestoreBarrierDiagnostics(t *testing.T) {
+	unreachable := func(ctx context.Context, _ string) (providers.BarrierReport, error) {
+		<-ctx.Done()
+		return providers.BarrierReport{}, errors.Join(ctx.Err(), &GuestUnreachableError{Attempts: 3, Err: io.EOF})
+	}
+	silent := func(ctx context.Context, _ string) (providers.BarrierReport, error) {
+		<-ctx.Done()
+		return providers.BarrierReport{}, ctx.Err()
+	}
+	blank := func(context.Context, string) (providers.BarrierReport, error) {
+		return providers.BarrierReport{ChannelOK: true, NetworkResetOK: true}, nil
+	}
+	for _, tc := range []struct {
+		name     string
+		probe    GuestProbe
+		pause    bool
+		deadline bool
+		want     []string
+	}{
+		{"refused", unreachable, false, true, []string{"guest helper did not answer on 127.0.0.1:", "(guest TCP 7733) within", "after 3 attempts, last error: EOF: context deadline exceeded\n", "nothing listens on TCP 7733"}},
+		{"silent", silent, false, true, []string{"guest helper did not answer on", "within 300ms: context deadline exceeded\n", "stuck in firmware"}},
+		{"canary", blank, false, false, []string{"answered but the barrier failed: graphics canary did not change\n", "CLIVM_UNIXNU_GPU"}},
+		{"stopped", healthy, true, false, []string{"QEMU did not report a running guest: guest not running", "QEMU: stopped", "guest-panicked"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := template(t)
+			p := NewProvider(Config{Backend: BackendQEMUHVF, Starter: &mockStarter{}, GuestProbe: tc.probe})
+			p.barrierWait = 300 * time.Millisecond
+			h, err := p.Create(t.Context(), s)
+			must(t, err)
+			defer p.Destroy(t.Context(), h.InstanceID)
+			must(t, p.Start(t.Context(), h.InstanceID))
+			if tc.pause {
+				// Stop the guest behind the provider's back, as a crash would.
+				must(t, p.instances[h.InstanceID].qmp(t.Context(), (*qemu.QMPClient).Stop))
+			}
+			r, err := p.VerifyRestoreBarrier(t.Context(), h.InstanceID)
+			if err == nil || r.FailureReason != err.Error() || errors.Is(err, context.DeadlineExceeded) != tc.deadline {
+				t.Fatal(r, err)
+			}
+			screen := filepath.Join(s.WorkDir, "diagnostics", filepath.Base(h.WorkDir)+"-barrier.png")
+			want := append(tc.want, "screen: "+screen, "hint: ")
+			if !tc.pause {
+				want = append(want, "QEMU: running")
+			}
+			for _, w := range want {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("missing %q in %v", w, err)
+				}
+			}
+			data, err := os.ReadFile(screen)
+			must(t, err)
+			if _, err := png.Decode(bytes.NewReader(data)); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

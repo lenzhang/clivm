@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"clivm/internal/providers/qemu"
 )
 
 // InstancePaths contains resolved image paths. Boot and Data are private
@@ -29,14 +31,46 @@ func (i InstancePaths) socket(b Backend) string {
 
 func validPort(n int) bool { return n > 0 && n <= 65535 }
 
+// QEMU options that would open a window, take over the terminal or replace
+// the loopback VNC and QMP endpoints that CLIVM manages. The Windows QEMU
+// provider rejects the same options in CLIVM_QEMU_EXTRA_ARGS.
+var reservedQEMUArgs = map[string]bool{
+	"display": true, "vnc": true, "spice": true, "nographic": true, "curses": true,
+	"qmp": true, "qmp-pretty": true, "monitor": true, "mon": true, "daemonize": true,
+}
+
 func (c Config) validate(i InstancePaths) error {
 	if c.CPUs < 1 || c.CPUs > 256 || c.MemoryMiB < 1 {
 		return errors.New("invalid vCPU count or memory size")
 	}
 	switch c.GPU {
-	case "virtio-gpu", "droidvm-gpu", "ramfb":
+	case "virtio-gpu", "ramfb":
+	case "droidvm-gpu":
+		// QEMU has no device of that name and would exit at startup.
+		if c.Backend.qemu() {
+			return errors.New("GPU droidvm-gpu requires a crosvm backend: QEMU supports virtio-gpu or ramfb")
+		}
 	default:
-		return fmt.Errorf("unknown GPU %q", c.GPU)
+		return fmt.Errorf("unknown GPU %q: use virtio-gpu, ramfb or, with crosvm, droidvm-gpu", c.GPU)
+	}
+	if c.Resolution != "" {
+		if _, _, err := qemu.ParseResolution(c.Resolution); err != nil {
+			return err
+		}
+		if c.Backend.qemu() && c.GPU != "virtio-gpu" || !c.Backend.qemu() && c.GPU != "ramfb" {
+			return fmt.Errorf("resolution %s requires virtio-gpu with QEMU or ramfb with crosvm, not %s with %s", c.Resolution, c.GPU, c.Backend)
+		}
+	}
+	if len(c.ExtraArgs) > 0 && !c.Backend.qemu() {
+		return errors.New("extra arguments require a QEMU backend")
+	}
+	for _, arg := range c.ExtraArgs {
+		if name, ok := strings.CutPrefix(arg, "-"); ok {
+			name, _, _ = strings.Cut(strings.TrimPrefix(name, "-"), "=")
+			if reservedQEMUArgs[name] {
+				return fmt.Errorf("extra QEMU argument %s is managed by CLIVM", arg)
+			}
+		}
 	}
 	if c.EnableKSM && c.Backend != BackendQEMUKVM {
 		return errors.New("KSM requires qemu-kvm")
@@ -99,6 +133,10 @@ func BuildQEMUArgs(cfg Config, inst InstancePaths) ([]string, error) {
 	gpu := c.GPU
 	if gpu == "virtio-gpu" {
 		gpu = "virtio-gpu-pci"
+		if c.Resolution != "" {
+			w, h, _ := qemu.ParseResolution(c.Resolution)
+			gpu += fmt.Sprintf(",xres=%d,yres=%d", w, h)
+		}
 	}
 	args = append(args, "-device", gpu)
 	writable := "format=raw,readonly=off"
@@ -117,7 +155,8 @@ func BuildQEMUArgs(cfg Config, inst InstancePaths) ([]string, error) {
 	if inst.AppBridgePort != 0 {
 		netdev += ",hostfwd=tcp:" + loopback(inst.AppBridgePort) + "-:" + strconv.Itoa(c.GuestBridgePort)
 	}
-	return append(args, "-netdev", netdev, "-device", "virtio-net-pci,id=nic0,netdev=net0"), nil
+	args = append(args, "-netdev", netdev, "-device", "virtio-net-pci,id=nic0,netdev=net0")
+	return append(args, c.ExtraArgs...), nil
 }
 
 // BuildCrosvmArgs targets DroidVM's crosvm with VNC support.
@@ -155,7 +194,11 @@ func BuildCrosvmArgs(cfg Config, inst InstancePaths) ([]string, error) {
 		args = append(args, "--net", c.CrosvmNet)
 	}
 	if c.GPU == "ramfb" {
-		args = append(args, "--simplefb", "width=1920,height=1080")
+		w, h := 1920, 1080
+		if c.Resolution != "" {
+			w, h, _ = qemu.ParseResolution(c.Resolution)
+		}
+		args = append(args, "--simplefb", fmt.Sprintf("width=%d,height=%d", w, h))
 	} else {
 		args = append(args, "--gpu", "backend=2d,displays=[[hidden=true]]")
 	}
