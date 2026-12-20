@@ -341,3 +341,46 @@ func TestRemotePointer(t *testing.T) {
 		t.Fatal(calls)
 	}
 }
+
+// LaunchApp tries the main ability from bm dump, its short name and then
+// EntryAbility, and reads aa start's output, as hdc reports success anyway.
+func TestLaunchAbilities(t *testing.T) {
+	const missing = "error: failed to start ability.\nError Code:10104001  Error Message:The specified ability does not exist"
+	for _, tc := range []struct {
+		dump    string
+		started string // the ability that starts
+		tried   []string
+		err     string
+	}{
+		{`{"mainElementName": "com.ohos.calculator.CalculatorAbility"}`, "CalculatorAbility",
+			[]string{"com.ohos.calculator.CalculatorAbility", "CalculatorAbility"}, ""},
+		{`{"mainElementName": "EntryAbility"}`, "EntryAbility", []string{"EntryAbility"}, ""},
+		{`{"mainElementName": "x;reboot"}`, "EntryAbility", []string{"EntryAbility"}, ""},
+		{`error: bundle not found`, "none", []string{"EntryAbility"}, "10104001"},
+	} {
+		a, err := NewHarmonyAdapter(provider.HDC{Target: "127.0.0.1:1234"}, protocol.EnvironmentRecipe{AppID: "com.ohos.calculator"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var tried []string
+		a.run = func(_ context.Context, args ...string) ([]byte, error) {
+			switch args[1] {
+			case "bm":
+				return []byte(tc.dump), nil
+			case "aa":
+				tried = append(tried, args[4])
+				if args[4] == tc.started {
+					return []byte("start ability successfully.\n"), nil
+				}
+				return []byte(missing), nil
+			case "pidof":
+				return []byte("2629\n"), nil
+			}
+			return nil, errors.New("unexpected")
+		}
+		pid, err := a.LaunchApp(t.Context(), "com.ohos.calculator")
+		if !slices.Equal(tried, tc.tried) || (tc.err == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.err) || err == nil && pid != 2629 {
+			t.Errorf("%s: tried %v, pid %d, %v", tc.dump, tried, pid, err)
+		}
+	}
+}

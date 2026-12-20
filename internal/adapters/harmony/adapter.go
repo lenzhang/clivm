@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,6 +44,8 @@ type HarmonyAdapter struct {
 
 var _ adapters.DeviceAdapter = (*HarmonyAdapter)(nil)
 var identifier = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$`)
+
+var mainElement = regexp.MustCompile(`"mainElementName":\s*"([^"]+)"`)
 
 func NewHarmonyAdapter(h provider.HDC, r protocol.EnvironmentRecipe) (*HarmonyAdapter, error) {
 	if err := provider.ValidateTarget(h.Target); err != nil {
@@ -292,17 +295,64 @@ func (a *HarmonyAdapter) LaunchApp(ctx context.Context, id string) (int, error) 
 	if id != a.recipe.AppID {
 		return 0, errors.New("unexpected bundle")
 	}
-	if _, err := a.run(ctx, "shell", "aa", "start", "-a", "EntryAbility", "-b", id); err != nil {
-		return 0, err
+	var err error
+	for _, ability := range a.abilities(ctx, id) {
+		var out []byte
+		out, err = a.run(ctx, "shell", "aa", "start", "-a", ability, "-b", id)
+		// hdc reports success for a command that failed in the guest.
+		if err == nil && !bytes.Contains(out, []byte("start ability successfully")) {
+			err = fmt.Errorf("aa start -a %s -b %s: %s", ability, id, firstLines(out, 2))
+		}
+		// 10104001: the specified ability does not exist. Try the next name.
+		if err == nil || !bytes.Contains(out, []byte("10104001")) {
+			break
+		}
 	}
-	p, err := a.ProcessGroup(ctx, id)
 	if err != nil {
 		return 0, err
 	}
-	if len(p.Members) == 0 {
-		return 0, errors.New("missing app PID")
+	// The process appears shortly after aa start returns.
+	for deadline := time.Now().Add(3 * time.Second); ; {
+		p, err := a.ProcessGroup(ctx, id)
+		if err != nil {
+			return 0, err
+		}
+		if len(p.Members) > 0 {
+			return p.Members[0].PID, nil
+		}
+		if time.Now().After(deadline) {
+			return 0, errors.New("missing app PID")
+		}
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
 	}
-	return p.Members[0].PID, nil
+}
+
+// abilities lists names for the ability the launcher starts. bm dump gives
+// it as mainElementName. Stage model apps name it alone, such as
+// EntryAbility, the DevEco default. Older apps prefix the bundle, as in
+// com.ohos.calculator.CalculatorAbility, and aa start takes CalculatorAbility.
+func (a *HarmonyAdapter) abilities(ctx context.Context, bundle string) []string {
+	var names []string
+	out, err := a.run(ctx, "shell", "bm", "dump", "-n", bundle)
+	if m := mainElement.FindSubmatch(out); err == nil && m != nil && identifier.Match(m[1]) {
+		names = append(names, string(m[1]))
+		if i := bytes.LastIndexByte(m[1], '.'); i >= 0 {
+			names = append(names, string(m[1][i+1:]))
+		}
+	}
+	if !slices.Contains(names, "EntryAbility") {
+		names = append(names, "EntryAbility")
+	}
+	return names
+}
+
+func firstLines(b []byte, n int) string {
+	lines := strings.SplitN(strings.TrimSpace(string(b)), "\n", n+1)
+	return strings.Join(lines[:min(n, len(lines))], " ")
 }
 
 func (a *HarmonyAdapter) StopApp(ctx context.Context, id string) error {
