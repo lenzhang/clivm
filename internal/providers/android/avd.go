@@ -294,8 +294,7 @@ func (r *Provider) VerifyRestoreBarrier(ctx context.Context, id string) (provide
 		}
 	}
 	b.ChannelOK = true
-	b.ClockSkewMS, err = a.ClockSkew(ctx)
-	if err != nil {
+	if b.ClockSkewMS, err = clockSkew(ctx, a); err != nil {
 		return b, err
 	}
 	// Discard any restored app sockets before the daemon launches the target.
@@ -313,6 +312,23 @@ func (r *Provider) VerifyRestoreBarrier(ctx context.Context, id string) (provide
 	_, err = a.CaptureFrame(ctx, 0)
 	b.GraphicsCanaryOK = err == nil
 	return b, err
+}
+
+// clockSkew measures the guest clock again after two seconds when the first
+// reading is within a second of the daemon's 1000 ms limit. The emulator sets
+// the guest clock from a whole-second RTC at boot and again after a snapshot
+// load, so a reading taken just before an adjustment can be off.
+func clockSkew(ctx context.Context, a *device.Adapter) (int64, error) {
+	skew, err := a.ClockSkew(ctx)
+	if err != nil || max(skew, -skew) <= 1000 || max(skew, -skew) > 2000 {
+		return skew, err
+	}
+	select {
+	case <-ctx.Done():
+		return skew, nil
+	case <-time.After(2 * time.Second):
+	}
+	return a.ClockSkew(ctx)
 }
 
 func (*Provider) FocusNativeWindow(context.Context, string) error { return errors.ErrUnsupported }

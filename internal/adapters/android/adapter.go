@@ -428,30 +428,13 @@ func (a *Adapter) Shutdown(ctx context.Context) error {
 	return err
 }
 
+// ClockSkew returns the guest clock's offset from the host in milliseconds,
+// outside the uncertainty of the adb round trip.
 func (a *Adapter) ClockSkew(ctx context.Context) (int64, error) {
-	data, err := a.adb(ctx, "shell", "date", "+%s%3N")
-	// Some date implementations omit %3N or echo it literally.
-	stamp := strings.TrimSuffix(strings.TrimSpace(string(data)), "%3N")
-	if err == nil && len(stamp) == 13 {
-		if ms, err := strconv.ParseInt(stamp, 10, 64); err == nil {
-			return ms - time.Now().UnixMilli(), nil
-		}
-	}
-	if err != nil || len(stamp) != 10 {
-		if ctx.Err() != nil {
-			return 0, ctx.Err()
-		}
-		data, err = a.adb(ctx, "shell", "date", "+%s")
-		if err != nil {
-			return 0, err
-		}
-		stamp = strings.TrimSpace(string(data))
-	}
-	sec, err := strconv.ParseInt(stamp, 10, 64)
-	if err != nil {
-		return 0, err
-	}
-	return sec*1000 - time.Now().UnixMilli(), nil
+	skew, _, _, err := adapters.MeasureClockSkew(ctx, func(ctx context.Context, format string) ([]byte, error) {
+		return a.adb(ctx, "shell", "date", format)
+	})
+	return skew, err
 }
 
 func (a *Adapter) Power(ctx context.Context, run bool) error {

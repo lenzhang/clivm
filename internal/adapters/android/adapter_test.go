@@ -334,33 +334,41 @@ func TestLaunchAppPID(t *testing.T) {
 
 func TestClockSkew(t *testing.T) {
 	for _, tc := range []struct {
-		output string
-		wantMS int64
+		output  string
+		wantMS  int64
+		precise bool
 	}{
-		{"1797074400123\r\n", 1797074400123},
-		{"1797074400\n", 1797074400000},
-		{"1797074400%3N", 1797074400000},
-		{"", 1797074400000},
+		{"1797074400123\r\n", 1797074400123, true},
+		{"1797074400\n", 1797074400000, false},
+		{"1797074400%3N", 1797074400000, false},
+		{"", 1797074400000, false},
 	} {
 		a := Adapter{Serial: "emulator-5554"}
 		var calls []string
 		a.Run = func(_ context.Context, _ string, args ...string) ([]byte, error) {
 			calls = append(calls, strings.Join(args[2:], " "))
-			if tc.output == "" {
-				if args[4] == "+%s%3N" {
-					return nil, errors.New("unsupported format")
-				}
+			switch {
+			case args[4] == "+%s":
 				return []byte("1797074400"), nil
+			case tc.output == "":
+				return nil, errors.New("unsupported format")
 			}
 			return []byte(tc.output), nil
 		}
 		want := []string{"shell date +%s%3N"}
-		if tc.output == "" {
+		if !tc.precise {
 			want = append(want, "shell date +%s")
 		}
 		before := time.Now().UnixMilli()
 		skew, err := a.ClockSkew(t.Context())
-		if err != nil || skew < tc.wantMS-time.Now().UnixMilli() || skew > tc.wantMS-before || !slices.Equal(calls, want) {
+		after := time.Now().UnixMilli()
+		// The guest clock is days behind. A whole-second reading may be up
+		// to 999 ms later than it says.
+		slack := int64(0)
+		if !tc.precise {
+			slack = 999
+		}
+		if err != nil || skew < tc.wantMS-after+slack || skew > tc.wantMS-before+slack || !slices.Equal(calls, want) {
 			t.Fatal(tc.output, skew, calls, err)
 		}
 	}
