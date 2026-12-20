@@ -15,6 +15,7 @@ import (
 
 	"clivm/internal/protocol"
 	"clivm/internal/providers/harmony"
+	"clivm/internal/providers/darwin"
 	"clivm/internal/providers/qemu"
 )
 
@@ -263,12 +264,17 @@ func inspect(ctx context.Context, target protocol.TargetOS, cfg HostConfig) (Tar
 		if target == protocol.TargetMacOS {
 			r.check("macOS template", dir)
 			backend := "unixnu-virt"
-			if dir != "" && file(filepath.Join(dir, "Disk.img")) != "" {
+			vz := dir != "" && darwin.IsVZBundle(dir)
+			if vz {
 				backend = "apple-vz"
-				r.check("clivm-vz-runner", macHelper("clivm-vz-runner"))
-				// clivmd registers apple-vz without a runner, so Start always
-				// fails. Do not report a VZ bundle as bootable.
-				r.Missing = append(r.Missing, "VZ runner in clivmd (use a UniXNU template with --provider unixnu-virt)")
+				runner := macHelper("clivm-vz-runner")
+				r.check("clivm-vz-runner", runner)
+				if runner != "" {
+					if err := darwin.CheckRunner(ctx, runner); err != nil {
+						r.Missing = append(r.Missing, "current clivm-vz-runner (run clivm setup --target macos)")
+						r.Optional["clivm-vz-runner"] = err.Error()
+					}
+				}
 			} else {
 				r.checkQEMU(ctx, "qemu-system-aarch64")
 				r.Optional["clivm-vz-runner"] = first(macHelper("clivm-vz-runner"), "not installed")
@@ -276,12 +282,30 @@ func inspect(ctx context.Context, target protocol.TargetOS, cfg HostConfig) (Tar
 			r.Tasks["boot"] = capability(backend, r.Missing...)
 			helper := macHelper("clivm-macos-helper")
 			r.Optional["clivm-macos-helper"] = first(helper, "not installed")
-			var need string
-			if helper == "" {
-				need = "clivm-macos-helper"
+			if vz {
+				// The helper runs in the guest. Only a template that clivm
+				// template prepare wrote records that it is installed.
+				task := r.guestTask("clivm-macos-helper", "guest helper in the template (clivm template prepare --target macos)")
+				if rec := darwin.ReadPrepared(dir); rec != nil {
+					task = capability("clivm-macos-helper", r.Missing...)
+					note := fmt.Sprintf("helper %s installed by clivm template prepare on %s in macOS %s (%s), user %s",
+						rec.HelperVersion, rec.PreparedAt.Format("2006-01-02"), rec.OSVersion, rec.OSBuild, rec.User)
+					if !rec.Verified {
+						note += "; its check boot failed"
+					}
+					r.Optional["guest helper"] = note
+				} else if len(r.Missing) == 0 {
+					r.Setup = first(r.Setup, "Install the guest helper: clivm template prepare --target macos --source "+dir+" --name NAME")
+				}
+				r.setTasks(task, "deploy", "screenshot", "interact", "sqlite")
+			} else {
+				var need string
+				if helper == "" {
+					need = "clivm-macos-helper"
+				}
+				task := r.guestTask("clivm-macos-helper", need)
+				r.setTasks(task, "deploy", "screenshot", "interact", "sqlite")
 			}
-			task := r.guestTask("clivm-macos-helper", need)
-			r.setTasks(task, "deploy", "screenshot", "interact", "sqlite")
 		} else {
 			r.check("Windows template", dir)
 			r.checkQEMU(ctx, windowsQEMU())

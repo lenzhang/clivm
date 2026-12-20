@@ -308,24 +308,48 @@ func TestDoctorAndroidPATHOnly(t *testing.T) {
 
 func TestDoctorDesktopTasks(t *testing.T) {
 	root := host(t)
-	for _, name := range []string{"Disk.img", "Aux.img", "HardwareModel.bin", "MachineID.bin"} {
+	for _, name := range []string{"Disk.img", "Aux.img", "HardwareModel.bin", "MachineIdentifier.bin"} {
 		write(t, ".clivm/templates/macos/"+name, []byte("template"))
 	}
 	d, err := Doctor(t.Context(), protocol.TargetMacOS)
 	must(t, err)
-	checkTask(t, d.Targets[0], "boot", "missing", "apple-vz", "clivm-vz-runner", "VZ runner in clivmd (use a UniXNU template with --provider unixnu-virt)")
+	checkTask(t, d.Targets[0], "boot", "missing", "apple-vz", "clivm-vz-runner")
+	// A runner from before this CLIVM, or one without the entitlement.
 	script(t, "bin/clivm-vz-runner", "exit 1")
 	d, err = Doctor(t.Context(), protocol.TargetMacOS)
 	must(t, err)
-	// clivmd cannot start VZ guests, whatever the host has installed.
-	checkTask(t, d.Targets[0], "boot", "missing", "apple-vz", "VZ runner in clivmd (use a UniXNU template with --provider unixnu-virt)")
-	vz := "VZ runner in clivmd (use a UniXNU template with --provider unixnu-virt)"
-	checkTask(t, d.Targets[0], "interact", "missing", "clivm-macos-helper", vz, "clivm-macos-helper")
+	stale := "current clivm-vz-runner (run clivm setup --target macos)"
+	checkTask(t, d.Targets[0], "boot", "missing", "apple-vz", stale)
+	if !strings.Contains(d.Targets[0].Optional["clivm-vz-runner"], "older than this CLIVM") {
+		t.Fatal(d.Targets[0].Optional)
+	}
+	script(t, "bin/clivm-vz-runner", `[ "$1" = version ] && echo '{"protocol":2,"virtualization_entitlement":false}'`)
+	d, err = Doctor(t.Context(), protocol.TargetMacOS)
+	must(t, err)
+	if !strings.Contains(d.Targets[0].Optional["clivm-vz-runner"], "com.apple.security.virtualization") {
+		t.Fatal(d.Targets[0].Optional)
+	}
+	script(t, "bin/clivm-vz-runner", `[ "$1" = version ] && echo '{"protocol":2,"virtualization_entitlement":true}'`)
+	d, err = Doctor(t.Context(), protocol.TargetMacOS)
+	must(t, err)
+	checkTask(t, d.Targets[0], "boot", "ready", "apple-vz")
+	// The helper must be in the template; one on the host does not count.
 	script(t, "bin/clivm-macos-helper", "exit 1")
 	d, err = Doctor(t.Context(), protocol.TargetMacOS)
 	must(t, err)
+	inGuest := "guest helper in the template (clivm template prepare --target macos)"
+	checkTask(t, d.Targets[0], "interact", "partial", "clivm-macos-helper", inGuest)
+	if !strings.Contains(d.Targets[0].Setup, "clivm template prepare --target macos --source ") {
+		t.Fatal(d.Targets[0].Setup)
+	}
+	write(t, ".clivm/templates/macos/clivm-prepared.json", []byte(`{"user":"clivm","helper_version":"0.3.0","os_version":"27.3","os_build":"26C62","verified":true,"prepared_at":"2026-12-20T00:00:00Z"}`))
+	d, err = Doctor(t.Context(), protocol.TargetMacOS)
+	must(t, err)
 	for _, name := range []string{"deploy", "screenshot", "interact", "sqlite"} {
-		checkTask(t, d.Targets[0], name, "missing", "clivm-macos-helper", vz)
+		checkTask(t, d.Targets[0], name, "ready", "clivm-macos-helper")
+	}
+	if note := d.Targets[0].Optional["guest helper"]; !strings.Contains(note, "helper 0.3.0") || !strings.Contains(note, "macOS 27.3 (26C62)") {
+		t.Fatal(note)
 	}
 
 	write(t, ".clivm/templates/windows/disk.qcow2", []byte("disk"))

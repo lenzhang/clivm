@@ -3,7 +3,9 @@ package bootstrap
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -148,6 +150,28 @@ func macHelper(name string) string {
 	return first(executable(filepath.Join("bin", name)), executable(filepath.Join(home, ".clivm/bin", name)), executable(name))
 }
 
+// olderThanSources reports whether a checkout's Swift package in dir has
+// changed since binary was built. Outside a checkout it is false.
+func olderThanSources(binary, dir string) bool {
+	built, err := os.Stat(binary)
+	if err != nil {
+		return true
+	}
+	newer := false
+	for _, root := range []string{filepath.Join(dir, "Package.swift"), filepath.Join(dir, "Sources")} {
+		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || newer {
+				return nil
+			}
+			if info, err := d.Info(); err == nil && info.Mode().IsRegular() && info.ModTime().After(built.ModTime()) {
+				newer = true
+			}
+			return nil
+		})
+	}
+	return newer
+}
+
 func (r *SetupReport) buildMacHelpers(ctx context.Context) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -158,7 +182,7 @@ func (r *SetupReport) buildMacHelpers(ctx context.Context) error {
 		{"native/macos-helper", "clivm-macos-helper"},
 		{"native/macos-vz-runner", "clivm-vz-runner"},
 	} {
-		if macHelper(pkg.name) != "" {
+		if installed := macHelper(pkg.name); installed != "" && !olderThanSources(installed, pkg.dir) {
 			continue
 		}
 		if swift == "" || file(filepath.Join(pkg.dir, "Package.swift")) == "" {
@@ -195,6 +219,11 @@ func (r *SetupReport) buildMacHelpers(ctx context.Context) error {
 				return err
 			}
 			dst := filepath.Join(dir, pkg.name)
+			// A new file, not an overwrite, so a running copy keeps its
+			// valid code signature.
+			if err := os.Remove(dst); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
 			if _, err := storage.NewDriver().CloneFile(ctx, src, dst); err != nil {
 				return err
 			}

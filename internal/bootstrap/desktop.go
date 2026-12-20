@@ -7,6 +7,7 @@ import (
 
 	"clivm/internal/protocol"
 	"clivm/internal/providers/qemu"
+	"clivm/internal/providers/darwin"
 	"clivm/internal/providers/unixnu"
 	"clivm/internal/template"
 )
@@ -82,7 +83,7 @@ func templateGuide(target protocol.TargetOS) string {
 	if target == protocol.TargetWindows {
 		return "clivm template build --name win11 --target windows --from-iso /path/to/Win11_Arm64.iso --out ~/.clivm/templates"
 	}
-	return "clivm template build --name macos-base --target macos --from-ipsw /path/to/UniversalMac.ipsw --out ~/.clivm/templates"
+	return "clivm template prepare --target macos --name macos --download (installs the newest macOS this Mac supports; needs macOS 27 or later)"
 }
 
 // Prefer an installed guest to staged installation media. In particular, an
@@ -144,7 +145,7 @@ func findTemplate(target protocol.TargetOS, cfg HostConfig) (ready, staged strin
 				if _, err := c.ResolveTemplate(dir); err == nil {
 					return abs, ""
 				}
-				if file(filepath.Join(dir, "Disk.img")) != "" && file(filepath.Join(dir, "Aux.img")) != "" && file(filepath.Join(dir, "HardwareModel.bin")) != "" && file(filepath.Join(dir, "MachineID.bin")) != "" {
+				if darwin.IsVZBundle(dir) {
 					return abs, ""
 				}
 			}

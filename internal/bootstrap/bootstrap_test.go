@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"clivm/internal/protocol"
 	"clivm/internal/template"
@@ -546,6 +547,14 @@ printf signed >> "$6"`)
 	must(t, r.buildMacHelpers(t.Context()))
 	if readText(t, "built") != "clivm-macos-helper\nclivm-vz-runner\n" {
 		t.Fatal("unexpected rebuild")
+	}
+	// A changed source rebuilds only its own tool.
+	write(t, "native/macos-vz-runner/Sources/clivm-vz-runner/main.swift", []byte("changed"))
+	future := time.Now().Add(time.Minute)
+	must(t, os.Chtimes("native/macos-vz-runner/Sources/clivm-vz-runner/main.swift", future, future))
+	must(t, r.buildMacHelpers(t.Context()))
+	if readText(t, "built") != "clivm-macos-helper\nclivm-vz-runner\nclivm-vz-runner\n" {
+		t.Fatal(readText(t, "built"))
 	}
 	for _, dir := range []string{"bin/", ".clivm/bin/"} {
 		if readText(t, dir+"clivm-vz-runner") != "productsigned" || readText(t, dir+"clivm-macos-helper") != "product" {
