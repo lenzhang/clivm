@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.ServiceProcess;
 using System.Text;
@@ -22,6 +23,8 @@ sealed class ClivmWinHelper : ServiceBase
     static readonly Settings Config = JsonSerializer.Deserialize<Settings>(
         File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "guest.json")))!;
     static string Image => Path.GetFileName(Config.executable);
+    static readonly string HelperVersion = typeof(ClivmWinHelper).Assembly
+        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "dev";
     static string Local => Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
 
     [MTAThread]
@@ -199,6 +202,11 @@ sealed class ClivmWinHelper : ServiceBase
             && app.GetString() != Config.app_id) throw new UnauthorizedAccessException();
         switch (method)
         {
+            case "version":
+                using (var self = Process.GetCurrentProcess())
+                    return new { helper = HelperVersion, methods = Methods, app_id = Config.app_id,
+                        executable = Config.executable, executable_exists = File.Exists(Config.executable),
+                        roots = Config.roots, session = self.SessionId };
             case "root": return StatePath(p, false);
             case "read":
                 using (var file = File.OpenRead(StatePath(p, true))) {
@@ -227,9 +235,14 @@ sealed class ClivmWinHelper : ServiceBase
                 WorkingDirectory = Path.GetDirectoryName(Config.executable)!, UseShellExecute = false })!.Id };
             case "uia":
                 IntPtr hwnd = GetForegroundWindow();
-                if (hwnd == IntPtr.Zero) throw new Blocked("No interactive window");
+                if (hwnd == IntPtr.Zero) throw new Blocked("No foreground window for " + Config.app_id);
                 int remaining = 2000;
-                object tree = Node(AutomationElement.FromHandle(hwnd), "", 0, ref remaining);
+                object tree;
+                // The foreground window can close while UIA walks it.
+                try { tree = Node(AutomationElement.FromHandle(hwnd), "", 0, ref remaining); }
+                catch (Exception ex) when (ex is InvalidOperationException or ElementNotAvailableException or ArgumentException) {
+                    throw new Blocked("No foreground window for " + Config.app_id);
+                }
                 return new { focused_window = hwnd.ToString(), nodes = new[] { tree }, truncated = remaining <= 0 };
             case "input":
                 if (p.TryGetProperty("window", out var win) && win.GetString() != GetForegroundWindow().ToString())
@@ -238,35 +251,75 @@ sealed class ClivmWinHelper : ServiceBase
                 return true;
             case "dxgi": return Dxgi.Capture();
             case "probe":
-                // SS_BLACKRECT / COLOR_WINDOWFRAME, SS_WHITERECT / COLOR_WINDOW
-                bool changed = GetSysColor(6) != GetSysColor(5) && Canary(4, 6) && Canary(6, 5);
-                return new { unix_ms = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), graphics_ok = changed };
+                // Two fixed colors prove that the captured pixel changes with the marker.
+                string? first = Canary(Magenta), second = first == null ? Canary(Cyan) : null;
+                return new { unix_ms = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                    graphics_ok = first == null && second == null, graphics_detail = first ?? second };
             default: throw new InvalidDataException("Unknown method");
         }
     }
 
+    static readonly string[] Methods =
+        { "version", "root", "read", "process", "stop", "wer", "launch", "uia", "input", "dxgi", "probe" };
+
     // A 24-pixel nonactivating guest-only marker tests actual pixel changes
-    // on an otherwise static desktop. Compare with the active system theme.
+    // on an otherwise static desktop. Its own window class fills it with an
+    // exact COLORREF: system colors and STATIC control styles vary by theme
+    // and Windows build (SS_BLACKRECT draws 105,105,105 on some Windows 11).
+    const uint Magenta = 0x00FF00FF, Cyan = 0x00FFFF00;
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct WindowClass {
+        public int size;
+        public uint style;
+        public IntPtr proc;
+        public int classExtra, windowExtra;
+        public IntPtr instance, icon, cursor, background;
+        public string? menu, name;
+        public IntPtr smallIcon;
+    }
+    [DllImport("user32", CharSet=CharSet.Unicode, SetLastError=true)] static extern ushort RegisterClassEx(ref WindowClass c);
+    [DllImport("gdi32")] static extern IntPtr CreateSolidBrush(uint color);
+    [DllImport("kernel32", CharSet=CharSet.Unicode)] static extern IntPtr GetModuleHandle(string? name);
+    [DllImport("kernel32", CharSet=CharSet.Ansi)] static extern IntPtr GetProcAddress(IntPtr module, string name);
     [DllImport("user32", CharSet=CharSet.Unicode, SetLastError=true)]
     static extern IntPtr CreateWindowEx(uint ex, string cls, string title, uint style, int x, int y,
         int w, int h, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr data);
     [DllImport("user32")] static extern bool UpdateWindow(IntPtr h);
     [DllImport("user32")] static extern bool DestroyWindow(IntPtr h);
-    [DllImport("user32")] static extern uint GetSysColor(int index);
     [DllImport("dwmapi")] static extern int DwmFlush();
-    static bool Canary(uint style, int colorIndex)
+    static readonly Dictionary<uint, string> CanaryClasses = new();
+    static string CanaryClass(uint color)
+    {
+        lock (CanaryClasses) {
+            if (CanaryClasses.TryGetValue(color, out var name)) return name;
+            name = "ClivmCanary" + color.ToString("X6");
+            // DefWindowProc erases WM_PAINT with the class brush. No managed callback.
+            var wc = new WindowClass { size = Marshal.SizeOf<WindowClass>(), name = name,
+                proc = GetProcAddress(GetModuleHandle("user32.dll"), "DefWindowProcW"),
+                instance = GetModuleHandle(null), background = CreateSolidBrush(color) };
+            if (wc.proc == IntPtr.Zero || wc.background == IntPtr.Zero || RegisterClassEx(ref wc) == 0)
+                throw new Win32Exception();
+            CanaryClasses[color] = name;
+            return name;
+        }
+    }
+
+    // Returns null when the sampled pixel matches, otherwise what was seen.
+    static string? Canary(uint color)
     {
         RequireDesktop();
         // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WS_VISIBLE | WS_POPUP
-        var h = CreateWindowEx(0x08000088, "STATIC", "", 0x90000000 | style, 8, 8, 24, 24,
-            IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        var h = CreateWindowEx(0x08000088, CanaryClass(color), "", 0x90000000, 8, 8, 24, 24,
+            IntPtr.Zero, IntPtr.Zero, GetModuleHandle(null), IntPtr.Zero);
         if (h == IntPtr.Zero) throw new Win32Exception();
         try {
             UpdateWindow(h);
             Marshal.ThrowExceptionForHR(DwmFlush());
             byte[] pixel = Dxgi.Capture(true);
-            uint color = GetSysColor(colorIndex);
-            return pixel[2] == (byte)color && pixel[1] == (byte)(color >> 8) && pixel[0] == (byte)(color >> 16);
+            int r = (int)(color & 0xFF), g = (int)(color >> 8 & 0xFF), b = (int)(color >> 16 & 0xFF);
+            // Allow small changes from color management or scaling filters.
+            bool near = Math.Abs(pixel[2] - r) <= 8 && Math.Abs(pixel[1] - g) <= 8 && Math.Abs(pixel[0] - b) <= 8;
+            return near ? null : $"expected ({r},{g},{b}) at (20,20), captured ({pixel[2]},{pixel[1]},{pixel[0]})";
         } finally { DestroyWindow(h); }
     }
 
