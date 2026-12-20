@@ -33,9 +33,12 @@ local files and caches. Add `--dry-run` to preview changes.
 - `ios` saves a simulator template UDID on macOS. UI interaction requires
   `CLIVM_IOS_WDA_URL`. With `simctl` alone, `deploy`, `screenshot` and
   `act launch` still work.
-- `macos` builds the Swift helpers and `windows` locates QEMU and UEFI firmware.
+- `macos` builds the Swift helpers. Create its template unattended with
+  `clivm template prepare --target macos --name macos --download` (macOS 27
+  host), then run `clivm setup --target macos --dir ~/.clivm/templates/macos`.
+- `windows` locates QEMU and UEFI firmware.
   See [desktop template setup](references/onboarding-and-templates.md) for
-  `--from-ipsw` and `--from-iso` builds and first-boot steps.
+  macOS and Windows templates and first-boot steps.
 
 ## Check startup before sending input
 

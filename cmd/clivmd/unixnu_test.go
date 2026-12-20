@@ -210,19 +210,23 @@ func mockGuestHandler(data string) http.Handler {
 			http.Error(w, "invalid app or disk", http.StatusBadRequest)
 			return
 		}
-		json.NewEncoder(w).Encode(apple.AXNode{Role: "AXTextField", Title: "Message", Value: string(value), Enabled: true})
+		field := apple.AXNode{Role: "AXTextField", Title: "Message", Value: string(value), Enabled: true}
+		field.Position.X, field.Position.Y, field.Size.Width, field.Size.Height = 10, 10, 200, 24
+		json.NewEncoder(w).Encode(field)
 	})
-	mux.HandleFunc("POST /act", func(w http.ResponseWriter, r *http.Request) {
-		var req p.ActionRequest
-		if json.NewDecoder(r.Body).Decode(&req) != nil || req.Kind != p.ActionType || req.Target.Ref != "@e1" || req.Epoch != 1 {
+	// The adapter resolves the field on the host and types at its centre.
+	mux.HandleFunc("POST /input", func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Action p.ActionRequest }
+		if json.NewDecoder(r.Body).Decode(&req) != nil || req.Action.Kind != p.ActionType || req.Action.From == nil ||
+			req.Action.From.X != 110 || req.Action.From.Y != 22 {
 			http.Error(w, "invalid action", http.StatusBadRequest)
 			return
 		}
-		if err := os.WriteFile(data, []byte(req.Text), 0600); err != nil {
+		if err := os.WriteFile(data, []byte(req.Action.Text), 0600); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		json.NewEncoder(w).Encode(p.ExecutionReport{Status: p.ExecApplied})
+		fmt.Fprint(w, `{"ok":true}`)
 	})
 	return mux
 }

@@ -151,7 +151,8 @@ func TestProvisioning(t *testing.T) {
 	}{
 		{protocol.TargetWindows, "autounattend.xml", []string{"arm64", "HideOnlineAccountScreens", "ProtectYourPC", "<Name>clivm", "ONLOGON", "ClivmWinHelper.exe --interactive", "7733", "NoLockScreen", "advfirewall firewall add rule name=ClivmWinHelper dir=in action=allow program=C:\\Clivm\\ClivmWinHelper.exe"}},
 		{protocol.TargetWindows, "setup.ps1", []string{"pnputil.exe /add-driver", "viogpudo", "-Program $exe", "displayorder '{bootmgr}' /addfirst", "Resize-Partition", "schtasks.exe /Delete", "method`\":`\"version"}},
-		{protocol.TargetMacOS, "com.clivm.macos-helper.plist", []string{"RunAtLoad", "clivm-macos-helper", "--check-permissions"}},
+		{protocol.TargetMacOS, "com.clivm.macos-helper.plist", []string{"RunAtLoad", "clivm-macos-helper", "serve", "--vsock-port", "7733", "Aqua"}},
+		{protocol.TargetMacOS, "setup.sh", []string{"com.clivm.macos-helper", "com.clivm.privileged", "privileged.sock", "pmset", "screenLock off", "softwareupdate"}},
 		{protocol.TargetMacOS, "clivm.mobileconfig", []string{"com.apple.SetupAssistant.managed", "SkipSetupItems"}},
 		{protocol.TargetMacOS, "tcc.json", []string{"kTCCServiceAccessibility", "kTCCServiceScreenCapture"}},
 		{protocol.TargetAndroid, "config.ini", []string{"hw.keyboard=yes", "hw.gpu.mode=swiftshader_indirect"}},

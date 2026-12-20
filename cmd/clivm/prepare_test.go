@@ -39,7 +39,13 @@ func TestTemplatePrepareArguments(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"template", "prepare", "--target", "macos", "--source", "x", "--name", "y"}, "--target windows"},
+		{[]string{"template", "prepare", "--target", "linux", "--source", "x", "--name", "y"}, "--target windows"},
+		{[]string{"template", "prepare", "--target", "macos", "--source", "x", "--name", "y", "--out", root}, "is not a VZ macOS bundle"},
+		{[]string{"template", "prepare", "--target", "macos", "--name", "y", "--out", root}, "give one of --ipsw FILE, --download or --source BUNDLE"},
+		{[]string{"template", "prepare", "--target", "macos", "--ipsw", "x.ipsw", "--source", "b", "--name", "y", "--out", root}, "give one of"},
+		{[]string{"template", "prepare", "--target", "macos", "--ipsw", filepath.Join(root, "none.ipsw"), "--name", "y", "--out", root}, "is not a restore image file"},
+		{[]string{"template", "prepare", "--target", "macos", "--ipsw", "x.ipsw", "--name", "a/b", "--out", root}, "--name NAME"},
+		{[]string{"template", "prepare", "--target", "macos", "--download", "--app-id", "x", "--name", "y", "--out", root}, "are for Windows"},
 		{[]string{"template", "prepare", "--target", "windows", "--name", "y", "--out", root}, "--source TEMPLATE"},
 		{[]string{"template", "prepare", "--target", "windows", "--source", root, "--name", "y", "--out", root}, "is not a Windows template"},
 	} {
@@ -47,6 +53,25 @@ func TestTemplatePrepareArguments(t *testing.T) {
 		if code := run(t.Context(), tc.args, nil, &out, &stderr); code == 0 || !strings.Contains(stderr.String(), tc.want) {
 			t.Errorf("%v = %d %s", tc.args, code, &stderr)
 		}
+	}
+}
+
+func TestUseMacOSTemplateNote(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "macos")
+	t.Setenv("CLIVM_HOST_CONFIG", filepath.Join(dir, "host.json"))
+	t.Setenv("CLIVM_UNIXNU_TEMPLATE_DIR", "")
+	t.Setenv("CLIVM_MACOS_TEMPLATE_DIR", "")
+	if note := useMacOSTemplateNote(out); note != "clivmd has no macOS template yet. To use this one, run clivm setup --target macos --dir "+out {
+		t.Fatal(note)
+	}
+	t.Setenv("CLIVM_MACOS_TEMPLATE_DIR", filepath.Join(dir, "old"))
+	if note := useMacOSTemplateNote(out); !strings.Contains(note, "from "+filepath.Join(dir, "old")+".") {
+		t.Fatal(note)
+	}
+	t.Setenv("CLIVM_MACOS_TEMPLATE_DIR", out)
+	if note := useMacOSTemplateNote(out); note != "" {
+		t.Fatal(note)
 	}
 }
 

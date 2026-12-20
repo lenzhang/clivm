@@ -15,7 +15,10 @@ final class Bridge {
             guard index + 1 < args.count, !args[index + 1].hasPrefix("--") else { throw BridgeError.malformed }
             return URL(fileURLWithPath: args[index + 1], isDirectory: true)
         }
-        directory = try option("--data-dir") ?? URL(fileURLWithPath: "/tmp/clivm-macos-verifylab")
+        // Like any Mac app outside a sandbox, keep data in Application
+        // Support, where app-data resets and state queries look.
+        directory = try option("--data-dir")
+            ?? URL.applicationSupportDirectory.appendingPathComponent(appID, isDirectory: true)
         lab = try Lab(directory: directory, readOnly: CommandLine.arguments.contains("--read-only"))
         let recording = try option("--record-dir")
         recorder = Recorder(directory: recording ?? directory.appendingPathComponent("frames"))
@@ -86,11 +89,30 @@ enum VerifyLabMac {
     }
 
     @MainActor private static func run() throws {
+        // Opened from Finder or LaunchServices, as in a macOS guest, it is a
+        // normal app with a window. With arguments, as tests and demos run
+        // it on a host, it stays headless and serves the bridge.
+        if CommandLine.arguments.dropFirst().allSatisfy({ $0.hasPrefix("-psn_") }) {
+            try runWindowed()
+            return
+        }
         requireHeadlessApp()
         let bridge = try Bridge()
         let server = try Loopback(variable: "CLIVM_MACOS_BRIDGE_PORT", defaultPort: 7743) { request in
             try await bridge.handle(request)
         }
         withExtendedLifetime(server) { RunLoop.main.run() }
+    }
+
+    @MainActor private static func runWindowed() throws {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        let directory = URL.applicationSupportDirectory.appendingPathComponent("com.clivm.verifylab.mac", isDirectory: true)
+        let lab = try Lab(directory: directory, windowed: true)
+        lab.window.title = "CLIVM Verify Lab"
+        lab.window.center()
+        lab.window.makeKeyAndOrderFront(nil)
+        app.activate()
+        withExtendedLifetime(lab) { app.run() }
     }
 }

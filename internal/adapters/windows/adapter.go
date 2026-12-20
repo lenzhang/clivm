@@ -229,7 +229,21 @@ func (a *WindowsAdapter) PerformAction(ctx context.Context, epoch uint64, r prot
 			nodes = scope[0].Children
 		}
 		matches := find(nodes, r.Target)
-		if len(matches) == 0 || ((r.Target.Ref != "" || r.Target.Within != nil) && s.Revision != old) {
+		moved := s.Revision != old
+		if moved && r.Target.Ref != "" && r.Target.Fingerprint != nil && r.Target.Within == nil {
+			// The tree changed after the engine resolved the target, often
+			// elsewhere: a caret, a clock. Refs are numbered per revision,
+			// so find the same element by what it is. Only a unique match
+			// counts.
+			t := r.Target
+			t.Ref = ""
+			if matches = find(nodes, t); len(matches) != 1 {
+				rep.Status = protocol.ExecStaleRef
+				return rep, nil
+			}
+			moved = false
+		}
+		if len(matches) == 0 || ((r.Target.Ref != "" || r.Target.Within != nil) && moved) {
 			rep.Status = protocol.ExecStaleRef
 			return rep, nil
 		}

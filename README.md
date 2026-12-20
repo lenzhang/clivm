@@ -51,7 +51,7 @@ export PATH="$PWD/bin:$PATH"
 | --- | --- | --- |
 | Android | `clivm setup --target android` | Android SDK and a test AVD (`CLIVM_ANDROID_AVD`). [`clivm-fastui.jar`](native/android-fastui/) is optional. UI reads fall back to UI Automator. |
 | iOS | `clivm setup --target ios` | Xcode Simulator runtime and `CLIVM_IOS_TEMPLATE_UDID`. Point `CLIVM_IOS_WDA_URL` at WebDriverAgent for UI interaction. `deploy`, `screenshot` and `act launch` work through `simctl` alone. |
-| macOS | `clivm setup --target macos --dir ./templates/macos` | A UniXNU template for `unixnu-virt`. The default `apple-vz` uses a [VZ runner](native/macos-vz-runner/) and a [guest helper](native/macos-helper/), included in the Apple silicon archive |
+| macOS | `clivm setup --target macos --dir ~/.clivm/templates/macos` | A template from `clivm template prepare --target macos --name macos --download`, on macOS 27 or later. Prepare installs the newest macOS, creates its user without Setup Assistant, and installs and authorizes the [guest helper](native/macos-helper/). The default `apple-vz` runs it headlessly with the [VZ runner](native/macos-vz-runner/). For `unixnu-virt`, point setup at a UniXNU template |
 | Windows | `clivm setup --target windows --dir ./templates/windows` | QEMU, swtpm, `CLIVM_WIN_FIRMWARE` and a Windows ARM64 image with the guest helper. [Prepare an installed image](internal/providers/qemu/README.md#prepare-a-windows-template) with `clivm template prepare --target windows` |
 | HarmonyOS / OpenHarmony | `clivm setup --target harmonyos` | QEMU and `qemu-img`. Setup reuses a verified `hdc` from DevEco Studio or `CLIVM_HDC_PATH`. If the SDK download fails, setup keeps the downloaded QEMU images for the next run. |
 

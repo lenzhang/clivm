@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -128,7 +129,11 @@ func buildTieredRegistry(shareMgr *share.Manager, cfg unixnu.Config, tiers stora
 		log.Printf("Ignoring host config: %v", err)
 	}
 	host := saved.Effective()
-	if host.MacOSTemplate != "" && (cfg.TemplateDir == "" || cfg.TemplateDir == tiers.TemplateRoot) {
+	// A VZ bundle goes to apple-vz, anything else to unixnu-virt.
+	vzTemplate := ""
+	if host.MacOSTemplate != "" && darwin.IsVZBundle(host.MacOSTemplate) {
+		vzTemplate = host.MacOSTemplate
+	} else if host.MacOSTemplate != "" && (cfg.TemplateDir == "" || cfg.TemplateDir == tiers.TemplateRoot) {
 		cfg.TemplateDir = host.MacOSTemplate
 	}
 	runtimeFor := func(provider providers.RuntimeProvider, template string) daemon.RuntimeFactory {
@@ -221,18 +226,36 @@ func buildTieredRegistry(shareMgr *share.Manager, cfg unixnu.Config, tiers stora
 
 	// 3. macOS Native VM (apple-vz, <=2 concurrent slot guard)
 	vzProv := darwin.NewVZProvider(nil)
+	if binary := vzRunnerBinary(); binary != "" {
+		vzProv.Runner = darwin.NewProcessRunner(binary)
+		if vzTemplate != "" {
+			vzProv.RunnerError = darwin.CheckRunner(context.Background(), binary)
+		}
+	}
+	vzProv.Template = vzTemplate
 	reg.Register(
-		runtimeFor(vzProv, ""),
+		runtimeFor(vzProv, vzTemplate),
 		func(_ context.Context, h *providers.InstanceHandle) (adapters.DeviceAdapter, error) {
-			bridge, err := vzProv.Bridge(h.InstanceID)
-			if err != nil {
+			id := h.InstanceID
+			if _, err := vzProv.Bridge(id); err != nil {
 				return nil, err
 			}
+			// A device reset starts a new runner with new sockets. Dialing
+			// through the provider follows it.
+			bridge := apple.GuestBridge{Dial: func(ctx context.Context) (net.Conn, error) {
+				current, err := vzProv.Bridge(id)
+				if err != nil {
+					return nil, err
+				}
+				return current.Dial(ctx)
+			}}
 			appID := ""
 			if h.Metadata != nil {
 				appID = h.Metadata["app_id"]
 			}
-			return apple.NewMacOSGuestAdapter(bridge, appID), nil
+			adapter := apple.NewMacOSGuestAdapter(bridge, appID)
+			adapter.Display = func(ctx context.Context) ([]byte, int, int, error) { return vzProv.CaptureFrame(ctx, id) }
+			return adapter, nil
 		},
 		appBridgeFactory,
 	)
@@ -444,6 +467,30 @@ func (d *qmpDisplay) CaptureFrame(ctx context.Context, epoch uint64) (*p.FramePa
 		Scale: 1, Data: data, Captured: time.Now()}, nil
 }
 
+// vzRunnerBinary finds clivm-vz-runner: CLIVM_VZ_RUNNER, next to clivmd,
+// in ~/.clivm/bin, then on PATH.
+func vzRunnerBinary() string {
+	const name = "clivm-vz-runner"
+	if path := strings.TrimSpace(os.Getenv("CLIVM_VZ_RUNNER")); path != "" {
+		return path
+	}
+	var dirs []string
+	if self, err := os.Executable(); err == nil {
+		dirs = append(dirs, filepath.Dir(self))
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		dirs = append(dirs, filepath.Join(home, ".clivm", "bin"))
+	}
+	for _, dir := range dirs {
+		path := filepath.Join(dir, name)
+		if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() && st.Mode()&0111 != 0 {
+			return path
+		}
+	}
+	path, _ := exec.LookPath(name)
+	return path
+}
+
 func unixnuConfigFromEnv() unixnu.Config {
 	dir := strings.TrimSpace(os.Getenv("CLIVM_UNIXNU_TEMPLATE_DIR"))
 	if dir == "" {
@@ -554,11 +601,29 @@ func probeUnixnuGuest(ctx context.Context, endpoint string) (providers.BarrierRe
 	// QMP can report running before the guest HTTP helper accepts connections.
 	// Retry transport errors within the provider's boot deadline only.
 	for attempts := 1; ; attempts++ {
-		var report providers.BarrierReport
-		err := bridge.Call(ctx, "POST", "/barrier", nil, &report)
+		var report struct {
+			providers.BarrierReport
+			Protocol   int    `json:"protocol"`
+			ClockError string `json:"clock_error"`
+		}
+		// The emulated RTC only keeps the guest clock to the second. The
+		// host sets it after the barrier, from round-trip measurements.
+		err := bridge.Call(ctx, "POST", "/barrier", apple.BarrierBody(), &report)
 		var transportErr *url.Error
 		if !errors.As(err, &transportErr) {
-			return report, err
+			if err == nil && report.Protocol >= 2 {
+				skew, cerr := bridge.SyncClock(ctx, report.Protocol)
+				if cerr == nil || skew != 0 {
+					report.ClockSkewMS = skew
+				}
+				if cerr != nil && report.ClockError == "" {
+					report.ClockError = cerr.Error()
+				}
+				if (report.ClockSkewMS < -1000 || report.ClockSkewMS > 1000) && report.ClockError != "" && report.FailureReason == "" {
+					report.FailureReason = fmt.Sprintf("guest clock skew %d ms; the helper could not set the clock: %s", report.ClockSkewMS, report.ClockError)
+				}
+			}
+			return report.BarrierReport, err
 		}
 		select {
 		case <-ctx.Done():

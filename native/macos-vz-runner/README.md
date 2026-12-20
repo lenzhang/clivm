@@ -1,41 +1,94 @@
 # Headless macOS runner
 
-Build on Apple Silicon with macOS 14 or later. Sign the executable with the
-virtualization entitlement before running it.
+`clivm-vz-runner` runs macOS guests with Apple's Virtualization framework,
+with no window. clivmd starts one runner process for each macOS session.
+`clivm template prepare --target macos` uses it to install macOS and
+prepare the template.
+
+Build it on Apple silicon with Xcode 16 or later. Sign it with the
+virtualization entitlement, or no VM starts. `clivm setup --target macos`
+builds and signs it, then installs it next to `clivmd` and in `~/.clivm/bin`.
+Setup rebuilds it when its sources change.
 
 ```sh
-swift build
-runner="$(swift build --show-bin-path)/clivm-vz-runner"
+swift build -c release
+runner="$(swift build -c release --show-bin-path)/clivm-vz-runner"
 codesign --force --sign - --entitlements clivm-vz.entitlements "$runner"
+"$runner" version
 "$runner" inspect-host
 ```
 
-Inspection requests restore catalog metadata only. Use the hardware model
-associated with the installed guest. The base64 form is accepted by init-aux.
-Store its decoded bytes in HardwareModel.bin for run. Each fresh instance
-needs a private disk, a new auxiliary image and a new machine ID. Keep all
-three together when resuming a saved instance.
+`version` prints the command protocol and whether the binary has the
+entitlement. clivmd refuses a runner with an older protocol. `inspect-host`
+reports the VM limits and the newest restore image this Mac supports. It
+also says whether the host offers guest provisioning (macOS 27).
+
+## Bundles
+
+A VM bundle is a directory with four files. clivmd clones the whole
+directory for each session with APFS clonefile, and never changes the
+template.
+
+| File | Contents |
+| --- | --- |
+| `Disk.img` | Raw, sparse system disk |
+| `Aux.img` | Auxiliary storage (NVRAM) |
+| `HardwareModel.bin` | Hardware model from the restore image |
+| `MachineIdentifier.bin` | Machine identifier |
+| `MACAddress` | The network MAC address the bundle last ran with, written by clivmd |
 
 ```sh
-"$runner" init-aux --hw-model "$MODEL_BASE64" --aux Aux.img --machine-id MachineID.bin
-"$runner" run --disk Disk.img --aux Aux.img --hw-model HardwareModel.bin \
-    --machine-id MachineID.bin --cpus 4 --memory-mib 8192 --control-sock control.sock
+"$runner" install --ipsw UniversalMac_27.3_26C62_Restore.ipsw --bundle macos27 --disk-gib 64
 ```
 
-Use a private directory and a short, unused socket path. Each UTF-8 JSON line
-receives one reply containing ok, state and an optional error. The commands
-below can share one connection.
+`install` creates the bundle and installs macOS from the restore image. It
+writes JSON lines to standard output, such as `{"event":"progress","percent":40}`,
+and removes the bundle if installation fails.
 
-```json
-{"command":"status"}
-{"command":"pause"}
-{"command":"save-state","path":"local.vzvmsave"}
-{"command":"resume"}
-{"command":"stop"}
+## Running a VM
+
+```sh
+"$runner" machine-id --out MachineIdentifier.bin
+"$runner" run --bundle macos27 --cpus 4 --memory-mib 8192 --display 1440x900@80 \
+    --control-sock /tmp/vz/c.sock --guest-sock /tmp/vz/g.sock
 ```
 
-Saving pauses a running VM and leaves it paused. Preserve the corresponding
-disk and auxiliary state before resuming. Stop forcibly stops the VM. Pass
-`--restore-state local.vzvmsave` to run with the original configuration and
-matching storage on the same host. The runner resumes after a successful
-restore. No host display view is created.
+Each running clone needs its own machine identifier. clivmd writes a new
+one before each cold boot, and the runner refuses to start a second VM
+with an identifier that is already running. When the VM is running, the
+runner prints `{"event":"running","mac":"..."}`. It exits when the guest
+powers off or after `stop`.
+
+`--guest-sock` is a Unix socket on the host. Each connection to it opens
+a virtio socket connection to `--guest-port` in the guest (7733 by
+default), where the CLIVM guest helper listens. The guest needs no
+network for this.
+
+To create the first user on a fresh install's first boot, pass
+`--provision-user`, `--provision-password-file`, and optionally
+`--provision-full-name`, `--provision-autologin true` and
+`--provision-ssh true`. This skips Setup Assistant. It needs a macOS 27
+host and guest.
+
+`--restore-state FILE` restores a saved VM instead of booting. Use it with
+the bundle that was saved with the state, and pass that VM's MAC address
+with `--mac`: Virtualization restores a state only into the same
+configuration. Without `--mac`, each run gets a random address.
+
+## Control socket
+
+Send one JSON line per request. Each reply is a JSON line with `ok`, `state`
+and an optional `error`.
+
+| Request | Effect |
+| --- | --- |
+| `{"command":"status"}` | Report the state and MAC address |
+| `{"command":"pause"}` / `{"command":"resume"}` | Pause or resume the VM |
+| `{"command":"save-state","path":"s.vzvmsave"}` | Pause the VM and save it. The VM stays paused |
+| `{"command":"request-stop"}` | Ask the guest to shut down |
+| `{"command":"stop"}` | Stop the VM at once |
+
+The runner does not read the display. Virtualization has no public way to
+capture a VM without a window, and its private screenshot call puts a
+headless macOS 27 VM into its error state. The guest helper captures the
+screen with ScreenCaptureKit instead.
