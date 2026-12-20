@@ -182,12 +182,15 @@ func PrepareMacOS(ctx context.Context, spec PrepareSpec) (report *PrepareReport,
 		record = &PreparedRecord{User: user, Password: password}
 		provision = &Provisioning{User: user, FullName: "CLIVM", Password: password, AutoLogin: true, RemoteLogin: true}
 	}
-	runner := &ProcessRunner{Binary: spec.Runner, CPUs: 4, MemoryMiB: 8192, Display: "1440x900@80", StartTimeout: 3 * time.Minute}
+	runner := &ProcessRunner{Binary: spec.Runner, CPUs: 4, MemoryMiB: 8192, Display: "1440x900@80", StartTimeout: 3 * time.Minute, LogDir: spec.DiagnosticsDir}
+	var bridge apple.GuestBridge
 	diag := func(step string) string {
-		if spec.DiagnosticsDir == "" {
+		if spec.DiagnosticsDir == "" || bridge.Dial == nil {
 			return ""
 		}
-		data, _, _, err := runner.Screenshot(context.WithoutCancel(ctx), prepareID)
+		shot, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		data, err := GuestScreen(shot, bridge)
+		cancel()
 		if err != nil {
 			return ""
 		}
@@ -203,7 +206,7 @@ func PrepareMacOS(ctx context.Context, spec PrepareSpec) (report *PrepareReport,
 	} else {
 		say("Booting " + spec.Source + " as " + record.User)
 	}
-	bridge, err := runner.StartWithOptions(ctx, prepareID, spec.Output, VZStartOptions{Provision: provision})
+	bridge, err = runner.StartWithOptions(ctx, prepareID, spec.Output, VZStartOptions{Provision: provision})
 	if err != nil {
 		return nil, err
 	}
@@ -561,7 +564,7 @@ func verifyTemplate(ctx context.Context, spec PrepareSpec, screenshot string) (i
 		return 0, err
 	}
 	defer os.RemoveAll(work)
-	runner := &ProcessRunner{Binary: spec.Runner, CPUs: 4, MemoryMiB: 8192, Display: "1440x900@80", FreshIdentity: true, StartTimeout: 3 * time.Minute}
+	runner := &ProcessRunner{Binary: spec.Runner, CPUs: 4, MemoryMiB: 8192, Display: "1440x900@80", FreshIdentity: true, StartTimeout: 3 * time.Minute, LogDir: spec.DiagnosticsDir}
 	vz := NewVZProvider(runner)
 	vz.Template = spec.Output
 	vz.DiagnosticsDir = spec.DiagnosticsDir

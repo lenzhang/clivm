@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -29,6 +28,9 @@ const (
 	BundleAux      = "Aux.img"
 	BundleModel    = "HardwareModel.bin"
 	BundleIdentity = "MachineIdentifier.bin"
+	// BundleMAC holds the network MAC address the bundle last ran with. A
+	// saved state restores only into the same configuration, MAC included.
+	BundleMAC = "MACAddress"
 )
 
 // IsVZBundle reports whether dir holds a powered-off VZ macOS machine.
@@ -60,6 +62,9 @@ type ProcessRunner struct {
 	FreshIdentity bool
 	// StartTimeout bounds how long the runner may take to report running.
 	StartTimeout time.Duration
+	// LogDir keeps runner.log. The default is the bundle's parent, the
+	// instance directory.
+	LogDir string
 
 	mu    sync.Mutex
 	procs map[string]*runnerProcess
@@ -68,20 +73,18 @@ type ProcessRunner struct {
 var (
 	_ VZRestoreRunner  = (*ProcessRunner)(nil)
 	_ VZSnapshotRunner = (*ProcessRunner)(nil)
-	_ VZDisplay        = (*ProcessRunner)(nil)
 	_ VZPauser         = (*ProcessRunner)(nil)
 )
 
 type runnerProcess struct {
-	cmd      *exec.Cmd
-	sockets  string
-	control  string
-	guest    string
-	mac      string
-	done     chan struct{}
-	err      error
-	stderr   *tail
-	frameSeq int
+	cmd     *exec.Cmd
+	sockets string
+	control string
+	guest   string
+	mac     string
+	done    chan struct{}
+	err     error
+	stderr  *tail
 }
 
 // NewProcessRunner returns a runner with the defaults clivmd uses, read
@@ -158,6 +161,11 @@ func (r *ProcessRunner) start(ctx context.Context, bundle string, opts VZStartOp
 		args = append(args, "--display", r.Display)
 	}
 	args = append(args, opts.Args()...)
+	if opts.RestoreStatePath != "" {
+		if mac, err := os.ReadFile(filepath.Join(bundle, BundleMAC)); err == nil && len(bytes.TrimSpace(mac)) > 0 {
+			args = append(args, "--mac", string(bytes.TrimSpace(mac)))
+		}
+	}
 	secret := filepath.Join(sockets, "password")
 	if v := opts.Provision; v != nil {
 		if err := os.WriteFile(secret, []byte(v.Password), 0600); err != nil {
@@ -178,7 +186,12 @@ func (r *ProcessRunner) start(ctx context.Context, bundle string, opts VZStartOp
 	}
 	// Keep the runner's own errors next to the bundle for diagnosis. The
 	// file stays open until the runner exits.
-	logFile, _ := os.OpenFile(filepath.Join(filepath.Dir(bundle), "runner.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	logDir := r.LogDir
+	if logDir == "" {
+		logDir = filepath.Dir(bundle)
+	}
+	_ = os.MkdirAll(logDir, 0700)
+	logFile, _ := os.OpenFile(filepath.Join(logDir, "runner.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 	if logFile != nil {
 		cmd.Stderr = io.MultiWriter(p.stderr, logFile)
 	}
@@ -220,6 +233,13 @@ func (r *ProcessRunner) start(ctx context.Context, bundle string, opts VZStartOp
 	case p.mac = <-running:
 		// The runner has read the password by now.
 		os.Remove(secret)
+		if p.mac != "" {
+			// A snapshot clones the bundle, and its restore needs this MAC.
+			if err := os.WriteFile(filepath.Join(bundle, BundleMAC), []byte(p.mac+"\n"), 0600); err != nil {
+				r.kill(p)
+				return nil, fmt.Errorf("apple-vz: record the VM's MAC address: %w", err)
+			}
+		}
 		return p, nil
 	case <-p.done:
 		os.RemoveAll(sockets)
@@ -272,6 +292,19 @@ func (r *ProcessRunner) control(ctx context.Context, id string, request map[stri
 	if err != nil {
 		return reply, err
 	}
+	if _, ok := ctx.Deadline(); !ok {
+		// A runner that stops answering must not hang the session.
+		limit := 30 * time.Second
+		switch request["command"] {
+		case "save-state":
+			limit = 10 * time.Minute
+		case "stop", "pause", "resume":
+			limit = 2 * time.Minute
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, limit)
+		defer cancel()
+	}
 	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", p.control)
 	if err != nil {
 		return reply, fmt.Errorf("apple-vz: control socket: %w", err)
@@ -321,28 +354,6 @@ func (r *ProcessRunner) Resume(ctx context.Context, id string) error {
 func (r *ProcessRunner) SaveSnapshot(ctx context.Context, id, statePath string) error {
 	_, err := r.control(ctx, id, map[string]string{"command": "save-state", "path": statePath})
 	return err
-}
-
-// Screenshot reads the VM display from the host. It needs no guest helper.
-func (r *ProcessRunner) Screenshot(ctx context.Context, id string) ([]byte, int, int, error) {
-	p, err := r.process(id)
-	if err != nil {
-		return nil, 0, 0, err
-	}
-	r.mu.Lock()
-	p.frameSeq++
-	path := filepath.Join(p.sockets, fmt.Sprintf("frame-%d.png", p.frameSeq))
-	r.mu.Unlock()
-	defer os.Remove(path)
-	reply, err := r.control(ctx, id, map[string]string{"command": "screenshot", "path": path})
-	if err != nil {
-		if strings.Contains(reply.Error, "unsupported") {
-			return nil, 0, 0, fmt.Errorf("%w: %s", errors.ErrUnsupported, reply.Error)
-		}
-		return nil, 0, 0, err
-	}
-	data, err := os.ReadFile(path)
-	return data, reply.Width, reply.Height, err
 }
 
 // Stop powers the VM off and waits for its runner to exit.

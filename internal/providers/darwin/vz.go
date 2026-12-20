@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"image"
 	"image/png"
 	"net/url"
 	"os"
@@ -22,7 +21,7 @@ import (
 
 // Shared across all providers in the worker. A paused VM still owns its slot.
 var macSlots = make(chan struct{}, 2)
-var ErrVZCapacity = errors.New("apple-vz: both macOS VM slots occupied")
+var ErrVZCapacity = errors.New("apple-vz: two macOS VMs are already running, the most macOS allows on one Mac. End one with clivm down")
 
 // VZRunner owns the entitled Virtualization.framework boundary. Start must
 // create a fresh machine identity and return a VM-bound guest transport.
@@ -47,11 +46,6 @@ type VZSnapshotRunner interface {
 type VZPauser interface {
 	Pause(ctx context.Context, id string) error
 	Resume(ctx context.Context, id string) error
-}
-
-// VZDisplay reads the VM's display from the host, without the guest helper.
-type VZDisplay interface {
-	Screenshot(ctx context.Context, id string) (png []byte, width, height int, err error)
 }
 
 type VZStartOptions struct {
@@ -295,17 +289,22 @@ func (r *VZProvider) resetDevice(ctx context.Context, id string) error {
 	return r.Start(ctx, id)
 }
 
-// CaptureFrame reads the VM display through the runner. It shows the login
-// window and system alerts too, and needs no guest permission.
+// CaptureFrame asks the guest helper for the screen. Virtualization has no
+// public way to read a headless VM's display from the host.
 func (r *VZProvider) CaptureFrame(ctx context.Context, id string) ([]byte, int, int, error) {
-	display, ok := r.Runner.(VZDisplay)
-	if !ok {
-		return nil, 0, 0, errors.ErrUnsupported
-	}
-	if _, err := r.Bridge(id); err != nil {
+	bridge, err := r.Bridge(id)
+	if err != nil {
 		return nil, 0, 0, err
 	}
-	return display.Screenshot(ctx, id)
+	data, err := GuestScreen(ctx, bridge)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	config, err := png.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("the guest helper's frame: %w", err)
+	}
+	return data, config.Width, config.Height, nil
 }
 
 type barrierReply struct {
@@ -317,6 +316,18 @@ type barrierReply struct {
 	Protocol         int    `json:"protocol"`
 	ClockError       string `json:"clock_error"`
 	HelperVersion    string `json:"helper_version"`
+	Accessibility    *bool  `json:"accessibility"`
+	// ClearedPrompts lists the system prompts the helper closed.
+	ClearedPrompts []string `json:"cleared_prompts"`
+}
+
+// settled reports a barrier answer worth acting on: either everything is in
+// place, or something is wrong that waiting will not fix.
+func (b barrierReply) settled() bool {
+	if b.Accessibility != nil && !*b.Accessibility {
+		return true
+	}
+	return b.GraphicsCanaryOK && b.FailureReason == ""
 }
 
 // guestUnreachable reports a transport error: the helper is not serving yet.
@@ -338,16 +349,26 @@ func (r *VZProvider) VerifyRestoreBarrier(ctx context.Context, id string) (provi
 	start := time.Now()
 	waitCtx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	display, hostCanary := r.Runner.(VZDisplay)
-	canary := "guest"
-	if hostCanary {
-		canary = "host"
-	}
 	var reply barrierReply
+	answered := false
 	for attempts := 1; ; attempts++ {
-		err = bridge.Call(waitCtx, "POST", "/barrier", map[string]any{"host_unix_ms": time.Now().UnixMilli(), "canary": canary}, &reply)
+		var next barrierReply
+		err = bridge.Call(waitCtx, "POST", "/barrier", apple.BarrierBody(), &next)
 		if err == nil {
+			reply, answered = next, true
+		}
+		if answered && (reply.settled() || waitCtx.Err() != nil) {
+			// Out of time: report what the helper said last.
 			break
+		}
+		if err == nil {
+			// The helper starts with the login session, before the desktop
+			// is drawn over the login progress screen. Ask again.
+			select {
+			case <-waitCtx.Done():
+			case <-time.After(time.Second):
+			}
+			continue
 		}
 		if ctx.Err() != nil {
 			return report, errors.Join(ctx.Err(), err)
@@ -369,41 +390,24 @@ func (r *VZProvider) VerifyRestoreBarrier(ctx context.Context, id string) (provi
 	report = providers.BarrierReport{ChannelOK: reply.ChannelOK, ClockSkewMS: reply.ClockSkewMS, NetworkResetOK: reply.NetworkResetOK,
 		GraphicsCanaryOK: reply.GraphicsCanaryOK, FailureReason: reply.FailureReason}
 	if reply.Protocol >= 2 {
-		// Measure the clock here rather than trust the guest's own figure.
-		if skew, err := bridge.MeasureClock(ctx); err == nil {
+		// Set and measure the clock from here rather than trust the guest.
+		skew, err := bridge.SyncClock(ctx, reply.Protocol)
+		if err == nil || skew != 0 {
 			report.ClockSkewMS = skew
 		}
+		if err != nil && reply.ClockError == "" {
+			reply.ClockError = err.Error()
+		}
 		if report.ClockSkewMS < -1000 || report.ClockSkewMS > 1000 {
-			hint := "the guest clock is more than a second off the host's"
+			hint := fmt.Sprintf("the guest clock is %d ms off the host's", report.ClockSkewMS)
 			if reply.ClockError != "" {
 				hint += ", and the helper could not set it: " + reply.ClockError
 			}
 			report.FailureReason = firstNonEmpty(report.FailureReason, hint)
 		}
 	}
-	if report.FailureReason == "" && hostCanary {
-		ok, err := checkCanary(ctx, bridge, func(ctx context.Context) ([]byte, error) {
-			data, _, _, err := display.Screenshot(ctx, id)
-			return data, err
-		})
-		switch {
-		case errors.Is(err, errors.ErrUnsupported):
-			// This macOS cannot read the display from the host. Fall back to
-			// the guest's own capture.
-			var guest barrierReply
-			if err := bridge.Call(ctx, "POST", "/barrier", map[string]any{"host_unix_ms": time.Now().UnixMilli(), "canary": "guest"}, &guest); err != nil {
-				return report, err
-			}
-			report.GraphicsCanaryOK = guest.GraphicsCanaryOK
-			report.FailureReason = guest.FailureReason
-		case err != nil:
-			return report, r.barrierFailure(ctx, id, "the graphics canary check failed", "the VM display could not be read", err)
-		default:
-			report.GraphicsCanaryOK = ok
-			if !ok {
-				report.FailureReason = "the graphics canary never appeared on the VM display"
-			}
-		}
+	if report.FailureReason == "" && !report.GraphicsCanaryOK {
+		report.FailureReason = "the guest helper did not see its graphics canary on the screen"
 	}
 	if report.FailureReason != "" {
 		return report, r.barrierFailure(ctx, id, "the guest helper answered but the barrier failed",
@@ -412,78 +416,44 @@ func (r *VZProvider) VerifyRestoreBarrier(ctx context.Context, id string) (provi
 	return report, nil
 }
 
-var canaryColors = []struct {
-	hex     string
-	r, g, b float64
-}{{"ff00ff", 255, 0, 255}, {"00ffff", 0, 255, 255}}
-
-// checkCanary shows each canary color in the guest and waits for it on the
-// display the host reads.
-func checkCanary(ctx context.Context, bridge apple.GuestBridge, screenshot func(context.Context) ([]byte, error)) (bool, error) {
-	defer bridge.Call(context.WithoutCancel(ctx), "POST", "/canary", map[string]string{"color": "hide"}, nil)
-	for _, color := range canaryColors {
-		var rect struct{ X, Y, W, H, Scale float64 }
-		if err := bridge.Call(ctx, "POST", "/canary", map[string]string{"color": color.hex}, &rect); err != nil {
-			return false, err
-		}
-		if rect.Scale <= 0 {
-			rect.Scale = 1
-		}
-		seen := false
-		for attempt := 0; attempt < 20 && !seen; attempt++ {
-			select {
-			case <-ctx.Done():
-				return false, ctx.Err()
-			case <-time.After(100 * time.Millisecond):
-			}
-			data, err := screenshot(ctx)
-			if err != nil {
-				return false, err
-			}
-			img, err := png.Decode(bytes.NewReader(data))
-			if err != nil {
-				return false, err
-			}
-			x := int((rect.X + rect.W/2) * rect.Scale)
-			y := int((rect.Y + rect.H/2) * rect.Scale)
-			seen = near(img, x, y, color.r, color.g, color.b)
-		}
-		if !seen {
-			return false, nil
-		}
-	}
-	return true, nil
-}
-
-// near reports whether the pixel at x, y is within 48 of the color on every
-// channel, which absorbs the display's color conversion.
-func near(img image.Image, x, y int, r, g, b float64) bool {
-	if !(image.Point{x, y}.In(img.Bounds())) {
-		return false
-	}
-	cr, cg, cb, _ := img.At(x, y).RGBA()
-	diff := func(c uint32, want float64) float64 { d := float64(c>>8) - want; return max(d, -d) }
-	return diff(cr, r) < 48 && diff(cg, g) < 48 && diff(cb, b) < 48
-}
-
-// barrierFailure names the failed step and keeps the VM's screen.
 func (r *VZProvider) barrierFailure(ctx context.Context, id, summary, hint string, cause error) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s: %v", summary, cause)
-	if display, ok := r.Runner.(VZDisplay); ok {
-		shot, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		data, _, _, err := display.Screenshot(shot, id)
-		cancel()
-		if err == nil {
-			if path, err := r.saveDiagnostic(id, data); err == nil {
-				fmt.Fprintf(&b, "\n  screen: %s", path)
-			}
-		} else {
-			fmt.Fprintf(&b, "\n  screen: unavailable (%v)", err)
+	shot, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	data, err := r.screen(shot, id)
+	cancel()
+	if err == nil {
+		if path, err := r.saveDiagnostic(id, data); err == nil {
+			fmt.Fprintf(&b, "\n  screen: %s", path)
 		}
+	} else {
+		fmt.Fprintf(&b, "\n  screen: unavailable (%v)", err)
 	}
 	fmt.Fprintf(&b, "\n  hint: %s", hint)
 	return errors.New(b.String())
+}
+
+// screen reads the display through the guest helper.
+func (r *VZProvider) screen(ctx context.Context, id string) ([]byte, error) {
+	bridge, err := r.Bridge(id)
+	if err != nil {
+		return nil, err
+	}
+	return GuestScreen(ctx, bridge)
+}
+
+// GuestScreen asks the guest helper for a PNG of the screen.
+func GuestScreen(ctx context.Context, bridge apple.GuestBridge) ([]byte, error) {
+	var frame struct {
+		Data []byte `json:"data"`
+	}
+	if err := bridge.Call(ctx, "GET", "/frame", nil, &frame); err != nil {
+		return nil, err
+	}
+	if len(frame.Data) == 0 {
+		return nil, errors.New("the guest helper returned an empty frame")
+	}
+	return frame.Data, nil
 }
 
 func (r *VZProvider) saveDiagnostic(id string, data []byte) (string, error) {

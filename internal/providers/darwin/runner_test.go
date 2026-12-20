@@ -9,14 +9,12 @@ import (
 	"flag"
 	"fmt"
 	"image"
-	"image/color"
 	"image/png"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -59,13 +57,18 @@ func fakeRunnerMain(mode string) {
 	fs.String("display", "", "")
 	fs.String("guest-port", "", "")
 	restore := fs.String("restore-state", "", "")
+	mac := fs.String("mac", "", "")
 	fs.Parse(args[1:])
 	if mode == "fail" {
 		fmt.Fprintln(os.Stderr, `{"error":"Machine identifier already in use"}`)
 		os.Exit(1)
 	}
-	var mu sync.Mutex
-	canary := color.RGBA{}
+	// Virtualization restores a saved state only into the same
+	// configuration, network MAC included.
+	if *restore != "" && *mac != "4e:1f:0:2a:b:c" {
+		fmt.Fprintln(os.Stderr, `{"error":"The virtual machine failed to restore with error \"invalid argument\"."}`)
+		os.Exit(1)
+	}
 	state := "running"
 	if *restore != "" {
 		state = "running"
@@ -79,40 +82,58 @@ func fakeRunnerMain(mode string) {
 		os.Exit(3)
 	}
 	mux := http.NewServeMux()
+	barriers := 0
 	mux.HandleFunc("POST /barrier", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			HostUnixMS int64  `json:"host_unix_ms"`
 			Canary     string `json:"canary"`
+			Clock      string `json:"clock"`
 		}
 		json.NewDecoder(r.Body).Decode(&body)
-		if body.HostUnixMS == 0 || body.Canary != "host" {
-			http.Error(w, `{"error":"expected host time and host canary"}`, 400)
+		if body.HostUnixMS == 0 || body.Canary != "guest" || body.Clock != "host" {
+			http.Error(w, `{"error":"expected host time, the guest canary and the host's clock"}`, 400)
 			return
 		}
-		fmt.Fprint(w, `{"channel_ok":true,"clock_skew_ms":5,"network_reset_ok":true,"graphics_canary_ok":true,"protocol":2}`)
-	})
-	mux.HandleFunc("GET /clock", func(w http.ResponseWriter, r *http.Request) {
-		skew := int64(0)
+		protocol := 3
 		if mode == "skewed" {
-			skew = 4000
+			protocol = 2
 		}
+		barriers++
+		switch {
+		case mode == "noax":
+			fmt.Fprintf(w, `{"channel_ok":true,"network_reset_ok":true,"graphics_canary_ok":true,"accessibility":false,"failure_reason":"Accessibility permission is missing","protocol":%d}`, protocol)
+		case mode == "blank", mode == "login" && barriers < 3:
+			// The login progress screen still covers the desktop.
+			fmt.Fprintf(w, `{"channel_ok":true,"network_reset_ok":true,"graphics_canary_ok":false,"accessibility":true,"failure_reason":"the graphics canary never appeared in a guest screen capture","protocol":%d}`, protocol)
+		default:
+			fmt.Fprintf(w, `{"channel_ok":true,"clock_skew_ms":5,"network_reset_ok":true,"graphics_canary_ok":true,"accessibility":true,"protocol":%d}`, protocol)
+		}
+	})
+	mux.HandleFunc("GET /frame", func(w http.ResponseWriter, r *http.Request) {
+		img := image.NewRGBA(image.Rect(0, 0, 320, 240))
+		var b bytes.Buffer
+		png.Encode(&b, img)
+		json.NewEncoder(w).Encode(map[string]any{"format": "png", "width": 320, "height": 240, "data": b.Bytes()})
+	})
+	// skewed: an old helper whose clock stays off. drifted: a current
+	// helper whose clock the host steps.
+	skew := int64(0)
+	switch mode {
+	case "skewed":
+		skew = 4000
+	case "drifted":
+		skew = -1300
+	}
+	mux.HandleFunc("GET /clock", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"unix_ms":%d}`, time.Now().UnixMilli()+skew)
 	})
-	mux.HandleFunc("POST /canary", func(w http.ResponseWriter, r *http.Request) {
-		var body struct{ Color string }
-		json.NewDecoder(r.Body).Decode(&body)
-		mu.Lock()
-		switch {
-		case mode == "blank":
-		case body.Color == "ff00ff":
-			canary = color.RGBA{255, 0, 255, 255}
-		case body.Color == "00ffff":
-			canary = color.RGBA{0, 255, 255, 255}
-		default:
-			canary = color.RGBA{}
+	mux.HandleFunc("POST /clock", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			OffsetMS int64 `json:"offset_ms"`
 		}
-		mu.Unlock()
-		fmt.Fprint(w, `{"x":16,"y":100,"w":64,"h":64,"scale":1}`)
+		json.NewDecoder(r.Body).Decode(&body)
+		skew += body.OffsetMS
+		fmt.Fprint(w, `{}`)
 	})
 	go http.Serve(gl, mux)
 	fmt.Println(`{"event":"running","mac":"4e:1f:0:2a:b:c"}`)
@@ -130,19 +151,6 @@ func fakeRunnerMain(mode string) {
 		json.Unmarshal(line, &req)
 		reply := map[string]any{"ok": true}
 		switch req.Command {
-		case "screenshot":
-			img := image.NewRGBA(image.Rect(0, 0, 320, 240))
-			mu.Lock()
-			for y := 100; y < 164; y++ {
-				for x := 16; x < 80; x++ {
-					img.Set(x, y, canary)
-				}
-			}
-			mu.Unlock()
-			var b bytes.Buffer
-			png.Encode(&b, img)
-			os.WriteFile(req.Path, b.Bytes(), 0600)
-			reply["width"], reply["height"] = 320, 240
 		case "save-state":
 			os.WriteFile(req.Path, []byte("state"), 0600)
 			state = "paused"
@@ -186,8 +194,11 @@ func TestProcessRunnerBarrier(t *testing.T) {
 		failure string
 	}{
 		{"ok", true, ""},
+		{"login", true, ""},
 		{"blank", false, "graphics canary never appeared"},
-		{"skewed", true, "more than a second off"},
+		{"noax", true, "Accessibility permission is missing"},
+		{"drifted", true, ""},
+		{"skewed", true, "ms off the host's"},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			runner := fakeProcessRunner(t, tc.mode)
@@ -195,6 +206,7 @@ func TestProcessRunnerBarrier(t *testing.T) {
 			template := fakeBundle(t)
 			vz.Template = template
 			vz.DiagnosticsDir = t.TempDir()
+			vz.BarrierWait = 4 * time.Second
 			ctx := t.Context()
 			h, err := vz.Create(ctx, providers.InstanceSpec{InstanceID: "s1", TemplateDir: template, WorkDir: t.TempDir(), Recipe: p.EnvironmentRecipe{AppID: "dev.demo"}})
 			if err != nil {
@@ -211,7 +223,12 @@ func TestProcessRunnerBarrier(t *testing.T) {
 			if runner.MAC("s1") != "4e:1f:0:2a:b:c" {
 				t.Fatal(runner.MAC("s1"))
 			}
+			began := time.Now()
 			report, err := vz.VerifyRestoreBarrier(ctx, "s1")
+			// Only a covered desktop is worth waiting out.
+			if waited := time.Since(began); (tc.mode == "blank") != (waited > 3*time.Second) {
+				t.Fatalf("waited %s", waited)
+			}
 			if tc.failure == "" {
 				if err != nil || !report.GraphicsCanaryOK || report.ClockSkewMS < -50 || report.ClockSkewMS > 50 {
 					t.Fatal(report, err)
@@ -219,11 +236,10 @@ func TestProcessRunnerBarrier(t *testing.T) {
 			} else if err == nil || !strings.Contains(err.Error(), tc.failure) || !strings.Contains(err.Error(), "screen: ") {
 				t.Fatal(report, err)
 			}
-			if report.GraphicsCanaryOK != tc.canary && tc.failure != "more than a second off" {
+			if report.GraphicsCanaryOK != tc.canary {
 				t.Fatal(report)
 			}
-			data, w, h2, err := vz.CaptureFrame(ctx, "s1")
-			if err != nil || w != 320 || h2 != 240 || len(data) == 0 {
+			if data, w, h2, err := vz.CaptureFrame(ctx, "s1"); err != nil || w != 320 || h2 != 240 || len(data) == 0 {
 				t.Fatal(w, h2, err)
 			}
 		})
@@ -257,6 +273,21 @@ func TestProcessRunnerSnapshot(t *testing.T) {
 	if err != nil || status.State != "running" {
 		t.Fatal("the VM was not resumed after the snapshot", status, err)
 	}
+	// The restore runs with the MAC the saved VM had.
+	if err := vz.Destroy(ctx, "s"); err != nil {
+		t.Fatal(err)
+	}
+	if mac, err := os.ReadFile(filepath.Join(dir, "bundle", BundleMAC)); err != nil || strings.TrimSpace(string(mac)) != "4e:1f:0:2a:b:c" {
+		t.Fatalf("snapshot MAC %q %v", mac, err)
+	}
+	if _, err := vz.Create(ctx, providers.InstanceSpec{InstanceID: "r", TemplateDir: filepath.Join(dir, "bundle"), WorkDir: t.TempDir(),
+		CheckpointPath: filepath.Join(dir, "state.vzvmsave")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := vz.Start(ctx, "r"); err != nil {
+		t.Fatal(err)
+	}
+	defer vz.Destroy(context.WithoutCancel(ctx), "r")
 }
 
 func TestProcessRunnerStartFailure(t *testing.T) {
