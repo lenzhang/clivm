@@ -160,7 +160,7 @@ func (r *Provider) Start(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	bin, err := device.LookupSDKTool("emulator", "emulator")
+	bin, root, err := device.LookupSDKToolRoot("emulator", "emulator")
 	if err != nil {
 		return err
 	}
@@ -169,6 +169,12 @@ func (r *Provider) Start(ctx context.Context, id string) error {
 		return err
 	}
 	cmd := exec.Command(bin, args...)
+	if root != "" && os.Getenv("ANDROID_SDK_ROOT") == "" && os.Getenv("ANDROID_HOME") == "" {
+		// Without these variables the emulator guesses its SDK from its
+		// resolved path. That fails with "Cannot find AVD system path"
+		// when the SDK's emulator directory links to another volume.
+		cmd.Env = append(os.Environ(), "ANDROID_SDK_ROOT="+root)
+	}
 	cmd.Stdout, cmd.Stderr = out, out
 	// A helper process that inherits the pipe must not hold up Wait.
 	cmd.WaitDelay = 2 * time.Second
@@ -269,6 +275,11 @@ func (r *Provider) VerifyRestoreBarrier(ctx context.Context, id string) (provide
 		}
 		// A probe cut short by the deadline says nothing about the device.
 		if ctx.Err() == nil {
+			// An error from an earlier step, such as "device offline"
+			// while the guest kernel starts, does not explain this one.
+			if step != w.step {
+				w.lastErr = nil
+			}
 			w.step = step
 			if err != nil {
 				w.lastErr = err

@@ -124,8 +124,9 @@ const (
 
 // bootWait records the restore barrier's readiness probes.
 type bootWait struct {
-	step    bootStep
-	probes  int
+	step   bootStep
+	probes int
+	// lastErr is the last adb error since the probes reached step.
 	lastErr error
 }
 
