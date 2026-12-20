@@ -108,12 +108,16 @@ func TestQMPHelper(t *testing.T) {
 			t.Fatal(err)
 		}
 		log.WriteString(msg.Execute + "\n")
-		if msg.Execute == "screendump" {
+		result := map[string]any{}
+		switch msg.Execute {
+		case "screendump":
 			if err := os.WriteFile(msg.Arguments["filename"], []byte("P6\n1 1\n255\n\x20\x0a\x23"), 0600); err != nil {
 				t.Fatal(err)
 			}
+		case "query-status":
+			result = map[string]any{"status": "running", "running": true}
 		}
-		enc.Encode(map[string]any{"id": msg.ID, "return": map[string]any{}})
+		enc.Encode(map[string]any{"id": msg.ID, "return": result})
 		if msg.Execute == "quit" {
 			return
 		}
@@ -163,6 +167,7 @@ if [ -n "$OHOS_QEMU_FAIL" ]; then
   echo "qemu-system-aarch64: -accel hvf: Error: HV_UNSUPPORTED" >&2
   exit 3
 fi
+for arg; do case "$arg" in file:*serial.log) echo "init: start service foundation" > "${arg#file:}" ;; esac; done
 export OHOS_QMP_HELPER=1
 exec "$OHOS_BIN" -test.run=^TestQMPHelper$ -- "$@"
 `)
@@ -178,7 +183,10 @@ if [ -n "$OHOS_PRIVATE" ]; then
     -t) [ "$3" = -s ] || exit 1; target="$2"; shift 4; set -- -t "$target" "$@" ;;
   esac
 fi
-if [ "$1" = tconn ]; then exit 0; fi
+if [ "$1" = tconn ]; then
+  if [ -n "$OHOS_NO_GUEST" ]; then echo "[Fail]Connect failed"; exit 1; fi
+  exit 0
+fi
 [ "$1" = -t ] || exit 1
 shift 2
 case "$*" in
@@ -315,7 +323,7 @@ func TestOpenHarmonyValidationAndTimeout(t *testing.T) {
 	}
 	defer p.Destroy(ctx, s.InstanceID)
 	i := p.instances[s.InstanceID]
-	args, err := p.args(ctx, i)
+	args, _, err := p.args(ctx, i)
 	if err != nil || i.images.QEMU != "qemu-system-x86_64" || !strings.Contains(strings.Join(args, " "), "-machine q35 -enable-kvm -cpu host") || !strings.Contains(strings.Join(args, " "), "432x864 console=ttyS0") {
 		t.Fatal(args, err)
 	}
@@ -374,6 +382,60 @@ func TestOpenHarmonyStartFailure(t *testing.T) {
 	}
 	if err = p.Start(ctx, h.InstanceID); err == nil {
 		t.Fatal("started twice")
+	}
+}
+
+// A boot that does not finish names the stalled step and its last error,
+// the QEMU state, a saved screen, a hint and the console tail. Reset shares it.
+func TestOpenHarmonyBootDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		name, accel, env string
+		reset            bool
+		want             []string
+	}{
+		{"tcg", "tcg", "OHOS_NEVER", false, []string{`but bootevent.boot.completed stayed "0" within`,
+			"hint: QEMU emulates this arm64 guest with TCG", "CLIVM_OPENHARMONY_ACCEL=hvf", "CLIVM_OPENHARMONY_BOOT_TIMEOUT (now 2s)"}},
+		{"no guest", "kvm", "OHOS_NO_GUEST", false, []string{"(guest TCP 55555) within", "attempts, last error: hdc tconn: exit status 1: [Fail]Connect failed: context deadline exceeded\n",
+			"hint: hdcd in the guest never answered"}},
+		{"reset", "kvm", "OHOS_NEVER", true, []string{"OpenHarmony boot after reset: ", `but bootevent.boot.completed stayed "0" within`, "hint: the guest runs but has not finished booting", "shell hilog"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, s := ohosFixture(t, "Image")
+			cfg.Accel, cfg.BootTimeout = tc.accel, 2*time.Second
+			p := NewOpenHarmonyQEMUProvider(cfg)
+			ctx := t.Context()
+			h, err := p.Create(ctx, s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer p.Destroy(ctx, h.InstanceID)
+			if tc.reset {
+				if err = p.Start(ctx, h.InstanceID); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv(tc.env, "1")
+				err = p.Reset(ctx, h.InstanceID, protocol.ResetDevice)
+			} else {
+				t.Setenv(tc.env, "1")
+				err = p.Start(ctx, h.InstanceID)
+			}
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatal(err)
+			}
+			screen := filepath.Join(filepath.Dir(h.WorkDir), "diagnostics", filepath.Base(h.WorkDir)+"-boot.png")
+			for _, want := range append(tc.want, "on "+h.ControlEndpoint, "QEMU: running", "screen: "+screen, "serial.log:\ninit: start service foundation") {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("missing %q in %v", want, err)
+				}
+			}
+			data, err := os.ReadFile(screen)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = png.Decode(bytes.NewReader(data)); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

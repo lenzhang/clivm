@@ -25,6 +25,9 @@ type OpenHarmonyQEMUConfig struct {
 	Width, Height, CPUs, MemoryMiB int
 	BootTimeout                    time.Duration
 	VerifyGuest                    func(context.Context, HDC) (network, graphics bool, err error)
+	// DiagnosticsDir keeps the screendump of a guest that does not finish
+	// booting. It defaults to "diagnostics" beside the instance directories.
+	DiagnosticsDir string
 }
 
 type OpenHarmonyQEMUProvider struct {
@@ -35,6 +38,7 @@ type OpenHarmonyQEMUProvider struct {
 
 type ohosInstance struct {
 	dir, socket, alias string
+	accel              string // accelerator of the running QEMU
 	images             OpenHarmonyImages
 	hdc                HDC
 	mu                 sync.Mutex
@@ -295,7 +299,7 @@ func HostAcceleration(ctx context.Context) string {
 	return "tcg"
 }
 
-func (p *OpenHarmonyQEMUProvider) args(ctx context.Context, i *ohosInstance) ([]string, error) {
+func (p *OpenHarmonyQEMUProvider) args(ctx context.Context, i *ohosInstance) ([]string, string, error) {
 	c := p.cfg
 	arm := i.images.Kernel == "Image"
 	accel := c.Accel
@@ -330,7 +334,7 @@ func (p *OpenHarmonyQEMUProvider) args(ctx context.Context, i *ohosInstance) ([]
 		}
 		args = append(args, "-accel", "tcg,thread=multi", "-cpu", cpu)
 	default:
-		return nil, fmt.Errorf("invalid OpenHarmony accelerator %q", accel)
+		return nil, "", fmt.Errorf("invalid OpenHarmony accelerator %q", accel)
 	}
 	args = append(args, "-smp", strconv.Itoa(c.CPUs), "-m", fmt.Sprintf("%dM", c.MemoryMiB),
 		"-display", "none", "-audiodev", "none,id=snd0",
@@ -353,7 +357,7 @@ func (p *OpenHarmonyQEMUProvider) args(ctx context.Context, i *ohosInstance) ([]
 	return append(args, "-initrd", filepath.Join(i.images.Dir, "ramdisk.img"), "-kernel", filepath.Join(i.images.Dir, i.images.Kernel),
 		"-append", cmdline, "-rtc", "base=utc,clock=host", "-boot", "c",
 		"-netdev", "user,id=net0,hostfwd=tcp:"+i.hdc.Target+"-:55555", "-device", "virtio-net-pci,netdev=net0,romfile=",
-		"-serial", "file:"+filepath.Join(i.dir, "serial.log"), "-qmp", "unix:"+escape(i.socket)+",server=on,wait=off", "-monitor", "none"), nil
+		"-serial", "file:"+filepath.Join(i.dir, "serial.log"), "-qmp", "unix:"+escape(i.socket)+",server=on,wait=off", "-monitor", "none"), accel, nil
 }
 
 func (p *OpenHarmonyQEMUProvider) lookup(id string) (*ohosInstance, error) {
@@ -373,7 +377,7 @@ func (p *OpenHarmonyQEMUProvider) Start(ctx context.Context, id string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, p.cfg.BootTimeout)
 	defer cancel()
-	args, err := p.args(ctx, i)
+	args, accel, err := p.args(ctx, i)
 	if err != nil {
 		return err
 	}
@@ -411,14 +415,14 @@ func (p *OpenHarmonyQEMUProvider) Start(ctx context.Context, id string) error {
 	}
 	done := make(chan struct{})
 	var waitErr error
-	i.cmd, i.done = cmd, done
+	i.cmd, i.done, i.accel = cmd, done, accel
 	i.mu.Unlock()
 	go func() {
 		waitErr = cmd.Wait()
 		close(done)
 		cancel()
 	}()
-	if err := i.waitBoot(ctx, done); err != nil {
+	if err := p.waitBoot(ctx, i, done); err != nil {
 		i.mu.Lock()
 		defer i.mu.Unlock()
 		i.stopServer()
@@ -432,7 +436,7 @@ func (p *OpenHarmonyQEMUProvider) Start(ctx context.Context, id string) error {
 		default:
 			cmd.Process.Kill()
 			<-done
-			err = fmt.Errorf("OpenHarmony boot: %w%s", err, i.logTails())
+			err = fmt.Errorf("OpenHarmony boot: %w", err)
 		}
 		i.release()
 		return err
@@ -558,15 +562,40 @@ func tconn(ctx context.Context, h HDC, remove bool) ([]byte, error) {
 	return cmd.CombinedOutput()
 }
 
-func (i *ohosInstance) waitBoot(ctx context.Context, done <-chan struct{}) error {
+// bootProgress records what waitBoot saw, to explain a boot that stalls.
+type bootProgress struct {
+	attempts, reads int    // hdc attempts and successful boot flag reads
+	flag            string // last value of bootevent.boot.completed
+	lastErr         error  // error of the latest attempt, nil after a read
+}
+
+func (p *OpenHarmonyQEMUProvider) waitBoot(ctx context.Context, i *ohosInstance, done <-chan struct{}) error {
+	start := time.Now()
+	var s bootProgress
 	for {
 		i.mu.Lock()
 		h := i.hdc
 		i.mu.Unlock()
+		s.attempts++
 		step, stop := context.WithTimeout(ctx, 5*time.Second)
 		out, err := tconn(step, h, false)
 		unavailable := step.Err() != nil || strings.Contains(string(out), "Connect server failed")
-		ready := err == nil && !unavailable && booted(step, h)
+		ready := false
+		var attemptErr error
+		if err != nil || unavailable {
+			attemptErr = tconnFailure(err, out, step.Err())
+		} else if flag, err := bootFlag(step, h); err != nil {
+			attemptErr = fmt.Errorf("read bootevent.boot.completed: %w", err)
+		} else {
+			s.reads++
+			s.flag = flag
+			ready = flag == "1" || flag == "true"
+		}
+		// An attempt cut short by the overall deadline says little, unless
+		// nothing else is known, for example when hdc itself hangs.
+		if ctx.Err() == nil || s.reads == 0 && s.lastErr == nil {
+			s.lastErr = attemptErr
+		}
 		stop()
 		if ready {
 			return ctx.Err()
@@ -578,6 +607,9 @@ func (i *ohosInstance) waitBoot(ctx context.Context, done <-chan struct{}) error
 		}
 		select {
 		case <-ctx.Done():
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return p.bootFailure(i, s, ctx.Err(), time.Since(start))
+			}
 			return ctx.Err()
 		case <-done:
 			return errors.New("QEMU exited")
@@ -586,10 +618,118 @@ func (i *ohosInstance) waitBoot(ctx context.Context, done <-chan struct{}) error
 	}
 }
 
-func booted(ctx context.Context, h HDC) bool {
+func tconnFailure(err error, out []byte, step error) error {
+	msg := strings.TrimSpace(string(out))
+	switch {
+	case step != nil:
+		return fmt.Errorf("hdc tconn did not return within 5s: %w", step)
+	case err == nil:
+		return fmt.Errorf("hdc tconn: %s", msg)
+	case msg == "":
+		return fmt.Errorf("hdc tconn: %w", err)
+	}
+	return fmt.Errorf("hdc tconn: %w: %s", err, msg)
+}
+
+// bootFlag reads bootevent.boot.completed, which init sets when boot ends.
+func bootFlag(ctx context.Context, h HDC) (string, error) {
 	b, err := h.Run(ctx, "shell", "param", "get", "bootevent.boot.completed")
-	value := strings.TrimSpace(string(b))
+	return strings.TrimSpace(string(b)), err
+}
+
+func booted(ctx context.Context, h HDC) bool {
+	value, err := bootFlag(ctx, h)
 	return err == nil && (value == "1" || value == "true")
+}
+
+// bootFailure explains a boot that did not finish: the stalled step and its
+// last error, the QEMU state, a screendump kept outside the instance
+// directory so it outlives the session, a hint and the ends of qemu.log and
+// serial.log. cause stays wrapped.
+func (p *OpenHarmonyQEMUProvider) bootFailure(i *ohosInstance, s bootProgress, cause error, waited time.Duration) error {
+	i.mu.Lock()
+	h, accel := i.hdc, i.accel
+	i.mu.Unlock()
+	waited = waited.Round(100 * time.Millisecond)
+	var summary string
+	if s.reads == 0 {
+		summary = fmt.Sprintf("hdc did not reach the guest on %s (guest TCP 55555) within %s after %d attempts", h.Target, waited, s.attempts)
+	} else {
+		summary = fmt.Sprintf("the guest answered hdc on %s %d times but bootevent.boot.completed stayed %.80q within %s", h.Target, s.reads, s.flag, waited)
+	}
+	if s.lastErr != nil {
+		summary += fmt.Sprintf(", last error: %v", s.lastErr)
+	}
+	var b strings.Builder
+	if h.Server != "" {
+		fmt.Fprintf(&b, "\n  hdc server: private, on %s", h.Server)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	status, frame, err := i.inspect(ctx)
+	if status != "" {
+		fmt.Fprintf(&b, "\n  QEMU: %s", status)
+	}
+	if err != nil {
+		fmt.Fprintf(&b, "\n  QEMU monitor: %v", err)
+	}
+	if len(frame) > 0 {
+		if path, err := p.saveDiagnostic(i, frame); err != nil {
+			fmt.Fprintf(&b, "\n  screen not saved: %v", err)
+		} else {
+			fmt.Fprintf(&b, "\n  screen: %s", path)
+		}
+	}
+	arch := "x86_64"
+	if i.images.Kernel == "Image" {
+		arch = "arm64"
+	}
+	switch {
+	case accel == "tcg":
+		fmt.Fprintf(&b, "\n  hint: QEMU emulates this %s guest with TCG, which is many times slower than hardware acceleration. Use an image for the host CPU with CLIVM_OPENHARMONY_ACCEL=hvf (Apple silicon) or kvm (Linux), or raise CLIVM_OPENHARMONY_BOOT_TIMEOUT (now %s)", arch, p.cfg.BootTimeout)
+	case s.reads == 0:
+		b.WriteString("\n  hint: hdcd in the guest never answered on TCP 55555. serial.log shows whether the kernel panicked or init stopped")
+	default:
+		fmt.Fprintf(&b, "\n  hint: the guest runs but has not finished booting. A system service may be restarting: see serial.log or run hdc -t %s shell hilog, or raise CLIVM_OPENHARMONY_BOOT_TIMEOUT (now %s)", h.Target, p.cfg.BootTimeout)
+	}
+	b.WriteString(i.logTails())
+	return fmt.Errorf("%s: %w%s", summary, cause, b.String())
+}
+
+// inspect reads the QEMU run state and the screen through the monitor.
+func (i *ohosInstance) inspect(ctx context.Context) (status string, frame []byte, err error) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.destroyed || i.cmd == nil {
+		return "", nil, errors.New("OpenHarmony VM not running")
+	}
+	if i.qmp == nil {
+		if i.qmp, err = qemu.DialQMP(ctx, i.socket); err != nil {
+			return "", nil, err
+		}
+	}
+	s, err := i.qmp.QueryStatus(ctx)
+	if err == nil {
+		status = s.Status
+		frame, _, _, err = i.qmp.ScreendumpPNG(ctx, i.dir)
+	}
+	if err != nil {
+		i.qmp.Close()
+		i.qmp = nil
+	}
+	return status, frame, err
+}
+
+func (p *OpenHarmonyQEMUProvider) saveDiagnostic(i *ohosInstance, png []byte) (string, error) {
+	dir := p.cfg.DiagnosticsDir
+	if dir == "" {
+		dir = filepath.Join(filepath.Dir(i.dir), "diagnostics")
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, filepath.Base(i.dir)+"-boot.png")
+	return path, os.WriteFile(path, png, 0600)
 }
 
 // Keep one negotiated monitor per VM. Exclude shutdown from ongoing commands
@@ -665,6 +805,12 @@ func (p *OpenHarmonyQEMUProvider) Reset(ctx context.Context, id string, scope pr
 	if err != nil {
 		return err
 	}
+	i.mu.Lock()
+	done := i.done
+	i.mu.Unlock()
+	if done == nil {
+		return errors.New("OpenHarmony VM not running")
+	}
 	ctx, cancel := context.WithTimeout(ctx, p.cfg.BootTimeout)
 	defer cancel()
 	select {
@@ -672,7 +818,10 @@ func (p *OpenHarmonyQEMUProvider) Reset(ctx context.Context, id string, scope pr
 		return ctx.Err()
 	case <-time.After(time.Second):
 	}
-	return i.waitBoot(ctx, i.done)
+	if err := p.waitBoot(ctx, i, done); err != nil {
+		return fmt.Errorf("OpenHarmony boot after reset: %w", err)
+	}
+	return nil
 }
 
 // Only the ephemeral QEMU guest may be adjusted, through its scoped HDC transport.
