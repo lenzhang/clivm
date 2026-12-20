@@ -73,6 +73,11 @@ type Simulator struct {
 	// frameSize holds the last screenshot as width<<32 | height and scale
 	// the derived pixels per point as float64 bits. See screenScale.
 	frameSize, scale atomic.Uint64
+	// scaleMu guards the probe that derives scale for frames. See frameScale.
+	scaleMu      sync.Mutex
+	scaleProbing bool
+	scaleRetry   time.Time
+	scaleBackoff time.Duration
 
 	crashMu     sync.Mutex
 	crashSeq    uint64
@@ -253,6 +258,10 @@ func (s *Simulator) LaunchApp(ctx context.Context, app string) (int, error) {
 	// launch of a different bundle.
 	if app == s.AppID {
 		s.pid.Store(int64(pid))
+		// An in-app bridge starts with the app. Probe the scale again now.
+		s.scaleMu.Lock()
+		s.scaleRetry, s.scaleBackoff = time.Time{}, 0
+		s.scaleMu.Unlock()
 	}
 	return pid, nil
 }
@@ -329,10 +338,7 @@ func (s *Simulator) CaptureFrame(ctx context.Context, epoch uint64) (*p.FramePac
 		return nil, errors.New("invalid simctl screenshot dimensions")
 	}
 	s.frameSize.Store(uint64(cfg.Width)<<32 | uint64(uint32(cfg.Height)))
-	scale := s.knownScale()
-	if scale <= 0 {
-		scale = 1
-	}
+	scale := s.frameScale(ctx, cfg.Width, cfg.Height)
 	return &p.FramePacket{Epoch: epoch, SessionID: s.SessionID, FrameID: s.frames.Add(1), Format: "png", Width: cfg.Width, Height: cfg.Height, Scale: scale, Data: data, Captured: time.Now()}, nil
 }
 

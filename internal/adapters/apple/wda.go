@@ -27,7 +27,8 @@ type WDAClient struct {
 	BaseURL, SessionID, BundleID string
 	Client                       *http.Client
 	// Screenshots are pixels, WebDriverAgent taps use logical points.
-	// Scale is pixels per point. Zero derives it on first remote input.
+	// Scale is pixels per point. Zero derives it from the WebDriverAgent
+	// source when a frame is captured or at the first remote input.
 	Scale float64
 
 	sessionMu  sync.Mutex
@@ -484,15 +485,78 @@ func (s *Simulator) screenScale(ctx context.Context) (float64, error) {
 		if _, err := s.CaptureFrame(ctx, 0); err != nil {
 			return 0, fmt.Errorf("screen scale: %w", err)
 		}
+		if scale := s.knownScale(); scale > 0 {
+			return scale, nil
+		}
 	}
 	size := s.frameSize.Load()
-	pw, ph := float64(size>>32), float64(uint32(size))
 	value, err := s.WDA.call(ctx, "GET", "/source?format=xml", nil)
 	if err != nil {
 		return 0, fmt.Errorf("screen scale: %w", err)
 	}
+	return s.storeScale(value, float64(size>>32), float64(uint32(size)))
+}
+
+const (
+	// The in-app bridge returns its source in milliseconds. A slower
+	// WebDriverAgent finishes the probe in the background.
+	scaleProbeWait    = 300 * time.Millisecond
+	scaleProbeTimeout = 10 * time.Second
+)
+
+// frameScale returns the pixels per point of a frame, or 1 while unknown.
+// Share viewers convert their first gesture with it, so derive it from the
+// first frame rather than at the first remote input. Only the frame that
+// starts a probe waits for it, and at most scaleProbeWait. A failed probe,
+// for example while the app hosting the bridge is not running, is retried
+// with backoff, or at once after the app is launched.
+func (s *Simulator) frameScale(ctx context.Context, width, height int) float64 {
+	if scale := s.knownScale(); scale > 0 || s.WDA == nil {
+		return max(scale, 1)
+	}
+	s.scaleMu.Lock()
+	start := !s.scaleProbing && !time.Now().Before(s.scaleRetry)
+	if start {
+		s.scaleProbing = true
+	}
+	s.scaleMu.Unlock()
+	if !start {
+		return 1
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		probe, cancel := context.WithTimeout(context.WithoutCancel(ctx), scaleProbeTimeout)
+		defer cancel()
+		// Without a session: negotiating one with a bundle ID can launch the
+		// app, which a screenshot must not do.
+		reply, err := s.WDA.request(probe, "GET", "/source?format=xml", nil)
+		if err == nil {
+			_, err = s.storeScale(reply.Value, float64(width), float64(height))
+		}
+		s.scaleMu.Lock()
+		defer s.scaleMu.Unlock()
+		s.scaleProbing = false
+		if err != nil {
+			s.scaleBackoff = min(max(2*s.scaleBackoff, time.Second), time.Minute)
+			s.scaleRetry = time.Now().Add(s.scaleBackoff)
+		}
+	}()
+	wait := time.NewTimer(scaleProbeWait)
+	defer wait.Stop()
+	select {
+	case <-done:
+	case <-wait.C:
+	case <-ctx.Done():
+	}
+	return max(s.knownScale(), 1)
+}
+
+// storeScale caches the scale for a pw x ph pixel screenshot and the root
+// element of a WebDriverAgent source.
+func (s *Simulator) storeScale(value json.RawMessage, pw, ph float64) (float64, error) {
 	var source string
-	if err = json.Unmarshal(value, &source); err != nil {
+	if err := json.Unmarshal(value, &source); err != nil {
 		return 0, fmt.Errorf("screen scale: %w", err)
 	}
 	var w, h float64

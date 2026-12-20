@@ -18,12 +18,18 @@ import (
 )
 
 func TestAppSimulator(t *testing.T) {
-	var polls atomic.Int32
+	var polls, sources atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.RequestURI != "/status" {
+		switch r.RequestURI {
+		case "/status":
+			fmt.Fprintf(w, `{"value":{"ready":%t}}`, polls.Add(1) > 1)
+		case "/source?format=xml":
+			// The 2x2 pixel screenshots below show a 1x1 point screen.
+			sources.Add(1)
+			fmt.Fprint(w, `{"value":"<XCUIElementTypeApplication width=\"1\" height=\"1\"/>"}`)
+		default:
 			t.Error(r.RequestURI)
 		}
-		fmt.Fprintf(w, `{"value":{"ready":%t}}`, polls.Add(1) > 1)
 	}))
 	defer server.Close()
 	t.Setenv("CLIVM_IOS_WDA_URL", server.URL)
@@ -84,6 +90,10 @@ func TestAppSimulator(t *testing.T) {
 	if len(calls) != 6 || strings.Join(calls[:5], ",") != "clone template clivm-one,terminate device app,get_app_container device app data,launch device app,bootstatus device -b" ||
 		!strings.HasPrefix(calls[5], "io device screenshot --type=png ") {
 		t.Fatal(calls)
+	}
+	// The graphics canary already derived the scale for later frames.
+	if frame, err := s.CaptureFrame(ctx, 0); err != nil || frame.Scale != 2 || sources.Load() != 1 {
+		t.Fatal(frame, err, sources.Load())
 	}
 }
 
