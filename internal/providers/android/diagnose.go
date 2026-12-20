@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -110,4 +111,47 @@ func (e *emulator) exitError() error {
 		return fmt.Errorf("emulator exited: %w%s", e.err, b.String())
 	}
 	return errors.New("emulator exited with status 0 before the device was ready" + b.String())
+}
+
+// bootStep is the readiness check the restore barrier was waiting for.
+type bootStep int
+
+const (
+	stepDevice   bootStep = iota // adb could not query the device
+	stepBoot                     // sys.boot_completed is not 1 yet
+	stepPackages                 // pm path android does not answer
+)
+
+// bootWait records the restore barrier's readiness probes.
+type bootWait struct {
+	step    bootStep
+	probes  int
+	lastErr error
+}
+
+// timeout explains which readiness step stalled. cause stays wrapped, so
+// errors.Is(err, context.DeadlineExceeded) still holds.
+func (w bootWait) timeout(serial string, emu *emulator, waited time.Duration, cause error) error {
+	var b strings.Builder
+	switch w.step {
+	case stepDevice:
+		fmt.Fprintf(&b, "\n  stalled at: adb could not query %s", serial)
+	case stepBoot:
+		b.WriteString("\n  stalled at: sys.boot_completed is not 1, Android is still booting")
+	case stepPackages:
+		b.WriteString("\n  stalled at: boot completed but the package manager does not answer pm path android")
+	}
+	if w.lastErr != nil {
+		fmt.Fprintf(&b, "\n  last error: %v", w.lastErr)
+	}
+	emu.describe(&b)
+	switch w.step {
+	case stepDevice:
+		b.WriteString("\n  hint: the emulator never came online for adb. Look for acceleration or graphics errors in the emulator log, and check with clivm doctor --target android that adb comes from the same SDK as the emulator")
+	case stepBoot:
+		b.WriteString("\n  hint: a cold boot with software rendering can take minutes on a slow host. Boot a warm snapshot (CLIVM_ANDROID_SNAPSHOT) or try another renderer, such as CLIVM_ANDROID_GPU=host")
+	case stepPackages:
+		fmt.Fprintf(&b, "\n  hint: system_server may be restarting. Check adb -s %s logcat -b crash", serial)
+	}
+	return fmt.Errorf("%s not ready after %s (%d probes): %w%s", serial, waited.Round(100*time.Millisecond), w.probes, cause, b.String())
 }

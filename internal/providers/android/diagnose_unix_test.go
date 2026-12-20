@@ -9,7 +9,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"clivm/internal/providers"
 )
@@ -140,5 +142,70 @@ func TestEmulatorOptionsReachProcess(t *testing.T) {
 	want := "-avd\nPixel\n-no-window\n-no-audio\n-no-snapshot\n-gpu\nlavapipe\n-no-boot-anim\n-port\n5562\n-memory\n4096\n-prop\npersist.sys.timezone=Asia/Shanghai\n"
 	if err != nil || string(b) != want {
 		t.Fatalf("%q %v", b, err)
+	}
+}
+
+func TestBootTimeoutExplained(t *testing.T) {
+	t.Setenv("CLIVM_ANDROID_SNAPSHOT", "")
+	t.Setenv("CLIVM_ANDROID_GPU", "")
+	t.Setenv("CLIVM_ANDROID_EMULATOR_ARGS", "")
+	offline := errors.New("adb shell: exit status 1: adb: device offline")
+	for _, c := range []struct {
+		name string
+		run  func(probe int, args string) ([]byte, error)
+		want []string
+	}{
+		{"device", func(int, string) ([]byte, error) { return nil, offline },
+			[]string{"stalled at: adb could not query emulator-5564", "last error: " + offline.Error(), "hint: the emulator never came online"}},
+		{"boot", func(probe int, args string) ([]byte, error) {
+			if probe == 1 {
+				return nil, offline
+			}
+			return []byte("0"), nil
+		}, []string{"stalled at: sys.boot_completed is not 1", "last error: " + offline.Error(), "CLIVM_ANDROID_GPU=host"}},
+		{"packages", func(_ int, args string) ([]byte, error) {
+			if args == "shell getprop sys.boot_completed" {
+				return []byte("1"), nil
+			}
+			return []byte("Error: Can't find service: package"), nil
+		}, []string{"stalled at: boot completed but the package manager does not answer", "logcat -b crash"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fakeSDK(t, `echo "WARNING | Your GPU drivers may have a bug. Switching to software rendering."
+i=0
+while [ $i -lt 200 ]; do
+	/bin/sleep 0.05
+	i=$((i+1))
+done
+`)
+			r := NewProvider("Pixel", 5564)
+			r.readyWait = 700 * time.Millisecond
+			var mu sync.Mutex
+			probes := 0
+			h := startFake(t, r, func(args string) ([]byte, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				if args == "shell getprop sys.boot_completed" {
+					probes++
+				}
+				if strings.HasPrefix(args, "emu ") {
+					return nil, errors.New("console closed")
+				}
+				return c.run(probes, args)
+			})
+			_, err := r.VerifyRestoreBarrier(t.Context(), "diag")
+			if !errors.Is(err, context.DeadlineExceeded) || !strings.HasPrefix(err.Error(), "emulator-5564 not ready after 700ms (") {
+				t.Fatal(err)
+			}
+			want := append(c.want, "context deadline exceeded", "emulator log: "+filepath.Join(h.WorkDir, "emulator.log"), "Switching to software rendering")
+			for _, s := range want {
+				if !strings.Contains(err.Error(), s) {
+					t.Fatalf("%q missing from:\n%v", s, err)
+				}
+			}
+			if c.name == "packages" && strings.Contains(err.Error(), "last error") {
+				t.Fatal(err)
+			}
+		})
 	}
 }

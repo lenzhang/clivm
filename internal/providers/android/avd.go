@@ -47,13 +47,15 @@ type Provider struct {
 	// (CLIVM_ANDROID_EMULATOR_ARGS).
 	ExtraArgs []string
 	// envErr reports a CLIVM_ANDROID_EMULATOR_ARGS value that does not parse.
-	envErr   error
-	warmBoot bool
-	readOnly bool
-	mu       sync.Mutex
-	name     string
-	port     int
-	id       string
+	envErr error
+	// readyWait bounds how long the restore barrier waits for boot.
+	readyWait time.Duration
+	warmBoot  bool
+	readOnly  bool
+	mu        sync.Mutex
+	name      string
+	port      int
+	id        string
 	// dir holds this instance's emulator.log. Destroy removes it.
 	dir     string
 	adapter *device.Adapter
@@ -63,7 +65,7 @@ type Provider struct {
 var _ providers.RuntimeProvider = (*Provider)(nil)
 
 func NewProvider(name string, port int) *Provider {
-	r := &Provider{name: name, port: port, Snapshot: os.Getenv("CLIVM_ANDROID_SNAPSHOT"), GPU: strings.TrimSpace(os.Getenv("CLIVM_ANDROID_GPU"))}
+	r := &Provider{name: name, port: port, Snapshot: os.Getenv("CLIVM_ANDROID_SNAPSHOT"), GPU: strings.TrimSpace(os.Getenv("CLIVM_ANDROID_GPU")), readyWait: 180 * time.Second}
 	var err error
 	if r.ExtraArgs, err = SplitArgs(os.Getenv("CLIVM_ANDROID_EMULATOR_ARGS")); err != nil {
 		r.envErr = fmt.Errorf("CLIVM_ANDROID_EMULATOR_ARGS: %w", err)
@@ -233,22 +235,30 @@ func (r *Provider) VerifyRestoreBarrier(ctx context.Context, id string) (provide
 	if err != nil {
 		return b, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 180*time.Second)
-	defer cancel()
 	r.mu.Lock()
-	emu, warm := r.emu, r.warmBoot
+	emu, warm, wait := r.emu, r.warmBoot, r.readyWait
 	r.mu.Unlock()
 	if emu == nil {
 		return b, errors.New("AVD not started")
 	}
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	var w bootWait
 	for {
 		select {
 		case <-emu.done:
 			return b, emu.exitError()
 		default:
 		}
+		w.probes++
+		step := stepDevice
 		ready, err := a.BootStatus(ctx)
+		if err == nil {
+			step = stepBoot
+		}
 		if err == nil && ready {
+			step = stepPackages
 			ready, err = a.PackageReady(ctx)
 		}
 		if errors.Is(err, ErrNonEmulatorSerialRefused) {
@@ -257,9 +267,16 @@ func (r *Provider) VerifyRestoreBarrier(ctx context.Context, id string) (provide
 		if ready && err == nil {
 			break
 		}
+		// A probe cut short by the deadline says nothing about the device.
+		if ctx.Err() == nil {
+			w.step = step
+			if err != nil {
+				w.lastErr = err
+			}
+		}
 		select {
 		case <-ctx.Done():
-			return b, ctx.Err()
+			return b, w.timeout(a.Serial, emu, time.Since(start), ctx.Err())
 		case <-emu.done:
 			return b, emu.exitError()
 		case <-time.After(250 * time.Millisecond):
