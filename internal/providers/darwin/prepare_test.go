@@ -1,6 +1,7 @@
 package darwin
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -70,4 +71,31 @@ func runSQLite(t *testing.T, db, sql string) (string, error) {
 
 var execCommand = func(name string, args ...string) ([]byte, error) {
 	return exec.Command(name, args...).CombinedOutput()
+}
+
+// Each SSH command after setup needs the askpass script again.
+func TestSSHAskpassOutlivesClose(t *testing.T) {
+	s := &sshSession{host: "192.0.2.1", user: "clivm", password: "pw"}
+	for range 2 {
+		cmd, err := s.command(t.Context(), "true")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var askpass string
+		for _, env := range cmd.Env {
+			if v, ok := strings.CutPrefix(env, "SSH_ASKPASS="); ok {
+				askpass = v
+			}
+		}
+		run := exec.Command(askpass)
+		run.Env = cmd.Env
+		out, err := run.Output()
+		if err != nil || string(out) != "pw\n" {
+			t.Fatalf("askpass %s: %q %v", askpass, out, err)
+		}
+		s.close()
+		if _, err := os.Stat(askpass); err == nil {
+			t.Fatal("close kept the askpass script")
+		}
+	}
 }

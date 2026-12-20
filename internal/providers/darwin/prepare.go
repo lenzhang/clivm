@@ -217,6 +217,7 @@ func PrepareMacOS(ctx context.Context, spec PrepareSpec) (report *PrepareReport,
 		return nil, fmt.Errorf("%w%s", err, diag("ssh"))
 	}
 	ssh := &sshSession{host: ip, user: record.User, password: record.Password}
+	defer ssh.close()
 	say("Installing the guest helper over SSH at " + ip)
 	if err := installHelper(ctx, ssh, spec); err != nil {
 		return nil, fmt.Errorf("%w%s", err, diag("setup"))
@@ -501,11 +502,11 @@ func (s *sshSession) copy(ctx context.Context, local, remote string, mode os.Fil
 func (s *sshSession) close() {
 	if s.askpass != "" {
 		os.Remove(s.askpass)
+		s.askpass = ""
 	}
 }
 
 func installHelper(ctx context.Context, ssh *sshSession, spec PrepareSpec) error {
-	defer ssh.close()
 	const seed = "/tmp/clivm-seed"
 	if _, err := ssh.run(ctx, nil, "rm -rf "+seed+" && mkdir -m 700 "+seed); err != nil {
 		return err
