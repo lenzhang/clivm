@@ -157,12 +157,13 @@ func TestBootTimeoutExplained(t *testing.T) {
 	}{
 		{"device", func(int, string) ([]byte, error) { return nil, offline },
 			[]string{"stalled at: adb could not query emulator-5564", "last error: " + offline.Error(), "hint: the emulator never came online"}},
+		// A real emulator reports "device offline" until adbd starts.
 		{"boot", func(probe int, args string) ([]byte, error) {
 			if probe == 1 {
 				return nil, offline
 			}
 			return []byte("0"), nil
-		}, []string{"stalled at: sys.boot_completed is not 1", "last error: " + offline.Error(), "CLIVM_ANDROID_GPU=host"}},
+		}, []string{"stalled at: sys.boot_completed is not 1", "CLIVM_ANDROID_GPU=host"}},
 		{"packages", func(_ int, args string) ([]byte, error) {
 			if args == "shell getprop sys.boot_completed" {
 				return []byte("1"), nil
@@ -203,7 +204,8 @@ done
 					t.Fatalf("%q missing from:\n%v", s, err)
 				}
 			}
-			if c.name == "packages" && strings.Contains(err.Error(), "last error") {
+			// An error from an earlier step does not explain this one.
+			if c.name != "device" && strings.Contains(err.Error(), "last error") {
 				t.Fatal(err)
 			}
 		})

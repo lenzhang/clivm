@@ -269,6 +269,11 @@ func (r *Provider) VerifyRestoreBarrier(ctx context.Context, id string) (provide
 		}
 		// A probe cut short by the deadline says nothing about the device.
 		if ctx.Err() == nil {
+			// An error from an earlier step, such as "device offline"
+			// while the guest kernel starts, does not explain this one.
+			if step != w.step {
+				w.lastErr = nil
+			}
 			w.step = step
 			if err != nil {
 				w.lastErr = err
