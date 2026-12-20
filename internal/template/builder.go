@@ -284,3 +284,9 @@ func writeSpecs(s BuildSpec, dir string) error {
 	}
 	return nil
 }
+
+// GuestFile returns a provisioning file that CLIVM embeds for target, such
+// as setup.ps1 for Windows.
+func GuestFile(target protocol.TargetOS, name string) ([]byte, error) {
+	return specs.ReadFile("specs/" + string(target) + "/" + name)
+}

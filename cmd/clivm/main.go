@@ -34,6 +34,9 @@ Session precedence is explicit ID or --session, CLIVM_SESSION, .clivm/current_se
   template list [--dir DIR] | inspect PATH|NAME | pull SRC NAME [--dst DIR]
   template build --name NAME --target OS [--arch ARCH --out DIR]
       [--source PATH | --from-iso PATH | --from-ipsw PATH]
+  template prepare --target windows --source TEMPLATE --name NAME [--out DIR]
+      (--app-id ID --executable PATH [--root DIR]... | --guest-json FILE)
+      [--virtio-win ISO | --download] [--helper EXE] [--disk-size 64G]
   template warm [SESSION] --name SNAP [--template-dir DIR]
   snapshot save [SESSION] NAME [--description TEXT]
   snapshot list [--target OS] | snapshot inspect NAME | snapshot delete NAME

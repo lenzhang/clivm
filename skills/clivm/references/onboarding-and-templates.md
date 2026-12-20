@@ -50,9 +50,12 @@ VZ hardware model, auxiliary storage, guest helper and verified TCC permissions.
 Keep the staged bundle immutable. Run `clivm setup --target <os> --dir PATH`
 with the powered-off guest's directory, then check `clivm doctor` again.
 
-An installed Windows image also needs the guest helper. Build it on the host
-with `native/win-helper/build.sh`, then run `setup.ps1` in the guest as
-described in the [QEMU provider README](https://github.com/lenzhang/clivm/blob/main/internal/providers/qemu/README.md#prepare-a-windows-template).
+An installed Windows image also needs the guest helper and the virtio
+drivers. `clivm template prepare --target windows --source NAME --name NEW
+--app-id ID --executable 'C:\App\App.exe' --download` installs them in a
+copy of the template without anyone at the console, then boots the copy to
+check it. The guest must sign in automatically to an administrator account.
+See the [QEMU provider README](https://github.com/lenzhang/clivm/blob/main/internal/providers/qemu/README.md#prepare-a-windows-template).
 `clivm doctor --target windows` warns about a missing NVRAM boot entry or a
 disk under 40 GiB and shows the display and disk bus. Use
 `CLIVM_QEMU_DISK_BUS=nvme` for an image without the viostor driver and
