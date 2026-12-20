@@ -236,16 +236,24 @@ func buildTieredRegistry(shareMgr *share.Manager, cfg unixnu.Config, tiers stora
 	reg.Register(
 		runtimeFor(vzProv, vzTemplate),
 		func(_ context.Context, h *providers.InstanceHandle) (adapters.DeviceAdapter, error) {
-			bridge, err := vzProv.Bridge(h.InstanceID)
-			if err != nil {
+			id := h.InstanceID
+			if _, err := vzProv.Bridge(id); err != nil {
 				return nil, err
 			}
+			// A device reset starts a new runner with new sockets. Dialing
+			// through the provider follows it.
+			bridge := apple.GuestBridge{Dial: func(ctx context.Context) (net.Conn, error) {
+				current, err := vzProv.Bridge(id)
+				if err != nil {
+					return nil, err
+				}
+				return current.Dial(ctx)
+			}}
 			appID := ""
 			if h.Metadata != nil {
 				appID = h.Metadata["app_id"]
 			}
 			adapter := apple.NewMacOSGuestAdapter(bridge, appID)
-			id := h.InstanceID
 			adapter.Display = func(ctx context.Context) ([]byte, int, int, error) { return vzProv.CaptureFrame(ctx, id) }
 			return adapter, nil
 		},
