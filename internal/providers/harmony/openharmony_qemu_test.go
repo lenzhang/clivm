@@ -156,6 +156,13 @@ echo "$7" > "$8"
 `)
 	write(filepath.Join(dir, "qemu-system-aarch64"), `#!/bin/sh
 echo "$@" > args
+if [ -n "$OHOS_QEMU_FAIL" ]; then
+  i=0
+  while [ $i -lt 40 ]; do echo "qemu-system-aarch64: warning: early line $i" >&2; i=$((i+1)); done
+  for arg; do case "$arg" in file:*serial.log) echo "Kernel panic - not syncing: VFS: Unable to mount root fs" > "${arg#file:}" ;; esac; done
+  echo "qemu-system-aarch64: -accel hvf: Error: HV_UNSUPPORTED" >&2
+  exit 3
+fi
 export OHOS_QMP_HELPER=1
 exec "$OHOS_BIN" -test.run=^TestQMPHelper$ -- "$@"
 `)
@@ -310,6 +317,34 @@ func TestOpenHarmonyValidationAndTimeout(t *testing.T) {
 	s.InstanceID = "missing"
 	if _, err := p.Create(ctx, s); err == nil || !strings.Contains(err.Error(), "vendor.img") {
 		t.Fatal(err)
+	}
+}
+
+// A QEMU that exits during boot reports its exit status and the end of
+// qemu.log and serial.log, where the fatal lines are.
+func TestOpenHarmonyStartFailure(t *testing.T) {
+	cfg, s := ohosFixture(t, "Image")
+	p := NewOpenHarmonyQEMUProvider(cfg)
+	ctx := t.Context()
+	h, err := p.Create(ctx, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Destroy(ctx, h.InstanceID)
+	t.Setenv("OHOS_QEMU_FAIL", "1")
+	err = p.Start(ctx, h.InstanceID)
+	if err == nil {
+		t.Fatal("started")
+	}
+	msg := err.Error()
+	for _, want := range []string{"QEMU exited before boot completed: exit status 3", "qemu.log:\n", "early line 39\nqemu-system-aarch64: -accel hvf: Error: HV_UNSUPPORTED",
+		"serial.log:\nKernel panic - not syncing"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("missing %q in %s", want, msg)
+		}
+	}
+	if strings.Contains(msg, "early line 0\n") {
+		t.Error("kept the start of qemu.log instead of its end", msg)
 	}
 }
 

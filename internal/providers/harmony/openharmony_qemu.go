@@ -386,10 +386,11 @@ func (p *OpenHarmonyQEMUProvider) Start(ctx context.Context, id string) error {
 		return err
 	}
 	done := make(chan struct{})
+	var waitErr error
 	i.cmd, i.done = cmd, done
 	i.mu.Unlock()
 	go func() {
-		cmd.Wait()
+		waitErr = cmd.Wait()
 		close(done)
 		cancel()
 	}()
@@ -399,15 +400,30 @@ func (p *OpenHarmonyQEMUProvider) Start(ctx context.Context, id string) error {
 		i.stopServer()
 		select {
 		case <-done:
-			data, _ := os.ReadFile(filepath.Join(i.dir, "qemu.log"))
-			return fmt.Errorf("QEMU exited before boot completed: %.1000s", data)
+			status := "exit status 0"
+			if waitErr != nil {
+				status = waitErr.Error()
+			}
+			return fmt.Errorf("QEMU exited before boot completed: %s%s", status, i.logTails())
 		default:
 			cmd.Process.Kill()
 			<-done
-			return fmt.Errorf("OpenHarmony boot: %w", err)
+			return fmt.Errorf("OpenHarmony boot: %w%s", err, i.logTails())
 		}
 	}
 	return nil
+}
+
+// logTails returns the end of QEMU's stderr, where it prints a fatal error
+// last, and of the guest console, which shows how far the kernel and init got.
+func (i *ohosInstance) logTails() string {
+	var b strings.Builder
+	for _, name := range []string{"qemu.log", "serial.log"} {
+		if tail := qemu.TailFile(filepath.Join(i.dir, name)); tail != "" {
+			fmt.Fprintf(&b, "\n%s:\n%s", name, tail)
+		}
+	}
+	return b.String()
 }
 
 // HDC returns the live VM's scoped connection, including a private server
