@@ -243,6 +243,7 @@ fi
 shift 2
 case "$*" in
 "shell param get bootevent.boot.completed") if [ -z "$OHOS_NEVER" ] && [ -f "$OHOS_READY" ]; then echo true; else echo 0; fi ;;
+"shell param get") printf '    bootevent.wms.ready = true\r\n    bootevent.boot.completed = false\r\n    bootevent.appfwk.ready = false\r\n    const.product.name = ohos\r\n' ;;
 "shell date +%s") if [ -n "$OHOS_CLOCK" ]; then echo "$OHOS_CLOCK"; else date +%s; fi ;;
 *) exit 2 ;;
 esac
@@ -458,7 +459,7 @@ func TestOpenHarmonyBootDiagnostics(t *testing.T) {
 		reset            bool
 		want             []string
 	}{
-		{"tcg", "tcg", "OHOS_NEVER", false, []string{`but bootevent.boot.completed stayed "0" within`,
+		{"tcg", "tcg", "OHOS_NEVER", false, []string{`but bootevent.boot.completed stayed "0" within`, "boot events not reached: bootevent.appfwk.ready=false\n",
 			"hint: QEMU emulates this arm64 guest with TCG", "CLIVM_OPENHARMONY_ACCEL=hvf", "CLIVM_OPENHARMONY_BOOT_TIMEOUT (now 2s)"}},
 		{"no guest", "kvm", "OHOS_NO_GUEST", false, []string{"(guest TCP 55555) within", "attempts, last error: hdc tconn: exit status 1: [Fail]Connect failed: context deadline exceeded\n",
 			"hint: hdcd in the guest never answered"}},

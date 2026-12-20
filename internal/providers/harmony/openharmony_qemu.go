@@ -663,9 +663,37 @@ func tconnFailure(err error, out []byte, step error) error {
 }
 
 // bootFlag reads bootevent.boot.completed, which init sets when boot ends.
+// It returns "" while the parameter does not exist yet, for which param get
+// prints an error such as `Get parameter "..." fail! errNum is:106!`.
 func bootFlag(ctx context.Context, h HDC) (string, error) {
 	b, err := h.Run(ctx, "shell", "param", "get", "bootevent.boot.completed")
-	return strings.TrimSpace(string(b)), err
+	flag := strings.TrimSpace(string(b))
+	if strings.Contains(flag, "fail! errNum") {
+		flag = ""
+	}
+	return flag, err
+}
+
+var bootEvent = regexp.MustCompile(`(?m)^\s*(bootevent\.[\w.-]+)\s*=\s*(\S*)`)
+
+// pendingBootEvents lists the boot events that init still waits for, which
+// names the service that holds up the boot.
+func pendingBootEvents(ctx context.Context, h HDC) []string {
+	out, err := h.Run(ctx, "shell", "param", "get")
+	if err != nil {
+		return nil
+	}
+	var pending []string
+	for _, m := range bootEvent.FindAllSubmatch(out, -1) {
+		name, value := string(m[1]), string(m[2])
+		if name != "bootevent.boot.completed" && value != "true" && value != "1" {
+			pending = append(pending, name+"="+value)
+		}
+	}
+	if len(pending) > 12 {
+		pending = append(pending[:12], fmt.Sprintf("and %d more", len(pending)-12))
+	}
+	return pending
 }
 
 func booted(ctx context.Context, h HDC) bool {
@@ -686,7 +714,11 @@ func (p *OpenHarmonyQEMUProvider) bootFailure(i *ohosInstance, s bootProgress, c
 	if s.reads == 0 {
 		summary = fmt.Sprintf("hdc did not reach the guest on %s (guest TCP 55555) within %s after %d attempts", h.Target, waited, s.attempts)
 	} else {
-		summary = fmt.Sprintf("the guest answered hdc on %s %d times but bootevent.boot.completed stayed %.80q within %s", h.Target, s.reads, s.flag, waited)
+		state := fmt.Sprintf("stayed %.80q", s.flag)
+		if s.flag == "" {
+			state = "was never set"
+		}
+		summary = fmt.Sprintf("the guest answered hdc on %s %d times but bootevent.boot.completed %s within %s", h.Target, s.reads, state, waited)
 	}
 	if s.lastErr != nil {
 		summary += fmt.Sprintf(", last error: %v", s.lastErr)
@@ -697,6 +729,11 @@ func (p *OpenHarmonyQEMUProvider) bootFailure(i *ohosInstance, s bootProgress, c
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	if s.reads > 0 {
+		if pending := pendingBootEvents(ctx, h); len(pending) > 0 {
+			fmt.Fprintf(&b, "\n  boot events not reached: %s", strings.Join(pending, ", "))
+		}
+	}
 	status, frame, err := i.inspect(ctx)
 	if status != "" {
 		fmt.Fprintf(&b, "\n  QEMU: %s", status)
