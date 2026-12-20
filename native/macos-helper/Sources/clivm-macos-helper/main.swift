@@ -35,6 +35,8 @@ func sessionState() -> (onConsole: Bool, locked: Bool) {
             session?["CGSSessionScreenIsLocked"] as? Bool ?? false)
 }
 
+nonisolated(unsafe) var firstBarrier = true
+
 func barrier(_ body: BarrierBody) -> [String: Any] {
     let received = unixMS()
     let start = DispatchTime.now()
@@ -73,6 +75,7 @@ func barrier(_ body: BarrierBody) -> [String: Any] {
     reply["screen_recording"] = CGPreflightScreenCaptureAccess()
     let session = sessionState()
     reply["screen_locked"] = session.locked
+    var cleared = trusted ? clearSystemPrompts() : []
     var canary = true
     if body.canary ?? "guest" == "guest" {
         do {
@@ -87,6 +90,18 @@ func barrier(_ body: BarrierBody) -> [String: Any] {
         }
     }
     reply["graphics_canary_ok"] = canary
+    if trusted {
+        // This helper's first capture after login can raise macOS's screen
+        // capture confirmation a moment later. Wait for it once.
+        let until = Date().addingTimeInterval(firstBarrier ? 3 : 0)
+        firstBarrier = false
+        repeat {
+            cleared += clearSystemPrompts()
+            if Date() >= until { break }
+            usleep(250_000)
+        } while true
+    }
+    reply["cleared_prompts"] = cleared
     if !trusted {
         failure = "Accessibility permission is missing for \(executablePath). Run clivm template prepare --target macos again"
     } else if session.locked {
@@ -122,6 +137,9 @@ func route(_ request: HTTPRequest) throws -> HTTPResponse {
         return .json(["unix_ms": unixMS(), "applied_ms": offset])
     case ("POST", "/barrier"):
         return .json(barrier(try request.json(BarrierBody.self)))
+    case ("POST", "/prompts/clear"):
+        guard AXIsProcessTrusted() else { throw HTTPError(503, "Accessibility permission is missing for \(executablePath)") }
+        return .json(["cleared": clearSystemPrompts()])
     case ("POST", "/canary"):
         let body = try request.json(CanaryBody.self)
         if body.color == "hide" {
