@@ -939,6 +939,19 @@ func TestStartupErrorsIncludeLog(t *testing.T) {
 	}
 }
 
+// A monitor attempt that starts after the deadline fails with a timeout of
+// its own. waitReady still reports the deadline, not that dial error.
+func TestWaitReadyAfterDeadline(t *testing.T) {
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	i := &instance{paths: InstancePaths{SocketPath: filepath.Join(t.TempDir(), "qmp.sock")}}
+	err := i.waitReady(ctx, BackendQEMUHVF)
+	if err == nil || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "QEMU monitor ") ||
+		!strings.Contains(err.Error(), "did not answer within") {
+		t.Fatal(err)
+	}
+}
+
 // A failed barrier names the step, the QEMU state, a screen saved beside the
 // instance directories and a hint, instead of a bare deadline error.
 func TestRestoreBarrierDiagnostics(t *testing.T) {

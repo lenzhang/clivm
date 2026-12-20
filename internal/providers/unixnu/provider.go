@@ -378,6 +378,11 @@ func (i *instance) waitReady(ctx context.Context, backend Backend) error {
 	if !backend.qemu() {
 		what = "crosvm control socket"
 	}
+	var last error
+	timedOut := func() error {
+		return fmt.Errorf("%s %s did not answer within %s, last error: %v: %w",
+			what, i.paths.SocketPath, time.Since(start).Round(100*time.Millisecond), last, ctx.Err())
+	}
 	for {
 		// The socket can exist briefly between bind and listen.
 		var err error
@@ -393,13 +398,21 @@ func (i *instance) waitReady(ctx context.Context, backend Backend) error {
 		if err == nil {
 			return errors.Join(ctx.Err(), i.alive())
 		}
+		// An attempt the deadline cut short fails with a timeout of its
+		// own, so report the attempt before it.
+		if ctx.Err() != nil {
+			if last == nil {
+				last = err
+			}
+			return timedOut()
+		}
 		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ECONNREFUSED) {
 			return fmt.Errorf("%s: %w", what, err)
 		}
+		last = err
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("%s %s did not answer within %s, last error: %v: %w",
-				what, i.paths.SocketPath, time.Since(start).Round(100*time.Millisecond), err, ctx.Err())
+			return timedOut()
 		case <-i.vm.Done():
 			return i.alive()
 		case <-ticker.C:
