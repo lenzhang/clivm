@@ -33,6 +33,9 @@ jobs:
           fi
       - run: go vet ./...
       - run: go test -race -count=1 ./...
+      - name: Test APFS clones without cgo, as release builds are made
+        if: runner.os == 'macOS'
+        run: CGO_ENABLED=0 go test -count=1 ./internal/storage
       - name: Cross-compile ARM64 targets
         run: |
           GOOS=windows GOARCH=arm64 go build ./cmd/clivm ./apps/verify-lab/windows

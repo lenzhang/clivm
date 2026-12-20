@@ -1,23 +1,18 @@
-//go:build darwin && cgo
-
 package storage
-
-/*
-#include <stdlib.h>
-#include <sys/clonefile.h>
-*/
-import "C"
 
 import (
 	"errors"
 	"os"
 	"path/filepath"
 	"syscall"
-	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
 type apfsDriver struct{ copyDriver }
 
+// NewDriver clones with clonefile(2). It needs no cgo, so release builds,
+// which are made with CGO_ENABLED=0, get APFS clones too.
 func NewDriver() Driver         { return apfsDriver{copyDriver{clone: cloneFile}} }
 func (apfsDriver) Name() string { return "apfs" }
 func (apfsDriver) SupportsCoW(path string) bool {
@@ -37,15 +32,11 @@ func (apfsDriver) SupportsCoW(path string) bool {
 
 func cloneFile(src, dst string) (bool, error) {
 	// Paths have already been validated by os.Lstat.
-	from, to := C.CString(src), C.CString(dst)
-	defer C.free(unsafe.Pointer(from))
-	defer C.free(unsafe.Pointer(to))
-	rc, err := C.clonefile(from, to, 0)
-	if rc == 0 {
+	err := unix.Clonefile(src, dst, 0)
+	switch {
+	case err == nil:
 		return true, nil
-	}
-	switch err {
-	case syscall.EXDEV, syscall.ENOTSUP, syscall.EOPNOTSUPP, syscall.ENOSYS:
+	case errors.Is(err, syscall.EXDEV), errors.Is(err, syscall.ENOTSUP), errors.Is(err, syscall.EOPNOTSUPP), errors.Is(err, syscall.ENOSYS):
 		return false, nil
 	}
 	return false, &os.LinkError{Op: "clonefile", Old: src, New: dst, Err: err}
