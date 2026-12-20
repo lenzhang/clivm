@@ -6,8 +6,8 @@ import (
 	"strings"
 
 	"clivm/internal/protocol"
-	"clivm/internal/providers/qemu"
 	"clivm/internal/providers/darwin"
+	"clivm/internal/providers/qemu"
 	"clivm/internal/providers/unixnu"
 	"clivm/internal/template"
 )

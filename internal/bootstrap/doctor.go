@@ -14,8 +14,8 @@ import (
 	"text/tabwriter"
 
 	"clivm/internal/protocol"
-	"clivm/internal/providers/harmony"
 	"clivm/internal/providers/darwin"
+	"clivm/internal/providers/harmony"
 	"clivm/internal/providers/qemu"
 )
 
