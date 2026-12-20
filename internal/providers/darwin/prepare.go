@@ -334,12 +334,16 @@ func settleTemplate(ctx context.Context, runner *ProcessRunner, spec PrepareSpec
 		return "\n  screen: " + path
 	}
 	var reply barrierReply
+	// A barrier that answers a prompt is often not the one that settles:
+	// the prompt covered the canary. Keep what each one cleared.
+	var cleared []string
 	deadline := time.Now().Add(4 * time.Minute)
 	for {
 		call, cancel := context.WithTimeout(ctx, time.Minute)
 		reply = barrierReply{}
 		err = bridge.Call(call, "POST", "/barrier", apple.BarrierBody(), &reply)
 		cancel()
+		cleared = append(cleared, reply.ClearedPrompts...)
 		if err == nil && reply.settled() {
 			break
 		}
@@ -357,7 +361,6 @@ func settleTemplate(ctx context.Context, runner *ProcessRunner, spec PrepareSpec
 	if reply.FailureReason != "" {
 		return nil, fmt.Errorf("the template's first boot with its permissions: %s%s", reply.FailureReason, diag("settle"))
 	}
-	cleared := reply.ClearedPrompts
 	// Banners arrive a few seconds into the login session.
 	for range 5 {
 		time.Sleep(2 * time.Second)
