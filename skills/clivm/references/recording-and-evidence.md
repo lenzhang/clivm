@@ -35,6 +35,13 @@ Adapt the database and query to the app. Preserve the batch exit status and
 stop the recording even on failure. Remove temporary rules, restore the
 fixture as appropriate and verify normal network behavior.
 
+For a demo video, record at a higher rate, for example
+`clivm record start --fps 30`. With FFmpeg the recording streams into the
+encoder while it runs, so its length is not limited. A slow capture repeats
+the previous frame rather than shortening the video. QEMU guests such as
+Windows are recorded from the virtual display, which includes the pointer
+and the UAC secure desktop. Without FFmpeg only the contact strip is written.
+
 Check the video and strip for sensitive data before sharing. Report the
 failed step, expected and observed state, SQL consistency and relevant event
 cursor. If recording is unavailable, supply the batch results and available
