@@ -21,9 +21,13 @@ func TestSourceInstaller(t *testing.T) {
 	if _, err := os.Stat("cmd/clivm/main.go"); err != nil {
 		t.Fatal(err)
 	}
-	cache, err := exec.Command("go", "env", "GOCACHE").Output()
-	must(t, err)
-	t.Setenv("GOCACHE", strings.TrimSpace(string(cache)))
+	// Build offline from the host's caches. HOME below hides the default
+	// module cache.
+	for _, name := range []string{"GOCACHE", "GOMODCACHE"} {
+		dir, err := exec.Command("go", "env", name).Output()
+		must(t, err)
+		t.Setenv(name, strings.TrimSpace(string(dir)))
+	}
 	t.Setenv("GOPROXY", "off")
 	t.Setenv("HOME", root)
 	t.Setenv("TMPDIR", root)
