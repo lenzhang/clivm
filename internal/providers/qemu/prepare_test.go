@@ -3,7 +3,10 @@ package qemu
 import (
 	"image"
 	"image/color"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -67,5 +70,21 @@ func TestScreenHeuristics(t *testing.T) {
 	}
 	if got := changed(blue, part); got != 0.25 {
 		t.Fatal(got)
+	}
+}
+
+func TestPreparedRecord(t *testing.T) {
+	seed, out := t.TempDir(), t.TempDir()
+	if ReadPrepared(out) != nil {
+		t.Fatal("record in an empty template")
+	}
+	os.WriteFile(filepath.Join(seed, "guest.json"), []byte(`{"app_id":"com.demo"}`), 0600)
+	os.WriteFile(filepath.Join(seed, "ClivmWinHelper.exe"), []byte("MZ"), 0600)
+	if err := writePrepared(seed, out, &PrepareReport{Verified: true, ClockSkewMS: -250}); err != nil {
+		t.Fatal(err)
+	}
+	r := ReadPrepared(out)
+	if r == nil || !r.Verified || r.ClockSkewMS != -250 || !strings.Contains(string(r.Guest), `"com.demo"`) || len(r.HelperSHA256) != 64 || r.PreparedAt.IsZero() {
+		t.Fatal(r)
 	}
 }

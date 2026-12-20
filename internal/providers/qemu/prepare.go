@@ -3,6 +3,7 @@ package qemu
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -46,6 +47,32 @@ type PrepareSpec struct {
 	Timeout time.Duration
 	// Progress receives a line for each step.
 	Progress func(string)
+}
+
+// PreparedFile records in a template what clivm template prepare installed.
+const PreparedFile = "clivm-prepared.json"
+
+// PreparedRecord is the content of PreparedFile.
+type PreparedRecord struct {
+	PreparedAt   time.Time       `json:"prepared_at"`
+	Guest        json.RawMessage `json:"guest"` // guest.json given to the helper
+	HelperSHA256 string          `json:"helper_sha256"`
+	Verified     bool            `json:"verified"`
+	ClockSkewMS  int64           `json:"clock_skew_ms"`
+}
+
+// ReadPrepared returns the record of a template that clivm template
+// prepare wrote, or nil for another template.
+func ReadPrepared(dir string) *PreparedRecord {
+	data, err := os.ReadFile(filepath.Join(dir, PreparedFile))
+	if err != nil {
+		return nil
+	}
+	var r PreparedRecord
+	if json.Unmarshal(data, &r) != nil {
+		return nil
+	}
+	return &r
 }
 
 // PrepareReport describes a prepared template.
@@ -204,12 +231,32 @@ func PrepareWindows(ctx context.Context, cfg Config, spec PrepareSpec) (*Prepare
 	report.DiskBytes, _ = diskSize(filepath.Join(out, disk))
 	say("Checking the new template as clivmd starts it")
 	report.ClockSkewMS, err = verifyTemplate(ctx, cfg, out, work)
+	report.Verified = err == nil
+	if werr := writePrepared(spec.Seed, out, report); werr != nil && err == nil {
+		err = werr
+	}
 	report.Seconds = int(time.Since(start).Seconds())
 	if err != nil {
 		return report, fmt.Errorf("%s was written, but a session failed to start from it: %w", out, err)
 	}
-	report.Verified = true
 	return report, nil
+}
+
+func writePrepared(seed, out string, report *PrepareReport) error {
+	guest, err := os.ReadFile(filepath.Join(seed, "guest.json"))
+	if err != nil {
+		return err
+	}
+	helper, err := digest(filepath.Join(seed, "ClivmWinHelper.exe"))
+	if err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(PreparedRecord{PreparedAt: time.Now().UTC(), Guest: json.RawMessage(guest), HelperSHA256: helper,
+		Verified: report.Verified, ClockSkewMS: report.ClockSkewMS}, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(out, PreparedFile), append(b, '\n'), 0644)
 }
 
 // verifyTemplate boots dir with cfg and runs the restore barrier.

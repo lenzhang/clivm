@@ -27,7 +27,7 @@ const MinWindowsDiskBytes = 40 << 30
 func TemplateNotes(dir string) map[string]string {
 	notes := map[string]string{}
 	if data, err := os.ReadFile(filepath.Join(dir, nvram)); err == nil && !hasUTF16(data, "Windows Boot Manager") {
-		notes["boot entry"] = `uefi_nvram.fd has no "Windows Boot Manager" entry. CLIVM boots the disk first, so the firmware falls back to \EFI\BOOT\BOOTAA64.EFI. Run provisioning/setup.ps1 in the guest to write the entry`
+		notes["boot entry"] = `uefi_nvram.fd has no "Windows Boot Manager" entry. CLIVM boots the disk first, so the firmware falls back to \EFI\BOOT\BOOTAA64.EFI. Run clivm template prepare --target windows, or setup.ps1 in the guest, to write the entry`
 	}
 	for _, name := range []string{disk, "disk.raw", "disk.img"} {
 		size, err := diskSize(filepath.Join(dir, name))
@@ -35,7 +35,7 @@ func TemplateNotes(dir string) map[string]string {
 			continue
 		}
 		if err == nil && size < MinWindowsDiskBytes {
-			notes["disk size"] = fmt.Sprintf("%s is %d GiB. Drivers and app installs can fill it. Power off, run qemu-img resize %s 64G, then run setup.ps1 -ExtendSystemDrive in the guest", name, size>>30, name)
+			notes["disk size"] = fmt.Sprintf("%s is %d GiB. Drivers and app installs can fill it. Run clivm template prepare --target windows, which grows it to 64 GiB, or power off, run qemu-img resize %s 64G and run setup.ps1 -ExtendSystemDrive in the guest", name, size>>30, name)
 		}
 		break
 	}

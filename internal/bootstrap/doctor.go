@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -298,8 +299,23 @@ func inspect(ctx context.Context, target protocol.TargetOS, cfg HostConfig) (Tar
 			}
 			r.Optional["display"], r.Optional["disk bus"] = windowsDevices()
 			r.Tasks["boot"] = capability("QEMU / swtpm", r.Missing...)
-			// The Windows helper runs inside the guest and cannot be checked offline.
+			// The Windows helper runs inside the guest. Only a template that
+			// clivm template prepare wrote records that it is installed.
 			task := r.guestTask("ClivmWinHelper", "interactive guest helper (ClivmWinHelper.exe)")
+			if rec := qemu.ReadPrepared(dir); dir != "" && rec != nil {
+				task = capability("ClivmWinHelper", r.Missing...)
+				var guest struct {
+					AppID string `json:"app_id"`
+				}
+				_ = json.Unmarshal(rec.Guest, &guest)
+				note := fmt.Sprintf("installed by clivm template prepare on %s for %s", rec.PreparedAt.Format("2006-01-02"), guest.AppID)
+				if !rec.Verified {
+					note += "; its check boot failed"
+				}
+				r.Optional["guest helper"] = note
+			} else if dir != "" && len(r.Missing) == 0 {
+				r.Setup = first(r.Setup, "Install the guest helper: clivm template prepare --target windows --source "+dir+" --name NAME --app-id ID --executable PATH --download")
+			}
 			r.setTasks(task, "screenshot", "interact")
 			r.setTasks(capability("windows-uia", "unsupported by Windows adapter"), "deploy", "sqlite")
 		}
