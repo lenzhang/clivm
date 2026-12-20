@@ -639,3 +639,43 @@ func TestCanceledDeployDoesNotPassStability(t *testing.T) {
 		t.Fatal(got, got.AppCheck)
 	}
 }
+
+type displayStub struct {
+	*runtimeStub
+	err error
+}
+
+func (d displayStub) CaptureFrame(_ context.Context, id string) ([]byte, int, int, error) {
+	if id != "vm" {
+		return nil, 0, 0, errors.New("wrong instance")
+	}
+	return []byte("qmp"), 2, 1, d.err
+}
+
+// Recording prefers the hypervisor display and falls back to the device.
+func TestRecordingDisplaySource(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		provider providers.RuntimeProvider
+		want     string
+	}{
+		{"hypervisor", displayStub{runtimeStub: &runtimeStub{}}, "qmp"},
+		{"unsupported", displayStub{&runtimeStub{}, errors.ErrUnsupported}, "\x01"},
+		{"device", &runtimeStub{}, "\x01"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dev := &devStub{}
+			s := &session{provider: tc.provider, device: dev}
+			s.info.Identity = p.IdentityTuple{InstanceID: "vm", Epoch: 3}
+			frame, err := recordingDevice{s}.CaptureFrame(t.Context(), 3)
+			if err != nil || string(frame.Data) != tc.want || frame.Epoch != 3 {
+				t.Fatal(frame, err)
+			}
+		})
+	}
+	s := &session{provider: displayStub{&runtimeStub{}, errors.New("monitor busy")}, device: &devStub{}}
+	s.info.Identity = p.IdentityTuple{InstanceID: "vm", Epoch: 3}
+	if _, err := (recordingDevice{s}).CaptureFrame(t.Context(), 3); err == nil {
+		t.Fatal("hid display error")
+	}
+}

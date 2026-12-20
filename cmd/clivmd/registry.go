@@ -85,6 +85,14 @@ func (r tieredProvider) SaveWarmSnapshot(ctx context.Context, id, name string) e
 	return saver.SaveWarmSnapshot(ctx, id, name)
 }
 
+func (r tieredProvider) CaptureFrame(ctx context.Context, id string) ([]byte, int, int, error) {
+	display, ok := r.RuntimeProvider.(providers.DisplayCapturer)
+	if !ok {
+		return nil, 0, 0, errors.ErrUnsupported
+	}
+	return display.CaptureFrame(ctx, id)
+}
+
 func (r tieredProvider) Create(ctx context.Context, spec providers.InstanceSpec) (*providers.InstanceHandle, error) {
 	if spec.WorkDir == "" {
 		spec.WorkDir = r.work
