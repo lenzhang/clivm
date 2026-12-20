@@ -501,3 +501,36 @@ func TestMacOSGuestHotDeploy(t *testing.T) {
 		t.Fatal(rep, err, calls)
 	}
 }
+
+// simctl terminate of an app that is not running, as Xcode 27 reports it.
+const notRunningText = `xcrun: exit status 3: An error was encountered processing the command (domain=NSPOSIXErrorDomain, code=3):
+Simulator device failed to terminate dev.demo.
+found nothing to terminate
+Underlying error (domain=NSPOSIXErrorDomain, code=3):
+	The request to terminate "dev.demo" failed. found nothing to terminate
+	found nothing to terminate`
+
+func TestSimulatorStopApp(t *testing.T) {
+	for _, tc := range []struct{ reply, want string }{
+		{"", ""},
+		{notRunningText, ""},
+		{"xcrun: exit status 1: No such process", ""},
+		{"xcrun: exit status 148: Invalid device: sim", "simctl terminate: xcrun: exit status 148: Invalid device: sim"},
+	} {
+		s := Simulator{UDID: "sim", AppID: "dev.demo"}
+		s.pid.Store(42)
+		s.Run = func(_ context.Context, bin string, args ...string) ([]byte, error) {
+			if bin != "xcrun" || strings.Join(args, " ") != "simctl terminate sim dev.demo" {
+				t.Fatal(bin, args)
+			}
+			if tc.reply != "" {
+				return nil, errors.New(tc.reply)
+			}
+			return nil, nil
+		}
+		err := s.StopApp(t.Context(), "dev.demo")
+		if tc.want == "" && (err != nil || s.pid.Load() != 0) || tc.want != "" && (err == nil || err.Error() != tc.want || s.pid.Load() != 42) {
+			t.Fatalf("%q: %v, pid %d", tc.reply, err, s.pid.Load())
+		}
+	}
+}

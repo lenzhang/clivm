@@ -66,6 +66,7 @@ func TestSimulatorHotDelta(t *testing.T) {
 	s := Simulator{AppID: "dev.demo", UDID: "sim"}
 	var calls []string
 	installed := false
+	terminations := 0
 	s.Run = func(ctx context.Context, bin string, args ...string) ([]byte, error) {
 		if bin == "/usr/bin/plutil" || bin == "/usr/bin/rsync" {
 			return Runner(nil).command(ctx, bin, args...)
@@ -81,6 +82,9 @@ func TestSimulatorHotDelta(t *testing.T) {
 		case "simctl install sim " + src:
 			installed = true
 		case "simctl terminate sim dev.demo":
+			if terminations++; terminations == 2 {
+				return nil, errors.New(notRunningText)
+			}
 		case "simctl launch sim dev.demo":
 			return []byte("dev.demo: 123"), nil
 		default:
@@ -88,10 +92,11 @@ func TestSimulatorHotDelta(t *testing.T) {
 		}
 		return nil, nil
 	}
-	for _, want := range []string{"simctl install sim " + src, "simctl terminate sim dev.demo"} {
+	// The last deploy has nothing to sync and finds the app already stopped.
+	for i, want := range []string{"simctl install sim " + src, "simctl terminate sim dev.demo", "simctl terminate sim dev.demo"} {
 		calls = nil
 		rep, err := s.DeployApp(ctx, src, "hot")
-		if err != nil || !rep.Replaced || rep.PID != 123 || len(calls) != 3 || calls[1] != want {
+		if err != nil || rep.Replaced != (i < 2) || rep.PID != 123 || len(calls) != 3 || calls[1] != want {
 			t.Fatal(rep, calls, err)
 		}
 	}

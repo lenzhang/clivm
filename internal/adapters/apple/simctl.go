@@ -155,8 +155,7 @@ func (s *Simulator) DeployApp(ctx context.Context, path string, mode p.DeployMod
 		out, lookupErr := s.Run.Simctl(ctx, "get_app_container", s.UDID, app, "app")
 		if lookupErr == nil {
 			install = false
-			// simctl also reports ESRCH when the app was already stopped.
-			if err = s.StopApp(ctx, app); err != nil && !strings.Contains(err.Error(), "No such process") {
+			if err = s.StopApp(ctx, app); err != nil {
 				return report, err
 			}
 			report.Replaced, err = s.syncBundle(ctx, path, strings.TrimSpace(string(out)))
@@ -258,12 +257,22 @@ func (s *Simulator) LaunchApp(ctx context.Context, app string) (int, error) {
 	return pid, nil
 }
 
+// StopApp also succeeds when the app is not running, such as after a crash.
 func (s *Simulator) StopApp(ctx context.Context, app string) error {
 	_, err := s.Run.Simctl(ctx, "terminate", s.UDID, app)
-	if err == nil {
+	if err == nil || notRunning(err) {
 		s.pid.Store(0)
+		return nil
 	}
 	return err
+}
+
+// notRunning reports the ESRCH that simctl terminate returns for an app that
+// is not running. Xcode 27 says "found nothing to terminate".
+func notRunning(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "domain=NSPOSIXErrorDomain, code=3)") ||
+		strings.Contains(msg, "found nothing to terminate") || strings.Contains(msg, "No such process")
 }
 
 func (s *Simulator) StateRoots(ctx context.Context, app string) ([]adapters.StateRootInfo, error) {
