@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"clivm/internal/adapters"
 	p "clivm/internal/protocol"
@@ -185,6 +186,40 @@ func TestSettleAndCursor(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+type pacedDevice struct {
+	*device
+	interval                time.Duration
+	cachedCalls, freshCalls int
+}
+
+func (d *pacedDevice) DrainOSEvents(_ context.Context, epoch, since uint64) ([]p.ObservedEvent, uint64, error) {
+	d.freshCalls++
+	return d.device.DrainOSEvents(context.Background(), epoch, since)
+}
+
+func (d *pacedDevice) DrainOSEventsCached(_ context.Context, epoch, since uint64) ([]p.ObservedEvent, uint64, error) {
+	d.cachedCalls++
+	return nil, since, nil
+}
+
+func (d *pacedDevice) OSEventDrainInterval() time.Duration { return d.interval }
+
+func TestOSEventPollingIsPaced(t *testing.T) {
+	s := &p.SessionInfo{Identity: p.IdentityTuple{SessionID: "s", Epoch: 1}, ControlOwner: p.OwnerAgentControl}
+	d := &pacedDevice{device: &device{ui: p.UISnapshot{Nodes: []p.UINode{{Ref: "@e1", Name: "Buy"}}}}, interval: time.Hour}
+	e := NewExecutor(s, d, nil)
+	r := e.Execute(t.Context(), p.ActionRequest{ActionID: "wait", Kind: p.ActionTap, Wait: p.WaitSpec{Mode: p.WaitSettle}})
+	if r.Settle.Status != "settled" || d.cachedCalls != 1 || d.freshCalls != 0 {
+		t.Fatalf("settle: cached=%d fresh=%d result=%+v", d.cachedCalls, d.freshCalls, r)
+	}
+	// Explicit event reads stay fresh regardless of the polling interval.
+	e.Events(t.Context(), 0)
+	if d.freshCalls != 1 || d.cachedCalls != 1 {
+		t.Fatalf("events: cached=%d fresh=%d", d.cachedCalls, d.freshCalls)
+	}
+}
+
 func TestUntil(t *testing.T) {
 	for _, tc := range []struct {
 		kind, expr, expected string

@@ -24,8 +24,11 @@ type Executor struct {
 	results             map[string][]byte
 	cacheBytes          int
 	osCursor, appCursor uint64
-	history             []p.ObservedEvent
-	appEvents           map[uint64]bool
+	// lastOSDrain and osCoverage pace OS event polling.
+	lastOSDrain time.Time
+	osCoverage  string
+	history     []p.ObservedEvent
+	appEvents   map[uint64]bool
 }
 
 func NewExecutor(session *p.SessionInfo, device adapters.DeviceAdapter, app adapters.AppAdapter) *Executor {
@@ -118,7 +121,7 @@ func (e *Executor) Execute(ctx context.Context, req p.ActionRequest) (r p.Action
 	}
 	if req.Wait.Mode == p.WaitUntil && eventCondition(req.Wait.Condition.Kind) {
 		// Do not count a queued event from before the action as its success.
-		e.drain(ctx, "", nil)
+		e.drainPaced(ctx, "", nil)
 		r.Observation.Cursor = e.session.EventCursor
 	}
 	if ctx.Err() != nil {

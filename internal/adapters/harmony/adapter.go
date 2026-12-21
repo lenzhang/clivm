@@ -38,8 +38,13 @@ type HarmonyAdapter struct {
 	// Never reissue an old handle after a window, tree or epoch change.
 	refBase, refEnd uint64
 	frame           atomic.Uint64
-	events          []protocol.ObservedEvent
-	seen            map[[32]byte]bool
+	// eventsMu guards the fault log dedupe state so a guest hidumper call
+	// never blocks UI operations, which hold mu.
+	eventsMu  sync.Mutex
+	events    []protocol.ObservedEvent
+	seen      map[[32]byte]bool
+	seenOrder [][32]byte
+	nextSeq   uint64
 }
 
 var _ adapters.DeviceAdapter = (*HarmonyAdapter)(nil)

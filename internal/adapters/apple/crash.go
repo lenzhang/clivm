@@ -196,13 +196,13 @@ var crashSignal = regexp.MustCompile(`(?i)fatal|crash|exception|keychain|abort|t
 // "terminated process" line for every exit, so it does not indicate a crash.
 var hostStop = regexp.MustCompile(`Termination requested by simulator host|code:force-quit\(|Removing assertions for terminated process|\(clientTerminated\)`)
 
-func (s *Simulator) crashLogs(ctx context.Context) []crashReport {
+func (s *Simulator) scanCrashLogs(ctx context.Context) ([]crashReport, bool) {
 	logCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	predicate := fmt.Sprintf("eventMessage CONTAINS[c] %q OR processImagePath CONTAINS[c] %q", s.AppID, s.AppID)
 	out, err := s.Run.Simctl(logCtx, "spawn", s.UDID, "log", "show", "--last", "30s", "--style", "compact", "--predicate", predicate)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	var reports []crashReport
 	for line := range strings.Lines(string(out)) {
@@ -213,7 +213,7 @@ func (s *Simulator) crashLogs(ctx context.Context) []crashReport {
 			})
 		}
 	}
-	return reports
+	return reports, true
 }
 
 func cleanCrashSummary(text string) string {

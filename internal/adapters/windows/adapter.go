@@ -349,6 +349,9 @@ func (*WindowsAdapter) QuerySQLiteReadOnly(context.Context, string, string, stri
 	return nil, errors.ErrUnsupported
 }
 
+// OSEventDrainInterval paces guest wer calls while the engine polls.
+func (*WindowsAdapter) OSEventDrainInterval() time.Duration { return time.Second }
+
 func (a *WindowsAdapter) DrainOSEvents(ctx context.Context, epoch, since uint64) ([]protocol.ObservedEvent, uint64, error) {
 	var dumps []struct {
 		Cursor    uint64

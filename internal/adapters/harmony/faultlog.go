@@ -60,12 +60,23 @@ func ParseFaultLog(log string) (protocol.ObservedEvent, bool) {
 	}, true
 }
 
+const (
+	maxFaultEvents = 512
+	maxSeenFaults  = 2048
+)
+
+// OSEventDrainInterval paces guest hidumper calls while the engine polls.
+func (*HarmonyAdapter) OSEventDrainInterval() time.Duration { return time.Second }
+
 func (a *HarmonyAdapter) DrainOSEvents(ctx context.Context, epoch, since uint64) ([]protocol.ObservedEvent, uint64, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
 	b, err := a.run(ctx, "shell", "hidumper", "-e", "--print", a.recipe.AppID)
 	if err != nil {
 		return nil, since, err
+	}
+	a.eventsMu.Lock()
+	defer a.eventsMu.Unlock()
+	if a.seen == nil {
+		a.seen = make(map[[32]byte]bool)
 	}
 	for _, record := range faultSeparator.Split(string(b), -1) {
 		hash := sha256.Sum256([]byte(strings.TrimSpace(record)))
@@ -77,10 +88,21 @@ func (a *HarmonyAdapter) DrainOSEvents(ctx context.Context, epoch, since uint64)
 			continue
 		}
 		a.seen[hash] = true
-		ev.Seq = uint64(len(a.events)) + 1
+		a.seenOrder = append(a.seenOrder, hash)
+		if len(a.seenOrder) > maxSeenFaults {
+			delete(a.seen, a.seenOrder[0])
+			a.seenOrder = append(a.seenOrder[:0], a.seenOrder[1:]...)
+		}
+		a.nextSeq++
+		ev.Seq = a.nextSeq
 		ev.Timestamp = time.Now()
 		ev.Epoch = epoch
-		a.events = append(a.events, ev)
+		if len(a.events) == maxFaultEvents {
+			copy(a.events, a.events[1:])
+			a.events[len(a.events)-1] = ev
+		} else {
+			a.events = append(a.events, ev)
+		}
 	}
 	var out []protocol.ObservedEvent
 	for _, ev := range a.events {
@@ -88,5 +110,5 @@ func (a *HarmonyAdapter) DrainOSEvents(ctx context.Context, epoch, since uint64)
 			out = append(out, ev)
 		}
 	}
-	return out, max(since, uint64(len(a.events))), nil
+	return out, max(since, a.nextSeq), nil
 }

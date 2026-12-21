@@ -67,7 +67,7 @@ func (e *Executor) wait(parent context.Context, w p.WaitSpec, before *p.UISnapsh
 				}
 			}
 		}
-		e.drain(ctx, r.Identity.ActionID, &r.Observation)
+		e.drainPaced(ctx, r.Identity.ActionID, &r.Observation)
 		if ctx.Err() != nil {
 			break
 		}

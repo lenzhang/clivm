@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -382,5 +383,35 @@ func TestLaunchAbilities(t *testing.T) {
 		if !slices.Equal(tried, tc.tried) || (tc.err == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.err) || err == nil && pid != 2629 {
 			t.Errorf("%s: tried %v, pid %d, %v", tc.dump, tried, pid, err)
 		}
+	}
+}
+
+func TestFaultLogHistoryIsBounded(t *testing.T) {
+	a, err := NewHarmonyAdapter(provider.HDC{Target: "emulator-7000"}, protocol.EnvironmentRecipe{AppID: "com.example.demo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var records []string
+	for i := range 600 {
+		records = append(records, "----[faultlog]----\nFaultType:CppCrash\nReason:SIGSEGV\nPid:"+strconv.Itoa(i))
+	}
+	a.run = func(context.Context, ...string) ([]byte, error) {
+		return []byte(strings.Join(records, "\n")), nil
+	}
+	events, cursor, err := a.DrainOSEvents(t.Context(), 1, 0)
+	if err != nil || cursor != 600 || len(events) != maxFaultEvents {
+		t.Fatalf("cursor=%d events=%d err=%v", cursor, len(events), err)
+	}
+	if events[0].Seq != 600-maxFaultEvents+1 {
+		t.Fatalf("oldest kept seq = %d", events[0].Seq)
+	}
+	a.eventsMu.Lock()
+	kept := len(a.events)
+	a.eventsMu.Unlock()
+	if kept != maxFaultEvents {
+		t.Fatalf("kept %d events in memory", kept)
+	}
+	if events, next, err := a.DrainOSEvents(t.Context(), 1, cursor); err != nil || len(events) != 0 || next != cursor {
+		t.Fatal(events, next, err)
 	}
 }

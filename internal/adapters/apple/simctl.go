@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -84,6 +85,33 @@ type Simulator struct {
 	crashMu     sync.Mutex
 	crashSeq    uint64
 	seenCrashes map[[32]byte]time.Time
+
+	// logMu guards the cached crash-log scan that polling reads without
+	// blocking on simctl.
+	logMu       sync.Mutex
+	logReports  []crashReport
+	logScanned  time.Time
+	logScanning bool
+}
+
+const (
+	simOSPollInterval = time.Second
+	simLogRefresh     = 3 * time.Second
+)
+
+// OSEventDrainInterval paces directory scans while the engine polls.
+func (*Simulator) OSEventDrainInterval() time.Duration { return simOSPollInterval }
+
+// DrainOSEventsCached returns events found in recent report files and the
+// latest crash-log scan. A stale log scan refreshes in the background; the
+// polling loop never waits for `simctl spawn log show`.
+func (s *Simulator) DrainOSEventsCached(ctx context.Context, epoch, since uint64) ([]p.ObservedEvent, uint64, error) {
+	reports := s.recentCrashes(ctx)
+	if len(reports) == 0 && s.UDID != "" && s.AppID != "" && ctx.Err() == nil {
+		reports = s.cachedCrashLogs()
+	}
+	events, cursor := s.crashEvents(reports, epoch, since)
+	return events, cursor, nil
 }
 
 var _ adapters.DeviceAdapter = (*Simulator)(nil)
@@ -351,11 +379,20 @@ func (*Simulator) QuerySQLiteReadOnly(context.Context, string, string, string) (
 func (s *Simulator) DrainOSEvents(ctx context.Context, epoch, since uint64) ([]p.ObservedEvent, uint64, error) {
 	reports := s.recentCrashes(ctx)
 	if len(reports) == 0 && s.UDID != "" && s.AppID != "" && ctx.Err() == nil {
-		reports = s.crashLogs(ctx)
+		var ok bool
+		reports, ok = s.scanCrashLogs(ctx)
+		if ok {
+			s.storeLogReports(reports)
+		}
 	}
+	events, cursor := s.crashEvents(reports, epoch, since)
+	return events, cursor, nil
+}
 
-	// The executor retains event history. Keep only fingerprints for the
-	// overlapping report and log windows, including across epoch changes.
+// crashEvents deduplicates reports and advances the cursor. The executor
+// retains event history; only fingerprints for the overlapping report and log
+// windows are kept, including across epoch changes.
+func (s *Simulator) crashEvents(reports []crashReport, epoch, since uint64) ([]p.ObservedEvent, uint64) {
 	s.crashMu.Lock()
 	defer s.crashMu.Unlock()
 	now := time.Now()
@@ -381,5 +418,39 @@ func (s *Simulator) DrainOSEvents(ctx context.Context, epoch, since uint64) ([]p
 			Summary: report.summary,
 		})
 	}
-	return events, s.crashSeq, nil
+	return events, s.crashSeq
+}
+
+func (s *Simulator) storeLogReports(reports []crashReport) {
+	s.logMu.Lock()
+	s.logReports = reports
+	s.logScanned = time.Now()
+	s.logMu.Unlock()
+}
+
+// cachedCrashLogs returns the last scan and starts one refresh in the
+// background when it is stale, so polling never blocks on the guest log.
+func (s *Simulator) cachedCrashLogs() []crashReport {
+	s.logMu.Lock()
+	reports := slices.Clone(s.logReports)
+	start := !s.logScanning && (s.logScanned.IsZero() || time.Since(s.logScanned) >= simLogRefresh)
+	if start {
+		s.logScanning = true
+	}
+	s.logMu.Unlock()
+	if start {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			found, ok := s.scanCrashLogs(ctx)
+			cancel()
+			s.logMu.Lock()
+			if ok {
+				s.logReports = found
+				s.logScanned = time.Now()
+			}
+			s.logScanning = false
+			s.logMu.Unlock()
+		}()
+	}
+	return reports
 }
