@@ -120,26 +120,14 @@ func resolveAVDPath(home, name string) string {
 	if !validAVD(name) {
 		return ""
 	}
-	dir := avdHome(home)
-	ini := filepath.Join(dir, name+".ini")
-	// AVDs created with a custom data directory point to it in their .ini.
-	if data, err := os.ReadFile(ini); err == nil {
-		for line := range strings.Lines(string(data)) {
-			if path, ok := strings.CutPrefix(strings.TrimSpace(line), "path="); ok && filepath.IsAbs(path) {
-				return path
-			}
-		}
+	if dir := android.ResolveAVDPath(home, name); dir != "" {
+		return dir
 	}
-	path := filepath.Join(dir, name+".avd")
-	if st, err := os.Stat(path); err == nil && st.IsDir() {
-		return path
-	}
-	return file(ini)
+	return file(filepath.Join(avdHome(home), name+".ini"))
 }
 
 func avdHome(home string) string {
-	user := first(os.Getenv("ANDROID_USER_HOME"), filepath.Join(first(os.Getenv("ANDROID_SDK_HOME"), home), ".android"))
-	return first(os.Getenv("ANDROID_AVD_HOME"), filepath.Join(first(os.Getenv("ANDROID_EMULATOR_HOME"), user), "avd"))
+	return android.AVDHome(home)
 }
 
 func (r *SetupReport) setupAndroid(ctx context.Context, o SetupOptions, effective HostConfig, cfg *HostConfig) error {

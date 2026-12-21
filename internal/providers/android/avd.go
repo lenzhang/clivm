@@ -3,6 +3,8 @@ package android
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -478,22 +480,83 @@ func (r *Provider) Destroy(ctx context.Context, id string) error {
 type androidSnapshot struct {
 	AVDName     string `json:"avd_name"`
 	SnapshotTag string `json:"snapshot_tag"`
+	// SnapshotID identifies the archived tag directory so a restore does not
+	// reuse a stale local tag with the same name.
+	SnapshotID string `json:"snapshot_id,omitempty"`
 }
+
+const snapshotIDFile = ".clivm_snapshot_id"
 
 func sanitizeAVDSnapshotTag(name string) string {
 	return "clivm_" + regexp.MustCompile(`[^a-zA-Z0-9_.-]`).ReplaceAllString(name, "_")
 }
 
-func (r *Provider) tagDir(tag string) (string, error) {
-	home := os.Getenv("ANDROID_AVD_HOME")
-	if home == "" {
-		user, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
+// AVDHome returns the directory that holds AVD .ini files and .avd
+// directories, matching the Android tools' environment variables.
+func AVDHome(home string) string {
+	user := firstNonEmpty(os.Getenv("ANDROID_USER_HOME"), filepath.Join(firstNonEmpty(os.Getenv("ANDROID_SDK_HOME"), home), ".android"))
+	return firstNonEmpty(os.Getenv("ANDROID_AVD_HOME"), filepath.Join(firstNonEmpty(os.Getenv("ANDROID_EMULATOR_HOME"), user), "avd"))
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
 		}
-		home = filepath.Join(user, ".android", "avd")
 	}
-	return filepath.Join(home, r.name+".avd", "snapshots", tag), nil
+	return ""
+}
+
+// ResolveAVDPath returns the AVD data directory named by the .ini path= line,
+// or the default <avd-home>/<name>.avd directory. It returns "" when neither
+// exists.
+func ResolveAVDPath(home, name string) string {
+	if !avdName.MatchString(name) {
+		return ""
+	}
+	dir := AVDHome(home)
+	ini := filepath.Join(dir, name+".ini")
+	// AVDs created with a custom data directory point to it in their .ini.
+	if data, err := os.ReadFile(ini); err == nil {
+		for line := range strings.Lines(string(data)) {
+			if path, ok := strings.CutPrefix(strings.TrimSpace(line), "path="); ok && filepath.IsAbs(path) {
+				return path
+			}
+		}
+	}
+	path := filepath.Join(dir, name+".avd")
+	if st, err := os.Stat(path); err == nil && st.IsDir() {
+		return path
+	}
+	return ""
+}
+
+func (r *Provider) tagDir(tag string) (string, error) {
+	if !avdName.MatchString(tag) {
+		return "", errors.New("invalid snapshot tag")
+	}
+	home, _ := os.UserHomeDir()
+	dir := ResolveAVDPath(home, r.name)
+	if dir == "" {
+		return "", fmt.Errorf("AVD %q: cannot find its directory; check ANDROID_AVD_HOME and the AVD .ini path", r.name)
+	}
+	return filepath.Join(dir, "snapshots", tag), nil
+}
+
+func newSnapshotID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+func readSnapshotID(dir string) string {
+	b, err := os.ReadFile(filepath.Join(dir, snapshotIDFile))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
 }
 
 func (r *Provider) SaveSnapshot(ctx context.Context, id, dir string, opts providers.SnapshotSaveOptions) (providers.SnapshotArtifact, error) {
@@ -506,15 +569,32 @@ func (r *Provider) SaveSnapshot(ctx context.Context, id, dir string, opts provid
 	if err != nil {
 		return out, err
 	}
-	if _, err = os.Stat(path); err == nil {
-		if _, err = storage.NewDriver().CloneDir(ctx, path, filepath.Join(dir, "avd_snapshot")); err != nil {
-			return out, err
+	// The store keeps the portable copy; the AVD tag holds a RAM-sized
+	// directory that must not accumulate in the shared AVD home.
+	defer os.RemoveAll(path)
+	st, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return out, fmt.Errorf("AVD snapshot directory %s was not created", path)
 		}
-		out.Portable = true
-	} else if !os.IsNotExist(err) {
 		return out, err
 	}
-	b, err := json.Marshal(androidSnapshot{r.name, tag})
+	if !st.IsDir() {
+		return out, errors.New("invalid AVD snapshot directory")
+	}
+	archived := filepath.Join(dir, "avd_snapshot")
+	if _, err = storage.NewDriver().CloneDir(ctx, path, archived); err != nil {
+		return out, err
+	}
+	out.Portable = true
+	snapshotID, err := newSnapshotID()
+	if err != nil {
+		return out, err
+	}
+	if err = os.WriteFile(filepath.Join(archived, snapshotIDFile), []byte(snapshotID), 0600); err != nil {
+		return out, err
+	}
+	b, err := json.Marshal(androidSnapshot{r.name, tag, snapshotID})
 	if err != nil {
 		return out, err
 	}
@@ -541,23 +621,40 @@ func (r *Provider) restoreSnapshot(ctx context.Context, dir string) (string, err
 	if err != nil {
 		return "", err
 	}
+	src := filepath.Join(dir, "avd_snapshot")
+	_, srcErr := os.Stat(src)
+	if srcErr != nil && !os.IsNotExist(srcErr) {
+		return "", srcErr
+	}
+	archived := srcErr == nil
 	tagMu.Lock()
 	defer tagMu.Unlock()
 	if st, err := os.Lstat(path); err == nil {
 		if !st.IsDir() {
 			return "", errors.New("invalid AVD snapshot directory")
 		}
-		return tag, nil
+		if !archived {
+			return tag, nil
+		}
+		// Reuse only the copy made for this stored snapshot. A leaked or
+		// modified tag is replaced by the archived one.
+		if meta.SnapshotID != "" && readSnapshotID(path) == meta.SnapshotID {
+			return tag, nil
+		}
+		if err = os.RemoveAll(path); err != nil {
+			return "", err
+		}
 	} else if !os.IsNotExist(err) {
 		return "", err
 	}
-	src := filepath.Join(dir, "avd_snapshot")
-	if _, err = os.Stat(src); os.IsNotExist(err) {
-		return tag, nil
+	if !archived {
+		return "", fmt.Errorf("snapshot has no AVD snapshot data and tag %s is missing from the AVD", tag)
 	}
 	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return "", err
 	}
-	_, err = storage.NewDriver().CloneDir(ctx, src, path)
-	return tag, err
+	if _, err = storage.NewDriver().CloneDir(ctx, src, path); err != nil {
+		return "", err
+	}
+	return tag, nil
 }
