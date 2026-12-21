@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	p "clivm/internal/protocol"
 	"clivm/internal/providers"
@@ -207,6 +208,94 @@ func TestQCOW2Chains(t *testing.T) {
 	}
 	must(t, s.Delete("child"))
 	must(t, s.Delete("parent"))
+}
+
+func TestStoreStaysResponsiveDuringSave(t *testing.T) {
+	s := NewStore(t.TempDir())
+	ctx := context.Background()
+	small := func(name string) error {
+		_, err := s.Create(ctx, p.SnapshotInfo{Name: name, Target: p.TargetAndroid, Provider: "test"}, "", func(dir string) (providers.SnapshotArtifact, error) {
+			return providers.SnapshotArtifact{}, os.WriteFile(filepath.Join(dir, "data"), []byte(name), 0600)
+		})
+		return err
+	}
+	must(t, small("other"))
+
+	entered, release := make(chan struct{}), make(chan struct{})
+	saved := make(chan error, 1)
+	go func() {
+		_, err := s.Create(ctx, p.SnapshotInfo{Name: "slow", Target: p.TargetAndroid, Provider: "test"}, "", func(dir string) (providers.SnapshotArtifact, error) {
+			close(entered)
+			<-release
+			return providers.SnapshotArtifact{}, os.WriteFile(filepath.Join(dir, "data"), []byte("slow"), 0600)
+		})
+		saved <- err
+	}()
+	<-entered
+	done := make(chan error, 1)
+	go func() {
+		if _, err := s.List(""); err != nil {
+			done <- err
+			return
+		}
+		if _, err := s.Inspect("other"); err != nil {
+			done <- err
+			return
+		}
+		// The reserved name rejects a second save without waiting for the first.
+		_, err := s.Create(ctx, p.SnapshotInfo{Name: "slow", Target: p.TargetAndroid, Provider: "test"}, "", func(string) (providers.SnapshotArtifact, error) {
+			t.Error("second save ran")
+			return providers.SnapshotArtifact{}, nil
+		})
+		if !errors.Is(err, ErrExists) {
+			done <- err
+			return
+		}
+		done <- nil
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("store operations waited for the slow save")
+	}
+	list, err := s.List("")
+	must(t, err)
+	if len(list) != 1 || list[0].Name != "other" {
+		t.Fatal(list)
+	}
+	close(release)
+	must(t, <-saved)
+	if _, err = s.Inspect("slow"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDeleteWaitsOutReadersAndRemovesHiddenDir(t *testing.T) {
+	root := t.TempDir()
+	s := NewStore(root)
+	ctx := context.Background()
+	must(t, func() error {
+		_, err := s.Create(ctx, p.SnapshotInfo{Name: "pinned", Target: p.TargetAndroid, Provider: "test"}, "", func(dir string) (providers.SnapshotArtifact, error) {
+			return providers.SnapshotArtifact{}, os.WriteFile(filepath.Join(dir, "data"), []byte("x"), 0600)
+		})
+		return err
+	}())
+	s.mu.Lock()
+	s.pinLocked("pinned")
+	s.mu.Unlock()
+	if err := s.Delete("pinned"); !errors.Is(err, ErrInUse) {
+		t.Fatal(err)
+	}
+	s.unpin("pinned")
+	must(t, s.Delete("pinned"))
+	entries, err := os.ReadDir(root)
+	must(t, err)
+	if len(entries) != 0 {
+		t.Fatal(entries)
+	}
 }
 
 func TestCreateRace(t *testing.T) {
