@@ -30,6 +30,7 @@ func TestLongRunningCallsSpareRPCDeadline(t *testing.T) {
 		"act":    func() error { _, err := c.Act(ctx, "abc", p.ActionRequest{}); return err },
 		"do":     func() error { _, err := c.Do(ctx, "abc", p.BatchRequest{}); return err },
 		"warm":   func() error { _, err := c.SaveWarmSnapshot(ctx, "abc", p.WarmSnapshotRequest{}); return err },
+		"down":   func() error { _, err := c.Down(ctx, "abc"); return err },
 	} {
 		if err := call(); err != nil {
 			t.Errorf("%s: %v", name, err)

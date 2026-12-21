@@ -67,23 +67,41 @@ func (d *Daemon) List() []p.SessionInfo {
 	d.mu.Unlock()
 	out := make([]p.SessionInfo, 0, len(live))
 	for _, s := range live {
-		s.mu.Lock()
-		if s.ctx.Err() == nil {
-			out = append(out, s.info)
+		if s.ctx.Err() != nil {
+			continue
 		}
-		s.mu.Unlock()
+		if info := s.published.Load(); info != nil {
+			out = append(out, *info)
+		}
 	}
 	return out
 }
 
+// publishLocked copies s.info for lock-free listing. Hold s.mu, or call
+// before the session is visible to other goroutines.
+func (s *session) publishLocked() {
+	info := s.info
+	s.published.Store(&info)
+}
+
 func (d *Daemon) Down(id string) error {
+	return d.DownContext(context.Background(), id)
+}
+
+// DownContext requests session teardown and waits for it until ctx ends.
+// Cancelling ctx does not cancel the teardown itself.
+func (d *Daemon) DownContext(ctx context.Context, id string) error {
 	s := d.lookup(id)
 	if s == nil {
 		return missing
 	}
 	s.cancel()
-	<-s.done
-	return s.err
+	select {
+	case <-s.done:
+		return s.err
+	case <-ctx.Done():
+		return &apiError{504, "teardown_pending", "session teardown is still running"}
+	}
 }
 
 func (s *session) run(parent context.Context, op func(context.Context) (any, error)) (any, error) {
@@ -91,6 +109,7 @@ func (s *session) run(parent context.Context, op func(context.Context) (any, err
 	defer s.ops.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.publishLocked()
 	if s.ctx.Err() != nil {
 		return nil, missing
 	}
@@ -158,7 +177,9 @@ func (d *Daemon) Handler() http.Handler {
 		info, err := d.Up(r.Context(), req)
 		respond(w, info, err)
 	})
-	down := func(w http.ResponseWriter, r *http.Request) { respond(w, nil, d.Down(r.PathValue("sid"))) }
+	down := func(w http.ResponseWriter, r *http.Request) {
+		respond(w, nil, d.DownContext(r.Context(), r.PathValue("sid")))
+	}
 	mux.HandleFunc("POST "+sessionRoute+"/"+p.SubDown, down)
 	mux.HandleFunc("DELETE "+sessionRoute, down)
 	route(mux, d, "GET", "", func(s *session, _ context.Context, _ struct{}, _ *http.Request) (any, error) { return s.info, nil })

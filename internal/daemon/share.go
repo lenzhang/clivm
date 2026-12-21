@@ -10,6 +10,7 @@ import (
 )
 
 func (s *session) control(ctx context.Context, owner p.ControlOwner) (p.SessionInfo, error) {
+	defer s.publishLocked()
 	switch owner {
 	case p.OwnerAgentControl, p.OwnerHumanViewOnly:
 		if s.info.ControlOwner == p.OwnerHumanControl || s.info.ControlOwner == p.OwnerResyncUI {
@@ -133,6 +134,7 @@ func (s *session) startShare(ctx context.Context, req p.ShareRequest) (*p.ShareL
 	if lease.RelayShareURL != "" {
 		s.info.ShareURL = lease.RelayShareURL
 	}
+	s.publishLocked()
 	return lease, nil
 }
 func (s *session) stopShare(ctx context.Context) error {
@@ -152,5 +154,6 @@ func (s *session) stopShare(ctx context.Context) error {
 		_, syncErr := s.control(ctx, p.OwnerAgentControl)
 		err = errors.Join(err, syncErr)
 	}
+	s.publishLocked()
 	return err
 }

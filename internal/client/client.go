@@ -81,7 +81,7 @@ func longRunning(method, route string) bool {
 		return true
 	}
 	switch route {
-	case p.SubSnapshot, p.SubDeploy, p.SubReset, p.SubAct, p.SubDo, p.SubWarm:
+	case p.SubSnapshot, p.SubDeploy, p.SubReset, p.SubAct, p.SubDo, p.SubWarm, p.SubDown:
 		return true
 	case p.RouteSessions:
 		return method == http.MethodPost
