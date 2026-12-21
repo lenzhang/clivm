@@ -505,7 +505,15 @@ sealed class ClivmWinHelper : ServiceBase
             case "pointer_move": Send(Move(x,y)); break;
             case "pointer_down": Send(Move(x,y), new HID {mouse=2}); break;
             case "pointer_up": Send(Move(x,y), new HID {mouse=4}); break;
-            case "wheel": Send(Move(x,y), new HID {mouse=0x800, data=Number(ev,"delta_y")}); break;
+            case "wheel": {
+                int dx = Number(ev, "delta_x"), dy = Number(ev, "delta_y");
+                if (dx == 0 && dy == 0) { Send(Move(x,y), new HID {mouse=0x800, data=0}); break; }
+                var events = new List<HID> { Move(x,y) };
+                if (dy != 0) events.Add(new HID {mouse=0x800, data=dy});
+                if (dx != 0) events.Add(new HID {mouse=0x1000, data=dx});
+                Send(events.ToArray());
+                break;
+            }
             case "swipe":
                 var to = ev.GetProperty("to");
                 int tx=Number(to,"x"), ty=Number(to,"y");
