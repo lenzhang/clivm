@@ -378,9 +378,6 @@ func (s *session) restoreBarrier(ctx context.Context, startup p.DeployRequest) e
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	if s.info.AppCheck.Stage == "ready" {
-		s.info.Phase = p.PhaseAppReady
-	}
 	s.info.Phase = p.PhaseLeased
 	return nil
 }
