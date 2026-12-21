@@ -12,6 +12,11 @@ import (
 
 type copyDriver struct {
 	clone func(src, dst string) (bool, error)
+	// method names a successful clone in CloneReport; entryClone tries clone
+	// for each regular file when the source is a directory and a whole-tree
+	// clone is not available.
+	method     Method
+	entryClone bool
 }
 
 func (copyDriver) Name() string            { return string(MethodRegularCopy) }
@@ -71,12 +76,23 @@ func (d copyDriver) fork(ctx context.Context, src, dst string, dir bool) (report
 			return report, e
 		}
 		if ok {
-			report.Method = MethodAPFSClone
+			report.Method = d.method
+			if report.Method == "" {
+				report.Method = MethodAPFSClone
+			}
 			return report, nil
 		}
 	}
 	report.Method = MethodRegularCopy
-	return report, copyEntry(ctx, src, dst, info)
+	var entryClone func(string, string) (bool, error)
+	if d.entryClone && dir {
+		entryClone = d.clone
+	}
+	cloned, err := copyEntryWith(ctx, src, dst, info, entryClone)
+	if cloned && d.method != "" {
+		report.Method = d.method
+	}
+	return report, err
 }
 
 type cancelReader struct {
@@ -91,7 +107,10 @@ func (r cancelReader) Read(b []byte) (int, error) {
 	return r.r.Read(b)
 }
 
-func copyEntry(ctx context.Context, src, dst string, info os.FileInfo) (err error) {
+// copyEntryWith copies one entry and reports whether any regular file was
+// created with clone. A clone callback returns false without touching dst
+// when the filesystem cannot clone that file.
+func copyEntryWith(ctx context.Context, src, dst string, info os.FileInfo, clone func(string, string) (bool, error)) (cloned bool, err error) {
 	if err = ctx.Err(); err != nil {
 		return
 	}
@@ -108,27 +127,48 @@ func copyEntry(ctx context.Context, src, dst string, info os.FileInfo) (err erro
 		}()
 		entries, e := os.ReadDir(src)
 		if e != nil {
-			return e
+			err = e
+			return
 		}
 		for _, entry := range entries {
 			child, e := entry.Info()
 			if e != nil {
-				return e
-			}
-			if err = copyEntry(ctx, filepath.Join(src, entry.Name()), filepath.Join(dst, entry.Name()), child); err != nil {
+				err = e
 				return
 			}
+			ok, e := copyEntryWith(ctx, filepath.Join(src, entry.Name()), filepath.Join(dst, entry.Name()), child, clone)
+			if e != nil {
+				err = e
+				return
+			}
+			cloned = cloned || ok
 		}
-		return os.Chmod(dst, mode.Perm())
+		return cloned, os.Chmod(dst, mode.Perm())
 	case mode.IsRegular():
+		if clone != nil {
+			ok, e := clone(src, dst)
+			if e != nil {
+				err = e
+				return
+			}
+			if ok {
+				if err = os.Chmod(dst, mode.Perm()); err != nil {
+					os.Remove(dst)
+					return false, err
+				}
+				return true, nil
+			}
+		}
 		in, e := os.Open(src)
 		if e != nil {
-			return e
+			err = e
+			return
 		}
 		defer in.Close()
 		out, e := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if e != nil {
-			return e
+			err = e
+			return
 		}
 		defer func() {
 			if e := out.Close(); err == nil {
@@ -139,16 +179,17 @@ func copyEntry(ctx context.Context, src, dst string, info os.FileInfo) (err erro
 			}
 		}()
 		if _, err = io.Copy(out, cancelReader{ctx, in}); err != nil {
-			return
+			return false, err
 		}
-		return out.Chmod(mode.Perm())
+		return false, out.Chmod(mode.Perm())
 	case mode&os.ModeSymlink != 0:
 		target, e := os.Readlink(src)
 		if e != nil {
-			return e
+			err = e
+			return
 		}
-		return os.Symlink(target, dst)
+		return false, os.Symlink(target, dst)
 	default:
-		return fmt.Errorf("unsupported file type %q", src)
+		return false, fmt.Errorf("unsupported file type %q", src)
 	}
 }

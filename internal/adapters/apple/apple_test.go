@@ -327,6 +327,55 @@ func TestSimulatorCrashReportLimit(t *testing.T) {
 	}
 }
 
+func TestSimulatorCachedDrainDoesNotWaitForLogShow(t *testing.T) {
+	s := Simulator{AppID: "dev.demo", UDID: "sim", DiagnosticReportsDir: t.TempDir()}
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+	s.Run = func(context.Context, string, ...string) ([]byte, error) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+		return []byte("process crashed domain:signal(2) code:SIGABRT(6)"), nil
+	}
+	before := time.Now()
+	events, cursor, err := s.DrainOSEventsCached(t.Context(), 1, 0)
+	if err != nil || len(events) != 0 || cursor != 0 || time.Since(before) > 200*time.Millisecond {
+		t.Fatal(events, cursor, err, time.Since(before))
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("background log scan did not start")
+	}
+	unblock()
+	deadline := time.Now().Add(time.Second)
+	for {
+		events, cursor, err = s.DrainOSEventsCached(t.Context(), 1, cursor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(events) == 1 {
+			if cursor != 1 || !strings.Contains(events[0].Summary, "SIGABRT") {
+				t.Fatal(events, cursor)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("cached drain never saw the scanned crash")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// A second drain with the returned cursor is empty.
+	if events, cursor, err = s.DrainOSEventsCached(t.Context(), 1, cursor); err != nil || len(events) != 0 || cursor != 1 {
+		t.Fatal(events, cursor, err)
+	}
+}
+
 func TestSimulatorCrashLogFallback(t *testing.T) {
 	s := Simulator{AppID: "dev.demo", UDID: "sim", DiagnosticReportsDir: t.TempDir()}
 	log := "normal startup\nKeychain\twrite failed (errSecMissingEntitlement)\x00 " + strings.Repeat("x", 600)

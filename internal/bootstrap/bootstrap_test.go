@@ -7,6 +7,7 @@ import (
 	"compress/gzip"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -627,5 +628,31 @@ func TestDesktopGuidance(t *testing.T) {
 		if cfg.WindowsTemplate != "" || cfg.MacOSTemplate != "" {
 			t.Fatal("registered an uninstalled guest")
 		}
+	}
+}
+
+func TestArchiveDownloadStalls(t *testing.T) {
+	old := downloadIdle
+	downloadIdle = 100 * time.Millisecond
+	t.Cleanup(func() { downloadIdle = old })
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "1000")
+		w.Write([]byte("x"))
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	root := t.TempDir()
+	var report SetupReport
+	start := time.Now()
+	_, err := report.archive(t.Context(), true, root, "", srv.URL+"/archive.tar.gz")
+	if err == nil || !strings.Contains(err.Error(), "stalled") {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("stalled download took %s", elapsed)
+	}
+	if _, err := os.Stat(filepath.Join(root, "cache", "archive.tar.gz")); !os.IsNotExist(err) {
+		t.Fatal("partial download left behind", err)
 	}
 }

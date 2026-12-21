@@ -261,3 +261,24 @@ func TestTargetAfterUnrelatedChange(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowsEqualCursorDumps(t *testing.T) {
+	at := time.Unix(1700000000, 0)
+	c := helper(t, func(req rpcRequest) (any, *RPCError) {
+		if req.Method != "wer" {
+			t.Error(req.Method)
+		}
+		return []map[string]any{
+			{"cursor": 5, "path": "demo.exe.1.dmp", "timestamp": at},
+			{"cursor": 5, "path": "demo.exe.2.dmp", "timestamp": at},
+		}, nil
+	})
+	a := NewWindowsAdapter(c, protocol.EnvironmentRecipe{AppID: "demo"})
+	events, next, err := a.DrainOSEvents(t.Context(), 1, 0)
+	if err != nil || next != 5 || len(events) != 2 || events[0].EvidenceRef != "demo.exe.1.dmp" || events[1].EvidenceRef != "demo.exe.2.dmp" {
+		t.Fatal(events, next, err)
+	}
+	if events, next, err = a.DrainOSEvents(t.Context(), 1, next); err != nil || len(events) != 0 || next != 5 {
+		t.Fatal(events, next, err)
+	}
+}

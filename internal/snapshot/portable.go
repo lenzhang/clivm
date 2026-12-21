@@ -141,9 +141,18 @@ func portable(dir string, info *p.SnapshotInfo) error {
 }
 
 func (s *Store) Import(ctx context.Context, src, name string) (p.SnapshotInfo, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.stage(ctx, name, func(dir string) (p.SnapshotInfo, error) {
+	reserved := ""
+	if name != "" {
+		s.mu.Lock()
+		err := s.reserveLocked(name)
+		s.mu.Unlock()
+		if err != nil {
+			return p.SnapshotInfo{}, err
+		}
+		reserved = name
+		defer s.unreserve(reserved)
+	}
+	result, tmp, err := s.build(ctx, func(dir string) (p.SnapshotInfo, error) {
 		var info p.SnapshotInfo
 		st, err := os.Lstat(src)
 		if err != nil {
@@ -181,16 +190,28 @@ func (s *Store) Import(ctx context.Context, src, name string) (p.SnapshotInfo, e
 		}
 		return info, err
 	})
+	if err != nil {
+		return p.SnapshotInfo{}, err
+	}
+	if err = s.publish(tmp, result); err != nil {
+		os.RemoveAll(tmp)
+		return p.SnapshotInfo{}, err
+	}
+	return result, nil
 }
 
 func (s *Store) Export(ctx context.Context, name, output string, standalone bool) (p.SnapshotExportResponse, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	var result p.SnapshotExportResponse
+	s.mu.Lock()
 	info, err := s.inspect(name)
+	if err == nil {
+		s.pinLocked(name)
+	}
+	s.mu.Unlock()
 	if err != nil {
 		return result, err
 	}
+	defer s.unpin(name)
 	if output == "" {
 		return result, ErrInvalid
 	}

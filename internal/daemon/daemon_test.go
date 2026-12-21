@@ -133,6 +133,106 @@ func rig(t *testing.T) (*Daemon, *runtimeStub, *devStub) {
 	return d, rt, dev
 }
 
+type blockingDev struct {
+	*devStub
+	entered     chan struct{}
+	release     chan struct{}
+	once        sync.Once
+	releaseOnce sync.Once
+}
+
+func (d *blockingDev) InspectUI(ctx context.Context, epoch uint64, q p.UIQuery) (*p.UISnapshot, error) {
+	d.once.Do(func() { close(d.entered) })
+	<-d.release
+	return d.devStub.InspectUI(ctx, epoch, q)
+}
+
+func (d *blockingDev) unblock() { d.releaseOnce.Do(func() { close(d.release) }) }
+
+func rigBlocking(t *testing.T) (*Daemon, *blockingDev) {
+	t.Helper()
+	rt := &runtimeStub{report: providers.BarrierReport{ChannelOK: true, NetworkResetOK: true, GraphicsCanaryOK: true}}
+	dev := &blockingDev{devStub: &devStub{}, entered: make(chan struct{}), release: make(chan struct{})}
+	reg := Registry{}
+	reg.Register(func() providers.RuntimeProvider { return rt }, func(context.Context, *providers.InstanceHandle) (adapters.DeviceAdapter, error) { return dev, nil }, nil)
+	d := New(reg)
+	t.Cleanup(func() {
+		if err := d.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return d, dev
+}
+
+func TestListDoesNotWaitForLongOperation(t *testing.T) {
+	d, dev := rigBlocking(t)
+	info, err := d.Up(t.Context(), p.UpRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dev.unblock()
+	h := d.Handler()
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("POST", p.RouteSessionByID+info.Identity.SessionID+"/"+p.SubUI, strings.NewReader(`{}`)))
+		if w.Code != 200 {
+			t.Errorf("ui -> %d %s", w.Code, w.Body)
+		}
+	}()
+	<-dev.entered
+	listed := make(chan []p.SessionInfo, 1)
+	go func() { listed <- d.List() }()
+	select {
+	case sessions := <-listed:
+		if len(sessions) != 1 || sessions[0].Identity.SessionID != info.Identity.SessionID {
+			t.Fatal(sessions)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("List waited for the running operation")
+	}
+	dev.unblock()
+	<-finished
+}
+
+func TestDownContextLeavesTeardownRunning(t *testing.T) {
+	d, dev := rigBlocking(t)
+	info, err := d.Up(t.Context(), p.UpRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dev.unblock()
+	sid := info.Identity.SessionID
+	h := d.Handler()
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("POST", p.RouteSessionByID+sid+"/"+p.SubUI, strings.NewReader(`{}`)))
+	}()
+	<-dev.entered
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	err = d.DownContext(ctx, sid)
+	var api *apiError
+	if !errors.As(err, &api) || api.status != 504 || api.code != "teardown_pending" {
+		t.Fatal(err)
+	}
+	if d.lookup(sid) == nil {
+		t.Fatal("session vanished while its operation was still running")
+	}
+	dev.unblock()
+	<-finished
+	deadline := time.Now().Add(5 * time.Second)
+	for d.lookup(sid) != nil {
+		if time.Now().After(deadline) {
+			t.Fatal("teardown did not finish after the operation ended")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func TestBarrierFailures(t *testing.T) {
 	for _, fail := range []func(*runtimeStub, *devStub){
 		func(rt *runtimeStub, _ *devStub) { rt.report.ChannelOK = false },

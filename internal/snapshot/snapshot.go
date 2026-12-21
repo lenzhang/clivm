@@ -3,6 +3,7 @@ package snapshot
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -55,8 +56,13 @@ type Store struct {
 	// ReleaseSimulator removes a local simctl clone after its last reference.
 	ReleaseSimulator func(string) error
 	root             string
-	mu               sync.RWMutex
-	hashes           hashes
+	// mu guards metadata and the maps below, never long disk I/O. reserved
+	// names are being saved, cloned or imported; pinned names have readers
+	// that must finish before the snapshot can be deleted.
+	mu       sync.RWMutex
+	reserved map[string]bool
+	pins     map[string]int
+	hashes   hashes
 }
 
 func NewStore(root string) *Store { return &Store{root: root} }
@@ -140,14 +146,59 @@ func (s *Store) Resolve(name string) (p.SnapshotInfo, string, error) {
 }
 
 func (s *Store) ResolveContext(ctx context.Context, name string) (p.SnapshotInfo, string, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	info, err := s.inspect(name)
 	dir := filepath.Join(s.root, name)
+	s.mu.Lock()
+	info, err := s.inspect(name)
 	if err == nil {
-		err = verify(ctx, &s.hashes, dir, info)
+		s.pinLocked(name)
 	}
+	s.mu.Unlock()
+	if err != nil {
+		return info, dir, err
+	}
+	defer s.unpin(name)
+	err = verify(ctx, &s.hashes, dir, info)
 	return info, dir, err
+}
+
+// pinLocked keeps Delete away while a reader uses a snapshot. Hold s.mu.
+func (s *Store) pinLocked(name string) {
+	if s.pins == nil {
+		s.pins = make(map[string]int)
+	}
+	s.pins[name]++
+}
+
+func (s *Store) unpin(name string) {
+	s.mu.Lock()
+	if s.pins[name]--; s.pins[name] <= 0 {
+		delete(s.pins, name)
+	}
+	s.mu.Unlock()
+}
+
+// reserveLocked claims a destination name while it is being built. Hold s.mu.
+func (s *Store) reserveLocked(name string) error {
+	if err := ValidateName(name); err != nil {
+		return err
+	}
+	if s.reserved[name] {
+		return fmt.Errorf("%w: %s", ErrExists, name)
+	}
+	if err := fresh(filepath.Join(s.root, name)); err != nil {
+		return err
+	}
+	if s.reserved == nil {
+		s.reserved = make(map[string]bool)
+	}
+	s.reserved[name] = true
+	return nil
+}
+
+func (s *Store) unreserve(name string) {
+	s.mu.Lock()
+	delete(s.reserved, name)
+	s.mu.Unlock()
 }
 
 func (s *Store) list(target p.TargetOS) ([]p.SnapshotInfo, error) {
@@ -336,39 +387,44 @@ func fresh(path string) error {
 	return fmt.Errorf("%w: %s", ErrExists, path)
 }
 
-func (s *Store) stage(ctx context.Context, name string, fill func(string) (p.SnapshotInfo, error)) (p.SnapshotInfo, error) {
+// build fills and seals a staging directory without holding the store lock.
+// The caller publishes it with publish and removes tmp if publishing fails.
+func (s *Store) build(ctx context.Context, fill func(string) (p.SnapshotInfo, error)) (p.SnapshotInfo, string, error) {
 	var zero p.SnapshotInfo
-	if name != "" {
-		if err := ValidateName(name); err != nil {
-			return zero, err
-		}
-		if err := fresh(filepath.Join(s.root, name)); err != nil {
-			return zero, err
-		}
-	}
 	if err := os.MkdirAll(s.root, 0700); err != nil {
-		return zero, err
+		return zero, "", err
 	}
 	dir, err := os.MkdirTemp(s.root, ".tmp-")
 	if err != nil {
-		return zero, err
+		return zero, "", err
 	}
-	defer os.RemoveAll(dir)
 	info, err := fill(dir)
 	if err != nil {
-		return zero, err
+		os.RemoveAll(dir)
+		return zero, "", err
 	}
 	if err = write(dir, info); err != nil {
-		return zero, err
+		os.RemoveAll(dir)
+		return zero, "", err
 	}
 	if err = ctx.Err(); err != nil {
-		return zero, err
+		os.RemoveAll(dir)
+		return zero, "", err
 	}
+	return info, dir, nil
+}
+
+// publish renames a built staging directory into place. Check and rename are
+// atomic under the lock; a reserved name still fails if something else
+// published it.
+func (s *Store) publish(tmp string, info p.SnapshotInfo) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	dst := filepath.Join(s.root, info.Name)
-	if err = fresh(dst); err != nil {
-		return zero, err
+	if err := fresh(dst); err != nil {
+		return err
 	}
-	return info, os.Rename(dir, dst)
+	return os.Rename(tmp, dst)
 }
 
 func (s *Store) Create(ctx context.Context, info p.SnapshotInfo, templateDir string, save func(string) (providers.SnapshotArtifact, error)) (p.SnapshotInfo, error) {
@@ -376,9 +432,15 @@ func (s *Store) Create(ctx context.Context, info p.SnapshotInfo, templateDir str
 		return p.SnapshotInfo{}, err
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.reserveLocked(info.Name); err != nil {
+		s.mu.Unlock()
+		return p.SnapshotInfo{}, err
+	}
+	s.mu.Unlock()
+	defer s.unreserve(info.Name)
+
 	var udid string
-	result, err := s.stage(ctx, info.Name, func(dir string) (p.SnapshotInfo, error) {
+	result, tmp, err := s.build(ctx, func(dir string) (p.SnapshotInfo, error) {
 		a, err := save(dir)
 		if a.Provider == "apple-simctl" {
 			udid = a.Metadata["snapshot_udid"]
@@ -400,10 +462,17 @@ func (s *Store) Create(ctx context.Context, info p.SnapshotInfo, templateDir str
 		err = seal(ctx, &s.hashes, dir, templateDir, &info)
 		return info, err
 	})
+	if err == nil {
+		err = s.publish(tmp, result)
+		os.RemoveAll(tmp)
+	}
 	if err != nil && udid != "" && s.ReleaseSimulator != nil {
 		err = errors.Join(err, s.ReleaseSimulator(udid))
 	}
-	return result, err
+	if err != nil {
+		return p.SnapshotInfo{}, err
+	}
+	return result, nil
 }
 
 func copyTree(ctx context.Context, src, dst string) error {
@@ -432,18 +501,36 @@ func (s *Store) Clone(ctx context.Context, src, dst, description string) (p.Snap
 		return p.SnapshotInfo{}, err
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.reserveLocked(dst); err != nil {
+		s.mu.Unlock()
+		return p.SnapshotInfo{}, err
+	}
 	info, err := s.inspect(src)
+	if err == nil {
+		s.pinLocked(src)
+	}
+	s.mu.Unlock()
 	if err != nil {
+		s.unreserve(dst)
 		return info, err
 	}
-	return s.stage(ctx, dst, func(dir string) (p.SnapshotInfo, error) {
+	defer s.unreserve(dst)
+	defer s.unpin(src)
+	result, tmp, err := s.build(ctx, func(dir string) (p.SnapshotInfo, error) {
 		info.Name, info.ParentSnapshot, info.CreatedAt = dst, src, time.Now().UTC()
 		if description != "" {
 			info.Description = description
 		}
 		return info, copyTree(ctx, filepath.Join(s.root, src), dir)
 	})
+	if err != nil {
+		return p.SnapshotInfo{}, err
+	}
+	if err = s.publish(tmp, result); err != nil {
+		os.RemoveAll(tmp)
+		return p.SnapshotInfo{}, err
+	}
+	return result, nil
 }
 
 func inside(dir, path string) bool {
@@ -459,17 +546,23 @@ func inside(dir, path string) bool {
 
 func (s *Store) Delete(name string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	info, err := s.inspect(name)
 	if err != nil {
+		s.mu.Unlock()
 		return err
+	}
+	if s.pins[name] > 0 {
+		s.mu.Unlock()
+		return fmt.Errorf("%w: %s is being read", ErrInUse, name)
 	}
 	dir, err := filepath.Abs(filepath.Join(s.root, name))
 	if err != nil {
+		s.mu.Unlock()
 		return err
 	}
 	infos, err := s.list("")
 	if err != nil {
+		s.mu.Unlock()
 		return err
 	}
 	udid := info.Metadata["snapshot_udid"]
@@ -486,17 +579,28 @@ func (s *Store) Delete(name string) error {
 			}
 			backing, err := storage.QCOW2Backing(filepath.Join(s.root, other.Name, f.Path))
 			if err != nil {
+				s.mu.Unlock()
 				return err
 			}
 			if backing != "" && inside(dir, backing) {
+				s.mu.Unlock()
 				return fmt.Errorf("%w by %s", ErrInUse, other.Name)
 			}
 		}
 	}
 	if info.Provider == "apple-simctl" && udid != "" && s.ReleaseSimulator != nil {
 		if err = s.ReleaseSimulator(udid); err != nil {
+			s.mu.Unlock()
 			return err
 		}
 	}
-	return os.RemoveAll(dir)
+	// Hide the directory under an invalid name before removing it, so the
+	// name is free and listing does not walk a half-deleted tree.
+	trash := filepath.Join(s.root, ".deleting-"+name+"-"+rand.Text())
+	if err = os.Rename(dir, trash); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	s.mu.Unlock()
+	return os.RemoveAll(trash)
 }

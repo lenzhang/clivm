@@ -62,10 +62,13 @@ type Daemon struct {
 type session struct {
 	// ops serializes RPCs. Share callbacks take only mu, so Start/StopShare
 	// can call back synchronously while the RPC retains lifecycle ownership.
-	generation        atomic.Uint64
-	ops               sync.Mutex
-	mu                sync.Mutex
-	info              p.SessionInfo
+	generation atomic.Uint64
+	ops        sync.Mutex
+	mu         sync.Mutex
+	info       p.SessionInfo
+	// published is the last SessionInfo copied while mu was held, so List
+	// does not wait for a long operation that holds mu.
+	published         atomic.Pointer[p.SessionInfo]
 	arch              string
 	provider          providers.RuntimeProvider
 	device            adapters.DeviceAdapter
@@ -248,6 +251,7 @@ func (d *Daemon) Up(parent context.Context, req p.UpRequest) (p.SessionInfo, err
 		}
 		s.info.ExpiresAt = time.Now().Add(duration)
 		s.ctx, s.cancel = context.WithDeadline(d.ctx, s.info.ExpiresAt)
+		s.publishLocked()
 		d.sessions[identity.SessionID] = s
 		info := s.info
 		d.wg.Add(1)
@@ -374,9 +378,6 @@ func (s *session) restoreBarrier(ctx context.Context, startup p.DeployRequest) e
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	if s.info.AppCheck.Stage == "ready" {
-		s.info.Phase = p.PhaseAppReady
-	}
 	s.info.Phase = p.PhaseLeased
 	return nil
 }
@@ -451,6 +452,7 @@ func (d *Daemon) reap(s *session, id string) {
 		err = errors.Join(err, s.network.gate.Close())
 	}
 	s.err = errors.Join(err, s.destroy())
+	s.publishLocked()
 	s.mu.Unlock()
 	s.ops.Unlock()
 	d.mu.Lock()

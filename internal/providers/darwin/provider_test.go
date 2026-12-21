@@ -190,6 +190,49 @@ func (r *saveRunner) SaveSnapshot(ctx context.Context, id, path string) error {
 	return os.WriteFile(path, []byte(id), 0600)
 }
 
+// busySaveRunner imitates a save that failed while still running in the
+// runner, which rejects commands with "VM busy" until it finishes.
+type busySaveRunner struct {
+	restoreRunner
+	busy, resumes int
+}
+
+func (r *busySaveRunner) SaveSnapshot(context.Context, string, string) error {
+	return errors.New("apple-vz: save-state: context deadline exceeded")
+}
+
+func (r *busySaveRunner) Pause(context.Context, string) error { return nil }
+
+func (r *busySaveRunner) Resume(context.Context, string) error {
+	r.resumes++
+	if r.resumes <= r.busy {
+		return errors.New("apple-vz: resume: VM busy")
+	}
+	return nil
+}
+
+func TestVZSnapshotSaveFailureResumes(t *testing.T) {
+	ctx := t.Context()
+	for _, busy := range []int{0, 2} {
+		runner := &busySaveRunner{busy: busy}
+		r := NewVZProvider(runner)
+		r.Clone = func(context.Context, string, string) error { return nil }
+		if _, err := r.Create(ctx, providers.InstanceSpec{InstanceID: "s", TemplateDir: t.TempDir(), WorkDir: t.TempDir()}); err != nil {
+			t.Fatal(err)
+		}
+		defer r.Destroy(ctx, "s")
+		if err := r.Start(ctx, "s"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.SaveSnapshot(ctx, "s", t.TempDir(), providers.SnapshotSaveOptions{}); err == nil || !strings.Contains(err.Error(), "deadline exceeded") {
+			t.Fatal(err)
+		}
+		if runner.resumes != busy+1 {
+			t.Fatalf("resume attempts = %d, want %d", runner.resumes, busy+1)
+		}
+	}
+}
+
 func TestVZSnapshotBundle(t *testing.T) {
 	ctx := t.Context()
 	runner := &saveRunner{}

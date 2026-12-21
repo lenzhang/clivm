@@ -3,9 +3,12 @@ package android
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,7 +58,10 @@ type Provider struct {
 	mu        sync.Mutex
 	name      string
 	port      int
-	id        string
+	// ports assigns a console port in Create and takes it back in Destroy.
+	// A nil pool keeps the fixed port from NewProvider.
+	ports *PortPool
+	id    string
 	// dir holds this instance's emulator.log. Destroy removes it.
 	dir     string
 	adapter *device.Adapter
@@ -65,12 +71,87 @@ type Provider struct {
 var _ providers.RuntimeProvider = (*Provider)(nil)
 
 func NewProvider(name string, port int) *Provider {
-	r := &Provider{name: name, port: port, Snapshot: os.Getenv("CLIVM_ANDROID_SNAPSHOT"), GPU: strings.TrimSpace(os.Getenv("CLIVM_ANDROID_GPU")), readyWait: 180 * time.Second}
+	return newProvider(name, port, nil)
+}
+
+// NewProviderWithPorts creates a provider whose console port is chosen when
+// an instance is created and recycled when it is destroyed. Construction
+// itself has no side effects, so provider selection can probe it freely.
+func NewProviderWithPorts(name string, ports *PortPool) *Provider {
+	return newProvider(name, 0, ports)
+}
+
+func newProvider(name string, port int, ports *PortPool) *Provider {
+	r := &Provider{name: name, port: port, ports: ports, Snapshot: os.Getenv("CLIVM_ANDROID_SNAPSHOT"), GPU: strings.TrimSpace(os.Getenv("CLIVM_ANDROID_GPU")), readyWait: 180 * time.Second}
 	var err error
 	if r.ExtraArgs, err = providers.SplitArgs(os.Getenv("CLIVM_ANDROID_EMULATOR_ARGS")); err != nil {
 		r.envErr = fmt.Errorf("CLIVM_ANDROID_EMULATOR_ARGS: %w", err)
 	}
 	return r
+}
+
+// PortPool hands out even Android emulator console ports in 5554..5682 and
+// takes them back when an instance ends. Each instance also uses port+1 for
+// adb, so both ports must be free on loopback.
+type PortPool struct {
+	mu    sync.Mutex
+	base  int
+	used  map[int]bool
+	check func(port int) bool
+}
+
+func NewPortPool(base int) *PortPool {
+	if base < 5554 || base > 5682 {
+		base = 5554
+	}
+	if base%2 != 0 {
+		base++
+	}
+	return &PortPool{base: base, check: portAvailable}
+}
+
+func portAvailable(port int) bool {
+	for _, candidate := range []int{port, port + 1} {
+		ln, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", candidate))
+		if err != nil {
+			return false
+		}
+		ln.Close()
+	}
+	return true
+}
+
+func (p *PortPool) acquire() (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for port := p.base; port <= 5682; port += 2 {
+		if p.used[port] {
+			continue
+		}
+		if p.check != nil && !p.check(port) {
+			continue
+		}
+		if p.used == nil {
+			p.used = make(map[int]bool)
+		}
+		p.used[port] = true
+		return port, nil
+	}
+	return 0, errors.New("no free Android emulator console port in 5554..5682")
+}
+
+func (p *PortPool) release(port int) {
+	p.mu.Lock()
+	delete(p.used, port)
+	p.mu.Unlock()
+}
+
+// releasePortLocked returns a pooled port. Hold r.mu.
+func (r *Provider) releasePortLocked() {
+	if r.ports != nil && r.port != 0 {
+		r.ports.release(r.port)
+		r.port = 0
+	}
 }
 
 func (r *Provider) emulatorArgs() ([]string, error) {
@@ -96,6 +177,19 @@ func (r *Provider) Create(ctx context.Context, s providers.InstanceSpec) (*provi
 	if r.id != "" || s.InstanceID == "" {
 		return nil, errors.New("missing ID or AVD already allocated")
 	}
+	if r.ports != nil {
+		port, err := r.ports.acquire()
+		if err != nil {
+			return nil, err
+		}
+		r.port = port
+	}
+	created := false
+	defer func() {
+		if !created {
+			r.releasePortLocked()
+		}
+	}()
 	if _, err := r.emulatorArgs(); err != nil {
 		return nil, err
 	}
@@ -126,6 +220,7 @@ func (r *Provider) Create(ctx context.Context, s providers.InstanceSpec) (*provi
 	r.id, r.dir = s.InstanceID, dir
 	a.AutoInject = s.Recipe.AutoInject
 	r.adapter = a
+	created = true
 	return &providers.InstanceHandle{InstanceID: r.id, Target: p.TargetAndroid, ProviderName: r.Name(), Execution: r.ExecutionKind(), ControlEndpoint: serial, WorkDir: dir}, nil
 }
 
@@ -378,28 +473,90 @@ func (r *Provider) Destroy(ctx context.Context, id string) error {
 	r.id, r.dir = "", ""
 	r.emu = nil
 	r.adapter = nil
+	r.releasePortLocked()
 	return err
 }
 
 type androidSnapshot struct {
 	AVDName     string `json:"avd_name"`
 	SnapshotTag string `json:"snapshot_tag"`
+	// SnapshotID identifies the archived tag directory so a restore does not
+	// reuse a stale local tag with the same name.
+	SnapshotID string `json:"snapshot_id,omitempty"`
 }
+
+const snapshotIDFile = ".clivm_snapshot_id"
 
 func sanitizeAVDSnapshotTag(name string) string {
 	return "clivm_" + regexp.MustCompile(`[^a-zA-Z0-9_.-]`).ReplaceAllString(name, "_")
 }
 
-func (r *Provider) tagDir(tag string) (string, error) {
-	home := os.Getenv("ANDROID_AVD_HOME")
-	if home == "" {
-		user, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
+// AVDHome returns the directory that holds AVD .ini files and .avd
+// directories, matching the Android tools' environment variables.
+func AVDHome(home string) string {
+	user := firstNonEmpty(os.Getenv("ANDROID_USER_HOME"), filepath.Join(firstNonEmpty(os.Getenv("ANDROID_SDK_HOME"), home), ".android"))
+	return firstNonEmpty(os.Getenv("ANDROID_AVD_HOME"), filepath.Join(firstNonEmpty(os.Getenv("ANDROID_EMULATOR_HOME"), user), "avd"))
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
 		}
-		home = filepath.Join(user, ".android", "avd")
 	}
-	return filepath.Join(home, r.name+".avd", "snapshots", tag), nil
+	return ""
+}
+
+// ResolveAVDPath returns the AVD data directory named by the .ini path= line,
+// or the default <avd-home>/<name>.avd directory. It returns "" when neither
+// exists.
+func ResolveAVDPath(home, name string) string {
+	if !avdName.MatchString(name) {
+		return ""
+	}
+	dir := AVDHome(home)
+	ini := filepath.Join(dir, name+".ini")
+	// AVDs created with a custom data directory point to it in their .ini.
+	if data, err := os.ReadFile(ini); err == nil {
+		for line := range strings.Lines(string(data)) {
+			if path, ok := strings.CutPrefix(strings.TrimSpace(line), "path="); ok && filepath.IsAbs(path) {
+				return path
+			}
+		}
+	}
+	path := filepath.Join(dir, name+".avd")
+	if st, err := os.Stat(path); err == nil && st.IsDir() {
+		return path
+	}
+	return ""
+}
+
+func (r *Provider) tagDir(tag string) (string, error) {
+	if !avdName.MatchString(tag) {
+		return "", errors.New("invalid snapshot tag")
+	}
+	home, _ := os.UserHomeDir()
+	dir := ResolveAVDPath(home, r.name)
+	if dir == "" {
+		return "", fmt.Errorf("AVD %q: cannot find its directory; check ANDROID_AVD_HOME and the AVD .ini path", r.name)
+	}
+	return filepath.Join(dir, "snapshots", tag), nil
+}
+
+func newSnapshotID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+func readSnapshotID(dir string) string {
+	b, err := os.ReadFile(filepath.Join(dir, snapshotIDFile))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
 }
 
 func (r *Provider) SaveSnapshot(ctx context.Context, id, dir string, opts providers.SnapshotSaveOptions) (providers.SnapshotArtifact, error) {
@@ -412,15 +569,32 @@ func (r *Provider) SaveSnapshot(ctx context.Context, id, dir string, opts provid
 	if err != nil {
 		return out, err
 	}
-	if _, err = os.Stat(path); err == nil {
-		if _, err = storage.NewDriver().CloneDir(ctx, path, filepath.Join(dir, "avd_snapshot")); err != nil {
-			return out, err
+	// The store keeps the portable copy; the AVD tag holds a RAM-sized
+	// directory that must not accumulate in the shared AVD home.
+	defer os.RemoveAll(path)
+	st, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return out, fmt.Errorf("AVD snapshot directory %s was not created", path)
 		}
-		out.Portable = true
-	} else if !os.IsNotExist(err) {
 		return out, err
 	}
-	b, err := json.Marshal(androidSnapshot{r.name, tag})
+	if !st.IsDir() {
+		return out, errors.New("invalid AVD snapshot directory")
+	}
+	archived := filepath.Join(dir, "avd_snapshot")
+	if _, err = storage.NewDriver().CloneDir(ctx, path, archived); err != nil {
+		return out, err
+	}
+	out.Portable = true
+	snapshotID, err := newSnapshotID()
+	if err != nil {
+		return out, err
+	}
+	if err = os.WriteFile(filepath.Join(archived, snapshotIDFile), []byte(snapshotID), 0600); err != nil {
+		return out, err
+	}
+	b, err := json.Marshal(androidSnapshot{r.name, tag, snapshotID})
 	if err != nil {
 		return out, err
 	}
@@ -447,23 +621,40 @@ func (r *Provider) restoreSnapshot(ctx context.Context, dir string) (string, err
 	if err != nil {
 		return "", err
 	}
+	src := filepath.Join(dir, "avd_snapshot")
+	_, srcErr := os.Stat(src)
+	if srcErr != nil && !os.IsNotExist(srcErr) {
+		return "", srcErr
+	}
+	archived := srcErr == nil
 	tagMu.Lock()
 	defer tagMu.Unlock()
 	if st, err := os.Lstat(path); err == nil {
 		if !st.IsDir() {
 			return "", errors.New("invalid AVD snapshot directory")
 		}
-		return tag, nil
+		if !archived {
+			return tag, nil
+		}
+		// Reuse only the copy made for this stored snapshot. A leaked or
+		// modified tag is replaced by the archived one.
+		if meta.SnapshotID != "" && readSnapshotID(path) == meta.SnapshotID {
+			return tag, nil
+		}
+		if err = os.RemoveAll(path); err != nil {
+			return "", err
+		}
 	} else if !os.IsNotExist(err) {
 		return "", err
 	}
-	src := filepath.Join(dir, "avd_snapshot")
-	if _, err = os.Stat(src); os.IsNotExist(err) {
-		return tag, nil
+	if !archived {
+		return "", fmt.Errorf("snapshot has no AVD snapshot data and tag %s is missing from the AVD", tag)
 	}
 	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return "", err
 	}
-	_, err = storage.NewDriver().CloneDir(ctx, src, path)
-	return tag, err
+	if _, err = storage.NewDriver().CloneDir(ctx, src, path); err != nil {
+		return "", err
+	}
+	return tag, nil
 }

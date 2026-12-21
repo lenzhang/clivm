@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"image"
+	"image/color"
 	"image/jpeg"
 	_ "image/png"
 	"time"
@@ -138,6 +139,63 @@ func frameMessage(f *protocol.FramePacket) []byte {
 	return append(append([]byte("event: frame\ndata: "), data...), '\n', '\n')
 }
 
+// scaleNearest resamples src to width×height with nearest-neighbor sampling,
+// writing into dst. The typed paths avoid a method call and color boxing for
+// every pixel of a high-resolution frame.
+func scaleNearest(dst *image.RGBA, src image.Image, b image.Rectangle, width, height int) {
+	switch s := src.(type) {
+	case *image.RGBA:
+		for y := 0; y < height; y++ {
+			sy := b.Min.Y + y*b.Dy()/height
+			srcRow := s.PixOffset(b.Min.X, sy)
+			dstRow := y * dst.Stride
+			for x := 0; x < width; x++ {
+				so := srcRow + x*b.Dx()/width*4
+				copy(dst.Pix[dstRow+x*4:dstRow+x*4+4], s.Pix[so:so+4])
+			}
+		}
+	case *image.NRGBA:
+		for y := 0; y < height; y++ {
+			sy := b.Min.Y + y*b.Dy()/height
+			srcRow := s.PixOffset(b.Min.X, sy)
+			dstRow := y * dst.Stride
+			for x := 0; x < width; x++ {
+				so := srcRow + x*b.Dx()/width*4
+				r, g, bl, a := s.Pix[so], s.Pix[so+1], s.Pix[so+2], s.Pix[so+3]
+				d := dst.Pix[dstRow+x*4 : dstRow+x*4+4]
+				if a == 0xff {
+					d[0], d[1], d[2], d[3] = r, g, bl, a
+					continue
+				}
+				// Match color.NRGBA.RGBA's premultiplication and RGBA's 8-bit
+				// conversion exactly so the output matches color.RGBAModel.
+				d[0] = uint8((uint32(r) * 0x101 * uint32(a) / 0xff) >> 8)
+				d[1] = uint8((uint32(g) * 0x101 * uint32(a) / 0xff) >> 8)
+				d[2] = uint8((uint32(bl) * 0x101 * uint32(a) / 0xff) >> 8)
+				d[3] = a
+			}
+		}
+	case *image.YCbCr:
+		for y := 0; y < height; y++ {
+			sy := b.Min.Y + y*b.Dy()/height
+			dstRow := y * dst.Stride
+			for x := 0; x < width; x++ {
+				sx := b.Min.X + x*b.Dx()/width
+				r, g, bl := color.YCbCrToRGB(s.Y[s.YOffset(sx, sy)], s.Cb[s.COffset(sx, sy)], s.Cr[s.COffset(sx, sy)])
+				d := dst.Pix[dstRow+x*4 : dstRow+x*4+4]
+				d[0], d[1], d[2], d[3] = r, g, bl, 0xff
+			}
+		}
+	default:
+		for y := 0; y < height; y++ {
+			sy := b.Min.Y + y*b.Dy()/height
+			for x := 0; x < width; x++ {
+				dst.Set(x, y, src.At(b.Min.X+x*b.Dx()/width, sy))
+			}
+		}
+	}
+}
+
 func previewJPEG(f *protocol.FramePacket) []byte {
 	if f.Format == "jpeg" && f.Width <= 900 {
 		return bytes.Clone(f.Data)
@@ -154,18 +212,7 @@ func previewJPEG(f *protocol.FramePacket) []byte {
 		const width = 900
 		height := max(1, b.Dy()*width/b.Dx())
 		dst := image.NewRGBA(image.Rect(0, 0, width, height))
-		// PNG/JPEG decoders provide RGBA64At. Avoid boxing a color for
-		// every pixel of every high-resolution frame.
-		pixels, ok := src.(image.RGBA64Image)
-		if !ok {
-			return nil
-		}
-		for y := 0; y < height; y++ {
-			sy := b.Min.Y + y*b.Dy()/height
-			for x := 0; x < width; x++ {
-				dst.SetRGBA64(x, y, pixels.RGBA64At(b.Min.X+x*b.Dx()/width, sy))
-			}
-		}
+		scaleNearest(dst, src, b, width, height)
 		src = dst
 	}
 	quality := 75

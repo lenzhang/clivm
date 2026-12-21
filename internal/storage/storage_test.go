@@ -34,6 +34,8 @@ func TestClone(t *testing.T) {
 				}
 				want = MethodAPFSClone
 			}
+			fileMethod := Method("")
+			reflink := runtime.GOOS == "linux" && d.Name() == "reflink"
 			for _, dir := range []bool{false, true} {
 				from, to, clone := file, filepath.Join(root, "file"), d.CloneFile
 				if dir {
@@ -41,7 +43,17 @@ func TestClone(t *testing.T) {
 				}
 				report, err := clone(t.Context(), from, to)
 				check(err)
-				if report.Method != want {
+				if reflink {
+					// The test filesystem may or may not support FICLONE.
+					if report.Method != MethodReflink && report.Method != MethodRegularCopy {
+						t.Fatalf("got %+v", report)
+					}
+					if !dir {
+						fileMethod = report.Method
+					} else if fileMethod == MethodReflink && report.Method != MethodReflink {
+						t.Fatalf("directory clone did not reflink its files: %+v", report)
+					}
+				} else if report.Method != want {
 					t.Fatalf("got %+v, want %s", report, want)
 				}
 				if _, err = clone(t.Context(), from, to); !errors.Is(err, os.ErrExist) {

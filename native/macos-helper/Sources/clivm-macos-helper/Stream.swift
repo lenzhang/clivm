@@ -68,6 +68,9 @@ final class ScreenStream: NSObject, SCStreamOutput, SCStreamDelegate {
     /// Uptime when the helper last changed the screen on the host's behalf.
     private var lastInput: UInt64 = 0
     private var reaper: DispatchSourceTimer?
+    /// Invalidates a start attempt that timed out or was stopped while
+    /// ScreenCaptureKit was still preparing its stream.
+    private var startSeq = 0
 
     /// Record that the screen may change: input, a launch, a canary.
     func noteInput() {
@@ -192,9 +195,19 @@ final class ScreenStream: NSObject, SCStreamOutput, SCStreamDelegate {
         state.lock()
         let running = stream != nil
         state.unlock()
-        if running { return }
+        if running {
+            startReaper()
+            return
+        }
         stopLocked()
+        state.lock()
+        startSeq += 1
+        let seq = startSeq
+        state.unlock()
 
+        // Always arm the idle reaper, including when a start times out after
+        // ScreenCaptureKit already adopted a stream.
+        defer { startReaper() }
         let scale = onMain { NSScreen.main?.backingScaleFactor ?? 1 }
         let stream: SCStream = try wait(10) {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
@@ -214,12 +227,22 @@ final class ScreenStream: NSObject, SCStreamOutput, SCStreamDelegate {
             try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: self.queue)
             // Frames may arrive before startCapture returns. The callback
             // keeps only the current stream's, so make it current first.
-            self.adopt(stream, filter: filter, config: config, scale: scale)
+            guard self.adopt(stream, filter: filter, config: config, scale: scale, seq: seq) else {
+                try? stream.removeStreamOutput(self, type: .screen)
+                throw HTTPError(504, "screen stream start was abandoned")
+            }
             do {
                 try await stream.startCapture()
             } catch {
                 self.forget(stream)
+                if error is CancellationError { throw HTTPError(504, "screen stream start was abandoned") }
                 throw error
+            }
+            if !self.isCurrent(seq, stream) {
+                try? stream.removeStreamOutput(self, type: .screen)
+                _ = try? await stream.stopCapture()
+                self.forget(stream)
+                throw HTTPError(504, "screen stream start was abandoned")
             }
             return stream
         }
@@ -231,17 +254,25 @@ final class ScreenStream: NSObject, SCStreamOutput, SCStreamDelegate {
         let started = streamed > 0
         state.unlock()
         log("screen stream started at \(scale)x" + (started ? "" : ", without a frame yet"))
-        startReaper()
     }
 
-    private func adopt(_ stream: SCStream, filter: SCContentFilter, config: SCStreamConfiguration, scale: Double) {
+    private func isCurrent(_ seq: Int, _ stream: SCStream) -> Bool {
         state.lock()
         defer { state.unlock() }
+        return seq == startSeq && self.stream === stream
+    }
+
+    @discardableResult
+    private func adopt(_ stream: SCStream, filter: SCContentFilter, config: SCStreamConfiguration, scale: Double, seq: Int) -> Bool {
+        state.lock()
+        defer { state.unlock() }
+        guard seq == startSeq else { return false }
         self.stream = stream
         self.filter = filter
         self.config = config
         self.scale = scale
         streamed = 0
+        return true
     }
 
     private func forget(_ stream: SCStream) {
@@ -256,6 +287,7 @@ final class ScreenStream: NSObject, SCStreamOutput, SCStreamDelegate {
         state.lock()
         let old = stream
         stream = nil
+        startSeq += 1
         latest = nil
         encoded = nil
         state.broadcast()

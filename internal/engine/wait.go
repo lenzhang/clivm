@@ -25,8 +25,8 @@ func (e *Executor) wait(parent context.Context, w p.WaitSpec, before *p.UISnapsh
 	defer func() { r.Settle.DurationMS = time.Since(start).Milliseconds() }()
 	budget := 300 * time.Millisecond
 	if w.Mode == p.WaitSettle {
-		if w.BudgetMS > 0 && w.BudgetMS < 300 {
-			budget = time.Duration(w.BudgetMS) * time.Millisecond
+		if w.BudgetMS > 0 {
+			budget = time.Duration(min(int64(w.BudgetMS), 300)) * time.Millisecond
 		}
 		r.Settle.Status = "budget_exhausted"
 		r.Settle.Pending = []string{"animation"}
@@ -67,7 +67,7 @@ func (e *Executor) wait(parent context.Context, w p.WaitSpec, before *p.UISnapsh
 				}
 			}
 		}
-		e.drain(ctx, r.Identity.ActionID, &r.Observation)
+		e.drainPaced(ctx, r.Identity.ActionID, &r.Observation)
 		if ctx.Err() != nil {
 			break
 		}

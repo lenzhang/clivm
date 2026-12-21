@@ -49,7 +49,7 @@ func (c *command) act() (any, error) {
 	to := f.String("to", "", "end x,y")
 	observe := f.String("observe", "", "comma-separated observation categories")
 	wait := f.String("wait", "settle", "ack, settle or until")
-	budget := f.Duration("budget", 300*time.Millisecond, "settle budget")
+	budget := f.Duration("budget", 300*time.Millisecond, "settle budget (capped at 300ms)")
 	until := f.String("until", "", "kind:expr (default visible)")
 	expected := f.String("expected", "", "expected assertion value")
 	timeout := f.Duration("timeout", 5*time.Second, "assertion timeout")

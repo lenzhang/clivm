@@ -11,6 +11,66 @@ import (
 	"clivm/internal/providers"
 )
 
+func TestPortPoolRecyclesAndSkipsBusyPorts(t *testing.T) {
+	pool := NewPortPool(5680)
+	pool.check = func(int) bool { return true }
+	first, err := pool.acquire()
+	if err != nil || first != 5680 {
+		t.Fatal(first, err)
+	}
+	second, err := pool.acquire()
+	if err != nil || second != 5682 {
+		t.Fatal(second, err)
+	}
+	if port, err := pool.acquire(); err == nil {
+		t.Fatalf("exhausted pool gave port %d", port)
+	}
+	pool.release(first)
+	if again, err := pool.acquire(); err != nil || again != first {
+		t.Fatal(again, err)
+	}
+	pool.release(first)
+	pool.release(second)
+
+	busy := NewPortPool(5680)
+	busy.check = func(port int) bool { return port != 5680 }
+	if port, err := busy.acquire(); err != nil || port != 5682 {
+		t.Fatal(port, err)
+	}
+}
+
+func TestProviderWithPortPool(t *testing.T) {
+	pool := NewPortPool(5680)
+	pool.check = func(int) bool { return true }
+	ctx := t.Context()
+	r := NewProviderWithPorts("Pixel", pool)
+	h, err := r.Create(ctx, providers.InstanceSpec{InstanceID: "one", WorkDir: t.TempDir()})
+	if err != nil || h.ControlEndpoint != "emulator-5680" {
+		t.Fatal(h, err)
+	}
+	if err = r.Destroy(ctx, "one"); err != nil {
+		t.Fatal(err)
+	}
+	// The released port is the next one handed out.
+	fork := NewProviderWithPorts("Pixel", pool)
+	h, err = fork.Create(ctx, providers.InstanceSpec{InstanceID: "two", WorkDir: t.TempDir()})
+	if err != nil || h.ControlEndpoint != "emulator-5680" {
+		t.Fatal(h, err)
+	}
+	if err = fork.Destroy(ctx, "two"); err != nil {
+		t.Fatal(err)
+	}
+	// A failed Create also returns its port.
+	bad := NewProviderWithPorts("Pixel", pool)
+	if _, err = bad.Create(ctx, providers.InstanceSpec{InstanceID: "bad", CheckpointPath: t.TempDir(), WorkDir: t.TempDir()}); err == nil {
+		t.Fatal("created without snapshot metadata")
+	}
+	next, err := pool.acquire()
+	if err != nil || next != 5680 {
+		t.Fatal(next, err)
+	}
+}
+
 func TestHeadless(t *testing.T) {
 	args, err := EmulatorArgs("Pixel_9", 5554)
 	if err != nil || strings.Join(args, " ") != "-avd Pixel_9 -no-window -no-audio -no-snapshot -gpu swiftshader_indirect -no-boot-anim -port 5554" {
@@ -84,6 +144,14 @@ func TestAVDSnapshotRestore(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("ANDROID_AVD_HOME", home)
 	t.Setenv("CLIVM_ANDROID_SNAPSHOT", "")
+	// The .ini path points at the AVD data directory, as for a custom AVD location.
+	custom := filepath.Join(t.TempDir(), "custom-pixel.avd")
+	if err := os.MkdirAll(custom, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "Pixel.ini"), []byte("path="+custom+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	ctx := t.Context()
 	r := NewProvider("Pixel", 5554)
 	if _, err := r.Create(ctx, providers.InstanceSpec{InstanceID: "source", WorkDir: t.TempDir()}); err != nil {
@@ -92,8 +160,8 @@ func TestAVDSnapshotRestore(t *testing.T) {
 	defer r.Destroy(ctx, "source")
 	tag := "clivm_v1"
 	path, err := r.tagDir(tag)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || path != filepath.Join(custom, "snapshots", tag) {
+		t.Fatal(path, err)
 	}
 	r.adapter.Run = func(_ context.Context, bin string, args ...string) ([]byte, error) {
 		if bin != "adb" || strings.Join(args, " ") != "-s emulator-5554 emu avd snapshot save "+tag {
@@ -108,8 +176,8 @@ func TestAVDSnapshotRestore(t *testing.T) {
 	if _, err = r.SaveSnapshot(ctx, "source", dir, providers.SnapshotSaveOptions{Name: "v1"}); err != nil {
 		t.Fatal(err)
 	}
-	if err = os.RemoveAll(path); err != nil {
-		t.Fatal(err)
+	if _, err = os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("AVD snapshot tag left behind after saving", err)
 	}
 	fork := NewProvider("Pixel", 5556)
 	if _, err = fork.Create(ctx, providers.InstanceSpec{InstanceID: "fork", CheckpointPath: dir, WorkDir: t.TempDir()}); err != nil {
@@ -120,11 +188,60 @@ func TestAVDSnapshotRestore(t *testing.T) {
 	if err != nil || !strings.Contains(strings.Join(args, " "), "-read-only -snapshot "+tag) {
 		t.Fatal(args, err)
 	}
+	b, err := os.ReadFile(filepath.Join(path, "state"))
+	if err != nil || string(b) != "saved" {
+		t.Fatal(string(b), err)
+	}
 	if err = os.WriteFile(filepath.Join(path, "state"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	b, err := os.ReadFile(filepath.Join(dir, "avd_snapshot", "state"))
+	b, err = os.ReadFile(filepath.Join(dir, "avd_snapshot", "state"))
 	if err != nil || string(b) != "saved" {
 		t.Fatal(string(b), err)
+	}
+
+	// A leaked tag without this snapshot's marker is replaced from the store.
+	if err = os.Remove(filepath.Join(path, ".clivm_snapshot_id")); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(path, "state"), []byte("stale"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	again := NewProvider("Pixel", 5558)
+	if _, err = again.Create(ctx, providers.InstanceSpec{InstanceID: "again", CheckpointPath: dir, WorkDir: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	defer again.Destroy(ctx, "again")
+	if b, err = os.ReadFile(filepath.Join(path, "state")); err != nil || string(b) != "saved" {
+		t.Fatal(string(b), err)
+	}
+}
+
+func TestAVDSnapshotTagDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("ANDROID_AVD_HOME", home)
+	t.Setenv("ANDROID_USER_HOME", "")
+	t.Setenv("ANDROID_SDK_HOME", "")
+	t.Setenv("ANDROID_EMULATOR_HOME", "")
+	r := NewProvider("Pixel", 5554)
+	if _, err := r.tagDir("clivm_v1"); err == nil {
+		t.Fatal("resolved a tag for a missing AVD")
+	}
+	if err := os.MkdirAll(filepath.Join(home, "Pixel.avd"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if path, err := r.tagDir("clivm_v1"); err != nil || path != filepath.Join(home, "Pixel.avd", "snapshots", "clivm_v1") {
+		t.Fatal(path, err)
+	}
+
+	// SaveSnapshot reports an emulator save that produced no tag directory.
+	t.Setenv("CLIVM_ANDROID_SNAPSHOT", "")
+	if _, err := r.Create(t.Context(), providers.InstanceSpec{InstanceID: "source", WorkDir: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	defer r.Destroy(t.Context(), "source")
+	r.adapter.Run = func(context.Context, string, ...string) ([]byte, error) { return nil, nil }
+	if _, err := r.SaveSnapshot(t.Context(), "source", t.TempDir(), providers.SnapshotSaveOptions{Name: "v1"}); err == nil || !strings.Contains(err.Error(), "was not created") {
+		t.Fatal(err)
 	}
 }

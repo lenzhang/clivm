@@ -41,6 +41,36 @@ jobs:
           GOOS=windows GOARCH=arm64 go build ./cmd/clivm ./apps/verify-lab/windows
           GOOS=linux GOARCH=arm64 go build ./cmd/clivm ./cmd/clivmd ./cmd/clivm-relay
 
+  android-fastui:
+    name: Android FastUI helper
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Build clivm-fastui.jar
+        run: |
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          export ANDROID_SDK_ROOT="$sdk"
+          manager=$(find "$sdk/cmdline-tools" -maxdepth 3 -type f -name sdkmanager | head -n 1)
+          test -n "$manager"
+          yes | "$manager" --licenses >/dev/null || true
+          "$manager" "platforms;android-35" "build-tools;35.0.0" >/dev/null
+          native/android-fastui/build.sh --out "$RUNNER_TEMP/clivm-fastui.jar"
+          test -s "$RUNNER_TEMP/clivm-fastui.jar"
+
+  win-helper:
+    name: Windows helper
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build ClivmWinHelper.exe
+        run: |
+          native/win-helper/build.sh "$RUNNER_TEMP/win-helper"
+          test -s "$RUNNER_TEMP/win-helper/ClivmWinHelper.exe"
+
   swift:
     # Release builds these on the same image. The VZ runner needs the macOS
     # 27 SDK.

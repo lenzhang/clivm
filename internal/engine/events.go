@@ -4,7 +4,9 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"time"
 
+	"clivm/internal/adapters"
 	p "clivm/internal/protocol"
 )
 
@@ -26,6 +28,12 @@ func (e *Executor) Events(ctx context.Context, since uint64) p.EventsResponse {
 	defer e.mu.Unlock()
 	e.drain(ctx, "", nil)
 	return p.EventsResponse{SessionID: e.session.Identity.SessionID, Epoch: e.session.Identity.Epoch, Cursor: e.session.EventCursor, Events: e.after(since)}
+}
+
+// drainPaced collects events during polling, honoring an adapter's OS event
+// interval and cached scan. Explicit event reads use drain for fresh results.
+func (e *Executor) drainPaced(ctx context.Context, id string, obs *p.ObservationReport) {
+	e.drainFor(ctx, id, obs, false)
 }
 
 func attribute(ev *p.ObservedEvent, id string) {
@@ -51,6 +59,10 @@ func attribute(ev *p.ObservedEvent, id string) {
 type drainFunc func(context.Context, uint64, uint64) ([]p.ObservedEvent, uint64, error)
 
 func (e *Executor) drain(ctx context.Context, id string, obs *p.ObservationReport) {
+	e.drainFor(ctx, id, obs, true)
+}
+
+func (e *Executor) drainFor(ctx context.Context, id string, obs *p.ObservationReport, force bool) {
 	if obs == nil {
 		obs = &p.ObservationReport{Coverage: map[string]string{}}
 	}
@@ -88,7 +100,25 @@ func (e *Executor) drain(ctx context.Context, id string, obs *p.ObservationRepor
 			}
 		}
 	}
-	read("os", &e.osCursor, e.device.DrainOSEvents)
+	interval := time.Duration(0)
+	if pacer, ok := e.device.(adapters.OSEventPacer); ok {
+		interval = pacer.OSEventDrainInterval()
+	}
+	if !force && interval > 0 && !e.lastOSDrain.IsZero() && time.Since(e.lastOSDrain) < interval {
+		if e.osCoverage != "" {
+			obs.Coverage["os"] = e.osCoverage
+		}
+	} else {
+		fn := drainFunc(e.device.DrainOSEvents)
+		if !force {
+			if poller, ok := e.device.(adapters.OSEventPoller); ok {
+				fn = poller.DrainOSEventsCached
+			}
+		}
+		read("os", &e.osCursor, fn)
+		e.lastOSDrain = time.Now()
+		e.osCoverage = obs.Coverage["os"]
+	}
 	obs.Coverage["app"] = "unavailable"
 	if e.app != nil && e.app.Available(ctx) {
 		read("app", &e.appCursor, e.app.DrainAppEvents)

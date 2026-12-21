@@ -62,7 +62,7 @@ final class HTTPServer {
         self.streamedPaths = streamedPaths
     }
 
-    func serve(listener fd: Int32) {
+    func serve(listener fd: Int32, peerAllowed: ((Int32) -> Bool)? = nil) {
         let thread = Thread { [self] in
             while true {
                 let client = accept(fd, nil, nil)
@@ -70,6 +70,11 @@ final class HTTPServer {
                     if errno == EINTR { continue }
                     log("accept failed: \(String(cString: strerror(errno)))")
                     sleep(1)
+                    continue
+                }
+                if let peerAllowed, !peerAllowed(client) {
+                    log("rejected TCP connection from an address outside local and private networks")
+                    close(client)
                     continue
                 }
                 var on: Int32 = 1
@@ -224,6 +229,30 @@ func vsockListener(port: UInt32) throws -> Int32 {
         throw HTTPError(500, "vsock port \(port): \(message)")
     }
     return fd
+}
+
+/// tcpPeerAllowed accepts loopback, link-local and private IPv4 peers. QEMU
+/// user-network forwarding arrives from 10.0.2.2, and host-managed bridges
+/// use a private address; public peers cannot drive the helper.
+func tcpPeerAllowed(_ fd: Int32) -> Bool {
+    var address = sockaddr_in()
+    var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+    let rc = withUnsafeMutablePointer(to: &address) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getpeername(fd, $0, &length) }
+    }
+    guard rc == 0, address.sin_family == sa_family_t(AF_INET) else { return false }
+    let ip = UInt32(bigEndian: address.sin_addr.s_addr)
+    let b0 = Int(ip >> 24), b1 = Int((ip >> 16) & 0xff)
+    switch b0 {
+    case 127, 10:
+        return true
+    case 172:
+        return (16...31).contains(b1)
+    case 192, 169:
+        return b0 == 192 && b1 == 168 || b0 == 169 && b1 == 254
+    default:
+        return false
+    }
 }
 
 /// Listen on a TCP port for guests that reach the host through a forwarded

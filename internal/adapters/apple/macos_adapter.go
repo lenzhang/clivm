@@ -606,6 +606,10 @@ func (m *MacOSGuestAdapter) QuerySQLiteReadOnly(ctx context.Context, rootAlias, 
 	return rows, err
 }
 
+// OSEventDrainInterval paces guest event polls; each poll opens a vsock
+// connection because the helper closes connections after one request.
+func (*MacOSGuestAdapter) OSEventDrainInterval() time.Duration { return 500 * time.Millisecond }
+
 func (m *MacOSGuestAdapter) DrainOSEvents(ctx context.Context, epoch uint64, since uint64) ([]p.ObservedEvent, uint64, error) {
 	var reply struct {
 		Events []p.ObservedEvent `json:"events"`

@@ -47,6 +47,21 @@ type DeviceAdapter interface {
 	DrainOSEvents(ctx context.Context, epoch uint64, sinceCursor uint64) ([]protocol.ObservedEvent, uint64, error)
 }
 
+// OSEventPacer lets an adapter that queries the guest for OS events say how
+// often polling is worthwhile. The engine skips DrainOSEvents between
+// intervals in its wait and pre-action polls; explicit event reads are fresh.
+type OSEventPacer interface {
+	OSEventDrainInterval() time.Duration
+}
+
+// OSEventPoller lets an adapter keep expensive OS log collection off the
+// polling loop. DrainOSEventsCached returns what the latest scan found,
+// starts a background refresh when the cache is stale, and does not wait for
+// a guest command. Its cursor and epoch rules match DrainOSEvents.
+type OSEventPoller interface {
+	DrainOSEventsCached(ctx context.Context, epoch uint64, sinceCursor uint64) ([]protocol.ObservedEvent, uint64, error)
+}
+
 // AppAdapter (L1 Debug Bridge) talks to the optional `#if DEBUG` in-app CLIVM bridge
 // for 100% attributed network traces, live WAL-safe DB assertions, business fixtures, and virtual app clock.
 type AppAdapter interface {

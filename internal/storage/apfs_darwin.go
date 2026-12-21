@@ -13,7 +13,7 @@ type apfsDriver struct{ copyDriver }
 
 // NewDriver clones with clonefile(2). It needs no cgo, so release builds,
 // which are made with CGO_ENABLED=0, get APFS clones too.
-func NewDriver() Driver         { return apfsDriver{copyDriver{clone: cloneFile}} }
+func NewDriver() Driver         { return apfsDriver{copyDriver{clone: cloneFile, method: MethodAPFSClone}} }
 func (apfsDriver) Name() string { return "apfs" }
 func (apfsDriver) SupportsCoW(path string) bool {
 	var fs syscall.Statfs_t

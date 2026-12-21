@@ -238,13 +238,15 @@ func flag(_ args: [String], _ name: String) -> String? {
 func serve(_ args: [String]) throws -> Never {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
-    var listeners: [Int32] = []
+    var listeners: [(fd: Int32, peerAllowed: ((Int32) -> Bool)?)] = []
     let vsock = UInt32(flag(args, "--vsock-port") ?? "7733") ?? 7733
-    if vsock > 0 { listeners.append(try vsockListener(port: vsock)) }
-    if let tcp = flag(args, "--tcp"), let port = UInt16(tcp) { listeners.append(try tcpListener(port: port)) }
+    if vsock > 0 { listeners.append((try vsockListener(port: vsock), nil)) }
+    if let tcp = flag(args, "--tcp"), let port = UInt16(tcp) {
+        listeners.append((try tcpListener(port: port), tcpPeerAllowed))
+    }
     guard !listeners.isEmpty else { throw HTTPError(400, "no listener: give --vsock-port or --tcp") }
     let server = HTTPServer(streamedPaths: ["/deploy"]) { try route($0) }
-    listeners.forEach(server.serve)
+    listeners.forEach { server.serve(listener: $0.fd, peerAllowed: $0.peerAllowed) }
     Events.shared.watch()
     log("clivm-macos-helper \(helperVersion) serving (vsock \(vsock), accessibility \(AXIsProcessTrusted()), screen recording \(CGPreflightScreenCaptureAccess()))")
     app.run()

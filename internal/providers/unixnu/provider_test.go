@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -397,8 +398,12 @@ func TestEightConcurrentMacOS(t *testing.T) {
 			t.Fatal("SystemOS not shared")
 		}
 		absent(t, filepath.Join(h.WorkDir, "systemos.img"))
-		if p.cfg.Storage.SupportsCoW(spec.TemplateDir) && (h.Metadata["data_clone"] != string(storage.MethodAPFSClone) || h.Metadata["boot_clone"] != string(storage.MethodAPFSClone)) {
-			t.Fatal("expected real APFS clones", h.Metadata)
+		cowMethod := string(storage.MethodAPFSClone)
+		if runtime.GOOS == "linux" {
+			cowMethod = string(storage.MethodReflink)
+		}
+		if p.cfg.Storage.SupportsCoW(spec.TemplateDir) && (h.Metadata["data_clone"] != cowMethod || h.Metadata["boot_clone"] != cowMethod) {
+			t.Fatal("expected real CoW clones", h.Metadata)
 		}
 		for _, name := range []string{"data-store.img", "boot.img"} {
 			path := filepath.Join(h.WorkDir, name)

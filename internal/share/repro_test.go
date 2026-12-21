@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"image"
+	"image/color"
 	"image/jpeg"
 	"image/png"
 	"io"
@@ -228,5 +229,58 @@ func TestReproUsesFrameScale(t *testing.T) {
 	steps := f.RecordedSteps("s1")
 	if len(steps) != 1 || steps[0].Action.Target != (p.Selector{Role: "button", Name: "Submit", TestID: "btn_submit"}) || steps[0].Action.From != nil {
 		t.Fatalf("%+v", steps)
+	}
+}
+
+func TestPreviewJPEGScaling(t *testing.T) {
+	src := image.NewRGBA(image.Rect(0, 0, 1000, 400))
+	for y := range 400 {
+		for x := range 1000 {
+			src.SetRGBA(x, y, color.RGBA{R: uint8(x), G: uint8(y), B: uint8(x ^ y), A: 0xff})
+		}
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, 900, 360))
+	scaleNearest(dst, src, src.Bounds(), 900, 360)
+	for y := range 360 {
+		for x := range 900 {
+			want := src.RGBAAt(x*1000/900, y*400/360)
+			if got := dst.RGBAAt(x, y); got != want {
+				t.Fatalf("pixel %d,%d = %v, want %v", x, y, got, want)
+			}
+		}
+	}
+	nrgba := image.NewNRGBA(image.Rect(10, 20, 1010, 420))
+	for i := range nrgba.Pix {
+		nrgba.Pix[i] = uint8(i * 31)
+	}
+	dst = image.NewRGBA(image.Rect(0, 0, 900, 360))
+	b := nrgba.Bounds()
+	scaleNearest(dst, nrgba, b, 900, 360)
+	for _, p := range [][2]int{{0, 0}, {450, 180}, {899, 359}} {
+		sx, sy := b.Min.X+p[0]*b.Dx()/900, b.Min.Y+p[1]*b.Dy()/360
+		want := color.RGBAModel.Convert(nrgba.At(sx, sy)).(color.RGBA)
+		if got := dst.RGBAAt(p[0], p[1]); got != want {
+			t.Fatalf("NRGBA pixel %v = %v, want %v", p, got, want)
+		}
+	}
+	for _, tc := range []struct {
+		format string
+		encode func(*bytes.Buffer) error
+	}{
+		{"png", func(buf *bytes.Buffer) error { return png.Encode(buf, src) }},
+		{"jpeg", func(buf *bytes.Buffer) error { return jpeg.Encode(buf, src, &jpeg.Options{Quality: 80}) }},
+	} {
+		var buf bytes.Buffer
+		if err := tc.encode(&buf); err != nil {
+			t.Fatal(err)
+		}
+		out := previewJPEG(&p.FramePacket{Format: tc.format, Width: 1000, Height: 400, Data: buf.Bytes()})
+		if out == nil {
+			t.Fatalf("%s preview is nil", tc.format)
+		}
+		cfg, err := jpeg.DecodeConfig(bytes.NewReader(out))
+		if err != nil || cfg.Width != 900 || cfg.Height != 360 {
+			t.Fatalf("%s preview %dx%d: %v", tc.format, cfg.Width, cfg.Height, err)
+		}
 	}
 }

@@ -55,6 +55,7 @@ type Adapter struct {
 	deployMu                   sync.Mutex
 	installed                  hotdeploy.ArtifactCache
 	AutoInject                 bool
+	bridgeMu                   sync.Mutex
 	bridgePort                 string
 }
 
@@ -211,6 +212,8 @@ func (a *Adapter) DeployApp(ctx context.Context, path string, mode p.DeployMode)
 // ForwardAppBridge connects an opted-in debug app to a per-emulator
 // loopback port. The provider owns this forward until teardown.
 func (a *Adapter) ForwardAppBridge(ctx context.Context) (string, error) {
+	a.bridgeMu.Lock()
+	defer a.bridgeMu.Unlock()
 	if !a.AutoInject || !packageName.MatchString(a.Package) {
 		return "", errors.New("debug bridge requires an opted-in package")
 	}
@@ -232,6 +235,8 @@ func (a *Adapter) ForwardAppBridge(ctx context.Context) (string, error) {
 }
 
 func (a *Adapter) CloseAppBridge(ctx context.Context) error {
+	a.bridgeMu.Lock()
+	defer a.bridgeMu.Unlock()
 	if a.bridgePort == "" {
 		return nil
 	}
