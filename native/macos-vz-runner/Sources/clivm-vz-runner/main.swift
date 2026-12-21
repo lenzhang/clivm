@@ -357,12 +357,22 @@ final class Controller {
             switch request.command {
             case "status": break
             case "pause": try await vm.pause()
-            case "resume": try await vm.resume()
+            case "resume":
+                // A failed save resumes the VM itself, so a cleanup resume
+                // may find it already running.
+                if vm.state == .paused { try await vm.resume() }
             case "save-state":
                 guard let path = request.path, !path.isEmpty else { throw Failure("Missing state path") }
-                if vm.state == .running { try await vm.pause() }
+                let pausedHere = vm.state == .running
+                if pausedHere { try await vm.pause() }
                 guard vm.state == .paused else { throw Failure("VM must be paused") }
-                try await vm.saveMachineStateTo(url: URL(fileURLWithPath: path))
+                do {
+                    try await vm.saveMachineStateTo(url: URL(fileURLWithPath: path))
+                } catch {
+                    // Do not leave the VM paused when its state was not saved.
+                    if pausedHere { try? await vm.resume() }
+                    throw error
+                }
             case "request-stop":
                 try vm.requestStop()
             case "stop":

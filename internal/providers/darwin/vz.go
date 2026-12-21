@@ -534,16 +534,37 @@ func (r *VZProvider) SaveSnapshot(ctx context.Context, id, dir string, _ provide
 		return out, errors.New("missing macOS VM or clone hook")
 	}
 	if saver, ok := r.Runner.(VZSnapshotRunner); ok && v.running {
+		// The runner pauses the VM before saving. Register the resume before
+		// the attempt so a failed or timed-out save cannot leave it paused.
+		if pauser, ok := r.Runner.(VZPauser); ok {
+			defer func() {
+				if resumeErr := resumeSaved(ctx, pauser, id, 30*time.Second); resumeErr != nil {
+					err = errors.Join(err, resumeErr)
+				}
+			}()
+		}
 		if err := saver.SaveSnapshot(ctx, id, filepath.Join(dir, "state.vzvmsave")); err != nil {
 			return out, err
 		}
-		if pauser, ok := r.Runner.(VZPauser); ok {
-			defer func() {
-				resume, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-				defer cancel()
-				err = errors.Join(err, pauser.Resume(resume, id))
-			}()
-		}
 	}
 	return out, r.Clone(ctx, filepath.Join(v.dir, "bundle"), filepath.Join(dir, "bundle"))
+}
+
+// resumeSaved resumes a VM after a save attempt. A save the host stopped
+// waiting for can still be running inside the runner, which answers other
+// commands with "VM busy"; retry until the save ends or wait expires.
+func resumeSaved(ctx context.Context, pauser VZPauser, id string, wait time.Duration) error {
+	resume, cancel := context.WithTimeout(context.WithoutCancel(ctx), wait)
+	defer cancel()
+	for {
+		err := pauser.Resume(resume, id)
+		if err == nil || resume.Err() != nil || !strings.Contains(err.Error(), "VM busy") {
+			return err
+		}
+		select {
+		case <-resume.Done():
+			return err
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
 }

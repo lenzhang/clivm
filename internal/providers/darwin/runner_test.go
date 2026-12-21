@@ -153,6 +153,12 @@ func fakeRunnerMain(mode string) {
 		reply := map[string]any{"ok": true}
 		switch req.Command {
 		case "save-state":
+			if mode == "savefail" {
+				state = "paused"
+				reply["ok"] = false
+				reply["error"] = "save failed"
+				break
+			}
 			os.WriteFile(req.Path, []byte("state"), 0600)
 			state = "paused"
 		case "resume":
@@ -322,6 +328,27 @@ func TestProcessRunnerSnapshot(t *testing.T) {
 	_, err = runner.StartWithOptions(ctx, "r3", filepath.Join(dir, "bundle"), VZStartOptions{RestoreStatePath: filepath.Join(dir, "state.vzvmsave")})
 	if err == nil || !strings.Contains(err.Error(), "invalid argument") || !strings.Contains(err.Error(), "one copy of it at a time") {
 		t.Fatal(err)
+	}
+}
+
+func TestProcessRunnerSnapshotSaveFailureResumes(t *testing.T) {
+	runner := fakeProcessRunner(t, "savefail")
+	vz := fakeVZ(runner)
+	template := fakeBundle(t)
+	ctx := t.Context()
+	if _, err := vz.Create(ctx, providers.InstanceSpec{InstanceID: "s", TemplateDir: template, WorkDir: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := vz.Start(ctx, "s"); err != nil {
+		t.Fatal(err)
+	}
+	defer vz.Destroy(context.WithoutCancel(ctx), "s")
+	if _, err := vz.SaveSnapshot(ctx, "s", t.TempDir(), providers.SnapshotSaveOptions{}); err == nil || !strings.Contains(err.Error(), "save failed") {
+		t.Fatal(err)
+	}
+	status, err := runner.Status(ctx, "s")
+	if err != nil || status.State != "running" {
+		t.Fatal("the VM stayed paused after a failed snapshot", status, err)
 	}
 }
 
