@@ -178,22 +178,21 @@ func buildTieredRegistry(shareMgr *share.Manager, cfg unixnu.Config, tiers stora
 	// 2. Android Emulator (android-avd, strictly emulator-<port> only)
 	if avd := host.AndroidAVD; avd != "" {
 		var portMu sync.Mutex
-		nextPort := 5554
+		basePort := 5554
 		if raw := os.Getenv("CLIVM_ANDROID_BASE_PORT"); raw != "" {
 			if parsed, err := strconv.Atoi(raw); err == nil && parsed >= 5554 {
-				nextPort = parsed
+				basePort = parsed
 			}
 		}
+		ports := androidprov.NewPortPool(basePort)
 		byInstance := make(map[string]*androidprov.Provider)
 		reg.Register(
 			func() providers.RuntimeProvider {
-				portMu.Lock()
-				port := nextPort
-				nextPort += 2
-				portMu.Unlock()
-				// NewProvider reads CLIVM_ANDROID_SNAPSHOT. Its adapter reads
+				// Construction has no side effects: ports are assigned in
+				// Create and recycled in Destroy. NewProviderWithPorts reads
+				// CLIVM_ANDROID_SNAPSHOT; its adapter reads
 				// CLIVM_ANDROID_FASTUI_JAR and connects lazily after boot.
-				ap := androidprov.NewProvider(avd, port)
+				ap := androidprov.NewProviderWithPorts(avd, ports)
 				tracked := &trackedAndroidProvider{Provider: ap, mu: &portMu, index: byInstance}
 				return tieredProvider{tracked, tiers.EphemeralRoot, ""}
 			},

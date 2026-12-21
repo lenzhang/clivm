@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,7 +56,10 @@ type Provider struct {
 	mu        sync.Mutex
 	name      string
 	port      int
-	id        string
+	// ports assigns a console port in Create and takes it back in Destroy.
+	// A nil pool keeps the fixed port from NewProvider.
+	ports *PortPool
+	id    string
 	// dir holds this instance's emulator.log. Destroy removes it.
 	dir     string
 	adapter *device.Adapter
@@ -65,12 +69,87 @@ type Provider struct {
 var _ providers.RuntimeProvider = (*Provider)(nil)
 
 func NewProvider(name string, port int) *Provider {
-	r := &Provider{name: name, port: port, Snapshot: os.Getenv("CLIVM_ANDROID_SNAPSHOT"), GPU: strings.TrimSpace(os.Getenv("CLIVM_ANDROID_GPU")), readyWait: 180 * time.Second}
+	return newProvider(name, port, nil)
+}
+
+// NewProviderWithPorts creates a provider whose console port is chosen when
+// an instance is created and recycled when it is destroyed. Construction
+// itself has no side effects, so provider selection can probe it freely.
+func NewProviderWithPorts(name string, ports *PortPool) *Provider {
+	return newProvider(name, 0, ports)
+}
+
+func newProvider(name string, port int, ports *PortPool) *Provider {
+	r := &Provider{name: name, port: port, ports: ports, Snapshot: os.Getenv("CLIVM_ANDROID_SNAPSHOT"), GPU: strings.TrimSpace(os.Getenv("CLIVM_ANDROID_GPU")), readyWait: 180 * time.Second}
 	var err error
 	if r.ExtraArgs, err = providers.SplitArgs(os.Getenv("CLIVM_ANDROID_EMULATOR_ARGS")); err != nil {
 		r.envErr = fmt.Errorf("CLIVM_ANDROID_EMULATOR_ARGS: %w", err)
 	}
 	return r
+}
+
+// PortPool hands out even Android emulator console ports in 5554..5682 and
+// takes them back when an instance ends. Each instance also uses port+1 for
+// adb, so both ports must be free on loopback.
+type PortPool struct {
+	mu    sync.Mutex
+	base  int
+	used  map[int]bool
+	check func(port int) bool
+}
+
+func NewPortPool(base int) *PortPool {
+	if base < 5554 || base > 5682 {
+		base = 5554
+	}
+	if base%2 != 0 {
+		base++
+	}
+	return &PortPool{base: base, check: portAvailable}
+}
+
+func portAvailable(port int) bool {
+	for _, candidate := range []int{port, port + 1} {
+		ln, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", candidate))
+		if err != nil {
+			return false
+		}
+		ln.Close()
+	}
+	return true
+}
+
+func (p *PortPool) acquire() (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for port := p.base; port <= 5682; port += 2 {
+		if p.used[port] {
+			continue
+		}
+		if p.check != nil && !p.check(port) {
+			continue
+		}
+		if p.used == nil {
+			p.used = make(map[int]bool)
+		}
+		p.used[port] = true
+		return port, nil
+	}
+	return 0, errors.New("no free Android emulator console port in 5554..5682")
+}
+
+func (p *PortPool) release(port int) {
+	p.mu.Lock()
+	delete(p.used, port)
+	p.mu.Unlock()
+}
+
+// releasePortLocked returns a pooled port. Hold r.mu.
+func (r *Provider) releasePortLocked() {
+	if r.ports != nil && r.port != 0 {
+		r.ports.release(r.port)
+		r.port = 0
+	}
 }
 
 func (r *Provider) emulatorArgs() ([]string, error) {
@@ -96,6 +175,19 @@ func (r *Provider) Create(ctx context.Context, s providers.InstanceSpec) (*provi
 	if r.id != "" || s.InstanceID == "" {
 		return nil, errors.New("missing ID or AVD already allocated")
 	}
+	if r.ports != nil {
+		port, err := r.ports.acquire()
+		if err != nil {
+			return nil, err
+		}
+		r.port = port
+	}
+	created := false
+	defer func() {
+		if !created {
+			r.releasePortLocked()
+		}
+	}()
 	if _, err := r.emulatorArgs(); err != nil {
 		return nil, err
 	}
@@ -126,6 +218,7 @@ func (r *Provider) Create(ctx context.Context, s providers.InstanceSpec) (*provi
 	r.id, r.dir = s.InstanceID, dir
 	a.AutoInject = s.Recipe.AutoInject
 	r.adapter = a
+	created = true
 	return &providers.InstanceHandle{InstanceID: r.id, Target: p.TargetAndroid, ProviderName: r.Name(), Execution: r.ExecutionKind(), ControlEndpoint: serial, WorkDir: dir}, nil
 }
 
@@ -378,6 +471,7 @@ func (r *Provider) Destroy(ctx context.Context, id string) error {
 	r.id, r.dir = "", ""
 	r.emu = nil
 	r.adapter = nil
+	r.releasePortLocked()
 	return err
 }
 

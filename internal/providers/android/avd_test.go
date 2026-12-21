@@ -11,6 +11,66 @@ import (
 	"clivm/internal/providers"
 )
 
+func TestPortPoolRecyclesAndSkipsBusyPorts(t *testing.T) {
+	pool := NewPortPool(5680)
+	pool.check = func(int) bool { return true }
+	first, err := pool.acquire()
+	if err != nil || first != 5680 {
+		t.Fatal(first, err)
+	}
+	second, err := pool.acquire()
+	if err != nil || second != 5682 {
+		t.Fatal(second, err)
+	}
+	if port, err := pool.acquire(); err == nil {
+		t.Fatalf("exhausted pool gave port %d", port)
+	}
+	pool.release(first)
+	if again, err := pool.acquire(); err != nil || again != first {
+		t.Fatal(again, err)
+	}
+	pool.release(first)
+	pool.release(second)
+
+	busy := NewPortPool(5680)
+	busy.check = func(port int) bool { return port != 5680 }
+	if port, err := busy.acquire(); err != nil || port != 5682 {
+		t.Fatal(port, err)
+	}
+}
+
+func TestProviderWithPortPool(t *testing.T) {
+	pool := NewPortPool(5680)
+	pool.check = func(int) bool { return true }
+	ctx := t.Context()
+	r := NewProviderWithPorts("Pixel", pool)
+	h, err := r.Create(ctx, providers.InstanceSpec{InstanceID: "one", WorkDir: t.TempDir()})
+	if err != nil || h.ControlEndpoint != "emulator-5680" {
+		t.Fatal(h, err)
+	}
+	if err = r.Destroy(ctx, "one"); err != nil {
+		t.Fatal(err)
+	}
+	// The released port is the next one handed out.
+	fork := NewProviderWithPorts("Pixel", pool)
+	h, err = fork.Create(ctx, providers.InstanceSpec{InstanceID: "two", WorkDir: t.TempDir()})
+	if err != nil || h.ControlEndpoint != "emulator-5680" {
+		t.Fatal(h, err)
+	}
+	if err = fork.Destroy(ctx, "two"); err != nil {
+		t.Fatal(err)
+	}
+	// A failed Create also returns its port.
+	bad := NewProviderWithPorts("Pixel", pool)
+	if _, err = bad.Create(ctx, providers.InstanceSpec{InstanceID: "bad", CheckpointPath: t.TempDir(), WorkDir: t.TempDir()}); err == nil {
+		t.Fatal("created without snapshot metadata")
+	}
+	next, err := pool.acquire()
+	if err != nil || next != 5680 {
+		t.Fatal(next, err)
+	}
+}
+
 func TestHeadless(t *testing.T) {
 	args, err := EmulatorArgs("Pixel_9", 5554)
 	if err != nil || strings.Join(args, " ") != "-avd Pixel_9 -no-window -no-audio -no-snapshot -gpu swiftshader_indirect -no-boot-anim -port 5554" {
