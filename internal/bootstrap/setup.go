@@ -19,6 +19,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"clivm/internal/protocol"
 	"clivm/internal/providers/harmony"
@@ -295,12 +296,21 @@ func (r *SetupReport) archive(ctx context.Context, download bool, root, local, r
 	if r.DryRun {
 		return dest, nil
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, remote, nil)
+	// Cancel a transfer that stalls without progress. Large SDK archives can
+	// take minutes on a slow link, so bound inactivity rather than total time.
+	downloadCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	timer := time.AfterFunc(downloadIdle, cancel)
+	defer timer.Stop()
+	req, err := http.NewRequestWithContext(downloadCtx, http.MethodGet, remote, nil)
 	if err != nil {
 		return "", err
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
+		if ctx.Err() == nil && downloadCtx.Err() != nil {
+			return "", fmt.Errorf("download %s stalled for %s", remote, downloadIdle)
+		}
 		return "", err
 	}
 	defer resp.Body.Close()
@@ -315,11 +325,35 @@ func (r *SetupReport) archive(ctx context.Context, download bool, root, local, r
 		return "", err
 	}
 	defer os.Remove(tmp.Name())
-	_, err = io.Copy(tmp, resp.Body)
+	body := &progressReader{r: resp.Body, progress: func() { timer.Reset(downloadIdle) }}
+	n, err := io.Copy(tmp, io.LimitReader(body, maxArchiveDownload+1))
+	if err == nil && n > maxArchiveDownload {
+		err = fmt.Errorf("download %s exceeds %d bytes", remote, maxArchiveDownload)
+	}
+	if err != nil && ctx.Err() == nil && downloadCtx.Err() != nil {
+		err = fmt.Errorf("download %s stalled for %s", remote, downloadIdle)
+	}
 	if err = errors.Join(err, tmp.Close()); err != nil {
 		return "", err
 	}
 	return dest, os.Rename(tmp.Name(), dest)
+}
+
+const maxArchiveDownload = 8 << 30
+
+var downloadIdle = 60 * time.Second
+
+type progressReader struct {
+	r        io.Reader
+	progress func()
+}
+
+func (p *progressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	if n > 0 || err == nil {
+		p.progress()
+	}
+	return n, err
 }
 
 type contextReader struct {
