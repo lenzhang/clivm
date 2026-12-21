@@ -8,11 +8,14 @@ import UniformTypeIdentifiers
 func wait<T>(_ timeout: TimeInterval = 10, _ work: @escaping () async throws -> T) throws -> T {
     let done = DispatchSemaphore(value: 0)
     var result: Result<T, Error> = .failure(HTTPError(504, "timed out"))
-    Task {
+    let task = Task {
         do { result = .success(try await work()) } catch { result = .failure(error) }
         done.signal()
     }
-    guard done.wait(timeout: .now() + timeout) == .success else { throw HTTPError(504, "timed out after \(Int(timeout)) s") }
+    guard done.wait(timeout: .now() + timeout) == .success else {
+        task.cancel()
+        throw HTTPError(504, "timed out after \(Int(timeout)) s")
+    }
     return try result.get()
 }
 

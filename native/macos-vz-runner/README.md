@@ -5,7 +5,8 @@ with no window. clivmd starts one runner process for each macOS session.
 `clivm template prepare --target macos` uses it to install macOS and
 prepare the template.
 
-Build it on Apple silicon with Xcode 16 or later. Sign it with the
+Build it on Apple silicon with Xcode 27 (the macOS 27 SDK). Some APIs are
+guarded for macOS 27, but the SDK declarations are required to compile. Sign it with the
 virtualization entitlement, or no VM starts. `clivm setup --target macos`
 builds and signs it, then installs it next to `clivmd` and in `~/.clivm/bin`.
 Setup rebuilds it when its sources change.
@@ -84,7 +85,7 @@ and an optional `error`.
 | --- | --- |
 | `{"command":"status"}` | Report the state and MAC address |
 | `{"command":"pause"}` / `{"command":"resume"}` | Pause or resume the VM |
-| `{"command":"save-state","path":"s.vzvmsave"}` | Pause the VM and save it. The VM stays paused |
+| `{"command":"save-state","path":"s.vzvmsave"}` | Pause the VM and save it. The VM stays paused on success and resumes when saving fails |
 | `{"command":"request-stop"}` | Ask the guest to shut down |
 | `{"command":"stop"}` | Stop the VM at once |
 

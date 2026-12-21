@@ -315,10 +315,17 @@ func querySQLite(_ body: SQLBody) throws -> [[String: Any]] {
 /// App launches, exits and crash reports, for the host to drain.
 final class Events {
     static let shared = Events()
+    private struct Report {
+        let modified: Date
+        let bundleID: String
+        let appName: String
+        let bugType: String
+        var emitted: Bool
+    }
     private let lock = NSLock()
     private var items: [(UInt64, [String: Any])] = []
     private var seq: UInt64 = 0
-    private var seen = Set<String>()
+    private var seen: [String: Report] = [:]
     private let started = Date()
 
     func add(_ category: String, _ summary: String, severity: String = "info", fields: [String: String] = [:]) {
@@ -358,17 +365,33 @@ final class Events {
         let id = AppState.shared.appID
         guard !id.isEmpty, let files = try? FileManager.default.contentsOfDirectory(
             at: dir, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
-        for file in files where file.pathExtension == "ips" && !seen.contains(file.lastPathComponent) {
+        for file in files where file.pathExtension == "ips" {
+            let name = file.lastPathComponent
             guard let modified = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-                  modified > started, let handle = try? FileHandle(forReadingFrom: file) else { continue }
+                  modified > started else { continue }
+            if let known = seen[name], known.modified == modified {
+                if known.bundleID == id && !known.emitted {
+                    seen[name]?.emitted = true
+                    add("crash", "\(known.appName) crashed", severity: "error",
+                        fields: ["report": file.path, "bug_type": known.bugType])
+                }
+                continue
+            }
+            guard let handle = try? FileHandle(forReadingFrom: file) else { continue }
             let head = (try? handle.read(upToCount: 4096)) ?? Data()
             try? handle.close()
             guard let line = head.split(separator: 10).first,
-                  let header = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
-                  header["bundleID"] as? String == id else { continue }
-            seen.insert(file.lastPathComponent)
-            add("crash", "\(header["app_name"] as? String ?? id) crashed", severity: "error",
-                fields: ["report": file.path, "bug_type": "\(header["bug_type"] ?? "")"])
+                  let header = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any] else { continue }
+            let report = Report(modified: modified,
+                                bundleID: header["bundleID"] as? String ?? "",
+                                appName: header["app_name"] as? String ?? id,
+                                bugType: "\(header["bug_type"] ?? "")",
+                                emitted: header["bundleID"] as? String == id)
+            seen[name] = report
+            if report.emitted {
+                add("crash", "\(report.appName) crashed", severity: "error",
+                    fields: ["report": file.path, "bug_type": report.bugType])
+            }
         }
     }
 }

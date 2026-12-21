@@ -21,7 +21,7 @@ macos` installs it in a template. Do not install it by hand.
 | --- | --- |
 | Helper | `/usr/local/bin/clivm-macos-helper` |
 | Agent in the user's session: `serve --vsock-port 7733` | `/Library/LaunchAgents/com.clivm.macos-helper.plist` |
-| Root daemon that sets the clock and renews DHCP leases for the agent | `/Library/LaunchDaemons/com.clivm.privileged.plist` |
+| Root daemon that sets the clock and can renew the guest's DHCP lease for the agent | `/Library/LaunchDaemons/com.clivm.privileged.plist` |
 
 Prepare grants the helper's path Accessibility, PostEvent, ScreenCapture
 and file access in the guest's TCC databases while the guest is powered
@@ -36,7 +36,8 @@ clivm-macos-helper serve --vsock-port 7733 [--tcp 7733]
 ```
 
 `--tcp` also listens on TCP, for guests reached through QEMU port
-forwarding, such as UniXNU.
+forwarding, such as UniXNU. It accepts loopback and private IPv4 peers
+(including QEMU's 10.0.2.2 gateway) and rejects other addresses.
 
 ## Routes
 
@@ -49,7 +50,7 @@ or a session not on the console.
 | `GET /version` | Version, protocol (4), permissions, console and lock state, backing scale |
 | `GET /clock` | `{"unix_ms": N}`. The host reads it three times and keeps the shortest round trip to measure the skew |
 | `POST /clock` | `{"offset_ms": N}` shifts the clock by N ms, which the host measured. Protocol 3 |
-| `POST /barrier` | `{"host_unix_ms": N, "canary": "guest", "clock": "host"}`. Checks the canary in a capture, clears system prompts, renews the DHCP lease and reports `channel_ok`, `network_reset_ok`, `graphics_canary_ok`, `cleared_prompts` and `failure_reason`. With `"clock": "host"` it leaves the clock to `POST /clock`; without it, it sets the clock from `host_unix_ms`, which counts the request's wait in a busy guest as skew |
+| `POST /barrier` | `{"host_unix_ms": N, "canary": "guest", "clock": "host"}`. Checks the canary in a capture, clears system prompts, checks that a primary network interface is present and reports `channel_ok`, `network_reset_ok`, `graphics_canary_ok`, `cleared_prompts` and `failure_reason`. It does not renew the DHCP lease. With `"clock": "host"` it leaves the clock to `POST /clock`; without it, it sets the clock from `host_unix_ms`, which counts the request's wait in a busy guest as skew |
 | `POST /prompts/clear` | Answers the system dialogs and dismisses the screen capture notices that name this helper, and closes notification banners. Reports what it cleared |
 | `POST /canary` | `{"color": "RRGGBB"}` shows a 64 pt square, `{"color": "hide"}` hides it |
 | `GET /frame?epoch=N` | The screen as a FramePacket of PNG, in pixels. With `raw=1` the body is the PNG itself, and the epoch, size, scale and capture time are in `X-Clivm-*` headers. Protocol 4 |
@@ -85,4 +86,5 @@ cores, against 35 ms for ImageIO. The headers `X-Clivm-Wait-Ms`,
 
 `clivm-macos-helper privileged --socket PATH --uid UID` is the root
 daemon. It takes JSON lines from that user only: `{"op":"clock","offset_ms":N}`
-and `{"op":"renew"}`.
+and `{"op":"renew"}`. Nothing calls `renew` automatically today; it runs
+`ipconfig set <interface> DHCP`.
