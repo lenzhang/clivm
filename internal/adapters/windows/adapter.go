@@ -362,11 +362,14 @@ func (a *WindowsAdapter) DrainOSEvents(ctx context.Context, epoch, since uint64)
 		return nil, since, err
 	}
 	var events []protocol.ObservedEvent
+	next := since
 	for _, d := range dumps {
 		if d.Cursor <= since {
 			continue
 		}
-		since = d.Cursor
+		if d.Cursor > next {
+			next = d.Cursor
+		}
 		events = append(events, protocol.ObservedEvent{
 			Seq:         d.Cursor,
 			Epoch:       epoch,
@@ -378,5 +381,5 @@ func (a *WindowsAdapter) DrainOSEvents(ctx context.Context, epoch, since uint64)
 			EvidenceRef: d.Path,
 		})
 	}
-	return events, since, nil
+	return events, next, nil
 }
