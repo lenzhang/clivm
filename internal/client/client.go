@@ -73,6 +73,22 @@ func newClient(host, socket string, autostart bool) *Client {
 	return &Client{strings.TrimRight(host, "/"), &http.Client{Transport: tr, Timeout: 2 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
+// longRunning reports operations whose daemon work can outlast the default RPC
+// timeout. Snapshot routes, session creation, installs, resets and waits all
+// depend on guest boots, disk I/O or explicit wait budgets.
+func longRunning(method, route string) bool {
+	if strings.HasPrefix(route, p.RouteSnapshotByName) {
+		return true
+	}
+	switch route {
+	case p.SubSnapshot, p.SubDeploy, p.SubReset, p.SubAct, p.SubDo, p.SubWarm:
+		return true
+	case p.RouteSessions:
+		return method == http.MethodPost
+	}
+	return false
+}
+
 type HTTPError struct {
 	Status int
 	p.APIError
@@ -110,10 +126,11 @@ func call[T any](ctx context.Context, c *Client, method, sid, route string, in a
 		req.Header.Set("Content-Type", "application/json")
 	}
 	httpClient := c.http
-	// Disk hashing, conversion and transfer can span many minutes. Keep the
-	// caller's cancellation and deadline without the normal short RPC timeout.
-	up, isUp := in.(p.UpRequest)
-	if route == p.SubSnapshot || strings.HasPrefix(route, p.RouteSnapshotByName) || isUp && (up.Snapshot != "" || up.Recipe != nil && up.Recipe.Snapshot != "") {
+	// Booting a guest, installing, restoring, snapshotting and waiting on a
+	// condition can take longer than the normal RPC timeout. These calls keep
+	// the caller's cancellation and deadline (or the operation's own timeout)
+	// without the short HTTP client cap.
+	if longRunning(method, route) {
 		long := *c.http
 		long.Timeout = 0
 		httpClient = &long

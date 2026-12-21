@@ -10,9 +10,35 @@ import (
 	"os"
 	"reflect"
 	"testing"
+	"time"
 
 	p "clivm/internal/protocol"
 )
+
+func TestLongRunningCallsSpareRPCDeadline(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(80 * time.Millisecond)
+		w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	c := &Client{base: srv.URL, http: &http.Client{Timeout: 30 * time.Millisecond}}
+	ctx := context.Background()
+	for name, call := range map[string]func() error{
+		"up":     func() error { _, err := c.Up(ctx, p.UpRequest{}); return err },
+		"deploy": func() error { _, err := c.Deploy(ctx, "abc", p.DeployRequest{}); return err },
+		"reset":  func() error { _, err := c.Reset(ctx, "abc", p.ResetRequest{}); return err },
+		"act":    func() error { _, err := c.Act(ctx, "abc", p.ActionRequest{}); return err },
+		"do":     func() error { _, err := c.Do(ctx, "abc", p.BatchRequest{}); return err },
+		"warm":   func() error { _, err := c.SaveWarmSnapshot(ctx, "abc", p.WarmSnapshotRequest{}); return err },
+	} {
+		if err := call(); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := c.Events(ctx, "abc", 0); err == nil {
+		t.Fatal("events should keep the short RPC timeout")
+	}
+}
 
 func TestTCP(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
