@@ -46,7 +46,7 @@ func (f *fakeEmulator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/grpc")
 	if r.Header.Get("Authorization") != "Bearer sesame" || r.ProtoMajor != 2 {
 		w.Header().Set("Grpc-Status", "16")
-		w.Header().Set("Grpc-Message", "bad token")
+		w.Header().Set("Grpc-Message", "bad token: "+r.Header.Get("Authorization"))
 		return
 	}
 	body, _ := io.ReadAll(r.Body)
@@ -218,7 +218,8 @@ func TestLiveChannelEnds(t *testing.T) {
 }
 
 func TestLiveChannelToken(t *testing.T) {
-	if _, _, err := openFake(t, "wrong"); err == nil || !strings.Contains(err.Error(), "bad token") {
+	// The daemon logs this error, and the emulator puts the token into it.
+	if _, _, err := openFake(t, "wrong"); err == nil || !strings.Contains(err.Error(), "bad token") || strings.Contains(err.Error(), "wrong") {
 		t.Fatal(err)
 	}
 	if _, err := grpcToken([]string{t.TempDir()}, 5); err == nil {

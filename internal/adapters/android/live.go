@@ -161,7 +161,7 @@ func (l *liveEmulator) request(ctx context.Context, method string, msg []byte) (
 	if err != nil {
 		return nil, fmt.Errorf("emulator gRPC %s: %w", method, err)
 	}
-	if err := grpcStatus(method, res.Header); err != nil || res.StatusCode != http.StatusOK {
+	if err := l.grpcStatus(method, res.Header); err != nil || res.StatusCode != http.StatusOK {
 		res.Body.Close()
 		if err == nil {
 			err = fmt.Errorf("emulator gRPC %s: %s", method, res.Status)
@@ -171,9 +171,11 @@ func (l *liveEmulator) request(ctx context.Context, method string, msg []byte) (
 	return res, nil
 }
 
-func grpcStatus(method string, h http.Header) error {
+func (l *liveEmulator) grpcStatus(method string, h http.Header) error {
 	if code := h.Get("Grpc-Status"); code != "" && code != "0" {
-		return fmt.Errorf("emulator gRPC %s: status %s: %.200s", method, code, h.Get("Grpc-Message"))
+		// The emulator repeats a refused token, and this error gets logged.
+		msg := strings.ReplaceAll(h.Get("Grpc-Message"), l.token, "[token]")
+		return fmt.Errorf("emulator gRPC %s: status %s: %.200s", method, code, msg)
 	}
 	return nil
 }
@@ -188,7 +190,7 @@ func (l *liveEmulator) call(ctx context.Context, method string, msg []byte) erro
 	if _, err := io.Copy(io.Discard, io.LimitReader(res.Body, 1<<16)); err != nil {
 		return err
 	}
-	return grpcStatus(method, res.Trailer)
+	return l.grpcStatus(method, res.Trailer)
 }
 
 func (l *liveEmulator) start(ctx context.Context) error {
@@ -214,7 +216,7 @@ func (l *liveEmulator) start(ctx context.Context) error {
 		defer close(l.done)
 		defer res.Body.Close()
 		l.err = l.read(res.Body)
-		if err := grpcStatus("streamScreenshot", res.Trailer); err != nil {
+		if err := l.grpcStatus("streamScreenshot", res.Trailer); err != nil {
 			l.err = err
 		}
 	}()
