@@ -583,3 +583,33 @@ func TestProcWithoutApp(t *testing.T) {
 		}
 	})
 }
+
+func TestFaultLogLastFatalMessage(t *testing.T) {
+	native := "----[faultlog]----\nFaultType:CppCrash\nReason:SIGSEGV\n" +
+		"Pid:2629\nUid:20020216\n" +
+		"LastFatalMessage:cannot load com.huawei.hms.mapservice.kit/mapLibrary\n" +
+		"/data/log/faultlog/faultlogger/cppcrash-2629.txt\n"
+	plain := "----[faultlog]----\nFaultType:JsError\nName:Error\nErrorMessage:boom\n"
+	for _, tc := range []struct {
+		name, log, wantKind, wantModule, wantSummary, wantRef string
+	}{
+		{"names the missing package", native, "native", "com.huawei.hms.mapservice.kit", "cannot load com.huawei.hms.mapservice.kit/mapLibrary", "/data/log/faultlog/faultlogger/cppcrash-2629.txt"},
+		{"without a fatal message", plain, "ArkTS", "", "boom", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ev, ok := ParseFaultLog(tc.log)
+			if !ok {
+				t.Fatal("ParseFaultLog rejected the record")
+			}
+			if ev.Fields["kind"] != tc.wantKind || ev.Category != "crash" || ev.EvidenceRef != tc.wantRef {
+				t.Fatalf("kind=%q category=%q evidence=%q", ev.Fields["kind"], ev.Category, ev.EvidenceRef)
+			}
+			if ev.Fields["missingmodule"] != tc.wantModule {
+				t.Fatalf("missingmodule = %q, want %q", ev.Fields["missingmodule"], tc.wantModule)
+			}
+			if !strings.Contains(ev.Summary, tc.wantSummary) {
+				t.Fatalf("summary %q does not name %q", ev.Summary, tc.wantSummary)
+			}
+		})
+	}
+}
