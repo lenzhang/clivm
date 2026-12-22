@@ -133,6 +133,34 @@ func emulatorArchive(t *testing.T) []byte {
 	})
 }
 
+func TestInteractiveDaemonSetting(t *testing.T) {
+	host(t)
+	t.Setenv("CLIVM_HOST_CONFIG", "")
+	for _, on := range []bool{true, false} {
+		r, err := Setup(t.Context(), SetupOptions{InteractiveDaemon: &on})
+		if runtime.GOOS != "darwin" && on {
+			if err == nil {
+				t.Fatal("accepted without launchd")
+			}
+			continue
+		}
+		must(t, err)
+		// It must not set up the targets as a side effect.
+		if want := runtime.GOOS == "darwin"; r.Saved != want || want && len(r.Steps) != 1 {
+			t.Fatalf("%+v", r)
+		}
+		cfg, err := LoadHostConfig()
+		must(t, err)
+		if cfg != (HostConfig{InteractiveDaemon: on}) {
+			t.Fatalf("%+v", cfg)
+		}
+	}
+	low := DoctorReport{Priority: "low"}.String()
+	if normal := (DoctorReport{Priority: "normal"}).String(); !strings.Contains(low, "--interactive-daemon") || strings.Contains(normal, "priority") {
+		t.Fatal(low, normal)
+	}
+}
+
 func TestSetupAndDoctorOffline(t *testing.T) {
 	root := host(t)
 	ctx := t.Context()

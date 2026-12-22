@@ -30,6 +30,9 @@ type SetupOptions struct {
 	Dir, EmulatorURL, SDKURL, FromEmulatorZip, FromSDKArchive string
 	AVD                                                       string
 	DryRun, Force, Download                                   bool
+	// InteractiveDaemon changes who starts clivmd. With target all, Setup
+	// then does only that.
+	InteractiveDaemon *bool
 }
 
 type SetupReport struct {
@@ -88,11 +91,22 @@ func Setup(ctx context.Context, o SetupOptions) (SetupReport, error) {
 	}
 	original := cfg
 	selected := targets
+	if o.InteractiveDaemon != nil {
+		if *o.InteractiveDaemon && runtime.GOOS != "darwin" {
+			return r, errors.New("--interactive-daemon requires macOS")
+		}
+		cfg.InteractiveDaemon = *o.InteractiveDaemon
+		if o.Target == "all" {
+			selected = nil
+		}
+	}
 	if o.Target != "all" {
 		selected = []protocol.TargetOS{o.Target}
 		o.Download = true
 	}
-	r.buildShareEncoder(ctx)
+	if len(selected) > 0 {
+		r.buildShareEncoder(ctx)
+	}
 	var failures []error
 	for _, target := range selected {
 		if ctx.Err() != nil {

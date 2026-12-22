@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"time"
 )
@@ -88,6 +89,9 @@ func startDaemon(socket, logPath string) error {
 	bin, err := daemonBinary()
 	if err != nil {
 		return err
+	}
+	if UseLaunchd && runtime.GOOS == "darwin" {
+		return startWithLaunchd(bin, socket, logPath)
 	}
 	log, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {

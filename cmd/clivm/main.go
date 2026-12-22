@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -31,6 +32,7 @@ Session precedence is explicit ID or --session, CLIVM_SESSION, .clivm/current_se
   doctor [--target OS] [--json]
   setup [--target all|OS] [--download] [--avd NAME] [--dir PATH] [--dry-run] [--force]
       [--emulator-url URL --sdk-url URL | --from-emulator-zip PATH --from-sdk-archive PATH]
+  setup --interactive-daemon[=false]  (macOS: launchd starts clivmd, at normal priority)
   init [--dir PATH --overwrite]
   skill list | skill install (--all | --agent NAME) [--project | --global]
   template list [--dir DIR] | inspect PATH|NAME | pull SRC NAME [--dst DIR]
@@ -108,6 +110,9 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	switch name {
 	case "doctor", "setup", "init", "skill", "version", "--version", "-v", "upgrade", "update":
 	default:
+		if cfg, err := bootstrap.LoadHostConfig(); err == nil {
+			client.UseLaunchd = cfg.InteractiveDaemon
+		}
 		c.daemon = client.New()
 		if name != "up" && name != "ps" {
 			c.flags.StringVar(&c.session, "session", "", "session ID")
@@ -225,6 +230,11 @@ func (c *command) execute(name string) (any, error) {
 			f.StringVar(&opts.FromSDKArchive, "from-sdk-archive", "", "local SDK tar.gz")
 			f.BoolVar(&opts.DryRun, "dry-run", false, "show steps without downloads or writes")
 			f.BoolVar(&opts.Force, "force", false, "re-extract installed images and tools")
+			f.BoolFunc("interactive-daemon", "macOS: let launchd start clivmd, without the low priority of this terminal. macOS may ask again for access to external disks and the local network. =false starts it directly again", func(v string) error {
+				on, err := strconv.ParseBool(v)
+				opts.InteractiveDaemon = &on
+				return err
+			})
 		}
 		pos, err := c.parse()
 		if err != nil {

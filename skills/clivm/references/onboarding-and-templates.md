@@ -76,9 +76,10 @@ check it. The guest must sign in automatically to an administrator account.
 See the [QEMU provider README](https://github.com/lenzhang/clivm/blob/main/internal/providers/qemu/README.md#prepare-a-windows-template).
 `clivm doctor --target windows` warns about a missing NVRAM boot entry or a
 disk under 40 GiB and shows the display and disk bus. Use
-`CLIVM_QEMU_DISK_BUS=nvme` for an image without the viostor driver and
-`CLIVM_QEMU_DISPLAY=virtio-gpu-pci` with `CLIVM_QEMU_RESOLUTION=1920x1080`
-for an image with viogpudo. Restart clivmd after changing these variables.
+`CLIVM_QEMU_DISK_BUS=nvme` for an image without the viostor driver. A prepared
+template gets a virtio-gpu screen of 1280x800, and `CLIVM_QEMU_RESOLUTION=1920x1080`
+changes the size. Set `CLIVM_QEMU_DISPLAY=virtio-gpu-pci` for an image where
+you installed viogpudo yourself. Restart clivmd after changing these variables.
 If `clivm up` reports that the guest helper did not answer, open the
 screendump path in the error before retrying.
 

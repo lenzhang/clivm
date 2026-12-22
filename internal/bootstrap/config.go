@@ -19,6 +19,9 @@ type HostConfig struct {
 	WindowsTemplate  string `json:"windows_template_dir,omitempty"`
 	WindowsFirmware  string `json:"windows_firmware,omitempty"`
 	MacOSTemplate    string `json:"macos_template_dir,omitempty"`
+	// InteractiveDaemon has launchd start clivmd on macOS, free of the
+	// scheduling limit of the terminal it is started from.
+	InteractiveDaemon bool `json:"interactive_daemon,omitempty"`
 }
 
 func configPath() (string, error) {

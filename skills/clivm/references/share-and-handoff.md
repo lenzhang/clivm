@@ -47,3 +47,13 @@ P95 in milliseconds.
 - `video_pictures` stays 0 in a browser without WebCodecs. Browsers allow it
   only on HTTPS and `localhost` pages, so a plain `http://` LAN link gets JPEG,
   which needs several times the bandwidth. Use an HTTPS relay on slow links.
+- A guest that draws well gives close to 60 pictures per second while something
+  moves. If Windows or OpenHarmony stays near 30, run `clivm doctor` in the
+  terminal that started clivmd. `priority low` means that macOS limits that
+  terminal and everything started from it. Ask the user before you run
+  `clivm setup --interactive-daemon`, which has launchd start clivmd instead:
+  macOS may ask again for access to external disks and the local network.
+- Windows needs a template from the current `clivm template prepare` for 60
+  pictures per second. Older ones reach 20 to 45.
+- A still screen and a page in the background send nothing but heartbeats, so a
+  low picture count there is normal.
