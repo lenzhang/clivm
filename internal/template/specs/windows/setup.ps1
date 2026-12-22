@@ -126,6 +126,9 @@ New-NetFirewallRule -DisplayName $name -Direction Inbound -Action Allow -Profile
 Run sc.exe @('create', $name, 'binPath=', $exe, 'start=', 'auto', 'obj=', 'LocalSystem')
 Run sc.exe @('failure', $name, 'reset=', '86400', 'actions=', 'restart/2000/restart/2000/restart/10000')
 Run sc.exe @('start', $name)
+# At boot Windows gives a service 45 seconds to connect and never tries again.
+# On a busy host the helper takes longer and the guest stays unreachable.
+Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control' -Name ServicesPipeTimeout -Value 900000 -Type DWord
 
 Step 'Writing the Windows Boot Manager entry to UEFI NVRAM'
 & bcdedit.exe /set '{fwbootmgr}' displayorder '{bootmgr}' /addfirst | Out-Host

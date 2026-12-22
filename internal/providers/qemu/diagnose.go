@@ -164,7 +164,7 @@ func (p *WindowsHVFProvider) barrierFailure(i *instance, cause error, s probeSta
 	case refused(s.lastErr):
 		b.WriteString("\n  hint: the guest network is up but nothing listens on TCP 7733. Install ClivmWinHelper with provisioning/setup.ps1 (see native/win-helper/PROTOCOL.md) and sign in a console user")
 	default:
-		b.WriteString("\n  hint: the guest never accepted the connection. Check the screen: Windows may be stuck in the UEFI Shell or at INACCESSIBLE_BOOT_DEVICE (no viostor driver: set CLIVM_QEMU_DISK_BUS=nvme), or the guest firewall drops TCP 7733. If it is still starting, the host is busy: raise CLIVM_QEMU_BOOT_TIMEOUT")
+		b.WriteString("\n  hint: the guest never accepted the connection. Check the screen: Windows may be stuck in the UEFI Shell or at INACCESSIBLE_BOOT_DEVICE (no viostor driver: set CLIVM_QEMU_DISK_BUS=nvme), or the guest firewall drops TCP 7733. If it is still starting, the host is busy: raise CLIVM_QEMU_BOOT_TIMEOUT. If the desktop is up, the helper was too slow for the 45 seconds that Windows allows at boot: templates prepared by this version allow 15 minutes, so run clivm template prepare again")
 	}
 	if cause != nil {
 		return fmt.Errorf("%s: %w", b.String(), cause)

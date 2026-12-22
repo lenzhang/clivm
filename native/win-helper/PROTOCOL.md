@@ -47,6 +47,8 @@ unattended guest waits on that prompt.
 ```powershell
 sc.exe create ClivmWinHelper binPath= "C:\Clivm\ClivmWinHelper.exe" start= auto obj= LocalSystem
 sc.exe start ClivmWinHelper
+# Windows allows 45 seconds at boot and never retries, too little on a busy host.
+reg.exe add HKLM\SYSTEM\CurrentControlSet\Control /v ServicesPipeTimeout /t REG_DWORD /d 900000 /f
 New-NetFirewallRule -DisplayName ClivmWinHelper -Direction Inbound -Action Allow -Program C:\Clivm\ClivmWinHelper.exe -Protocol TCP -LocalPort 7733 -RemoteAddress 10.0.2.2
 ```
 

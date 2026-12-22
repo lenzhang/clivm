@@ -160,7 +160,7 @@ func TestRestoreBarrierDiagnostics(t *testing.T) {
 		hints []string
 	}{
 		{"refused", io.EOF, []string{"nothing listens on TCP 7733", "setup.ps1"}},
-		{"silent", os.ErrDeadlineExceeded, []string{"UEFI Shell", "CLIVM_QEMU_DISK_BUS=nvme", "CLIVM_QEMU_BOOT_TIMEOUT"}},
+		{"silent", os.ErrDeadlineExceeded, []string{"UEFI Shell", "CLIVM_QEMU_DISK_BUS=nvme", "CLIVM_QEMU_BOOT_TIMEOUT", "template prepare again"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, diag := barrierProvider(t, func(ctx context.Context, _ string) (int64, bool, error) {
