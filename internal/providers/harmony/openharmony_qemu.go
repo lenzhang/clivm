@@ -42,7 +42,7 @@ type OpenHarmonyQEMUProvider struct {
 	instances map[string]*ohosInstance
 	// How long the barrier retries a screen of a single color, e.g. while
 	// the launcher draws its first frame after boot. On a busy host that
-	// takes tens of seconds after the guest reports that it has booted.
+	// can take a minute after the guest reports that it has booted.
 	graphicsWait time.Duration
 }
 
@@ -80,7 +80,7 @@ func NewOpenHarmonyQEMUProvider(cfg OpenHarmonyQEMUConfig) *OpenHarmonyQEMUProvi
 	if cfg.BootTimeout == 0 {
 		cfg.BootTimeout = 3 * time.Minute
 	}
-	return &OpenHarmonyQEMUProvider{cfg: cfg, instances: make(map[string]*ohosInstance), graphicsWait: 45 * time.Second}
+	return &OpenHarmonyQEMUProvider{cfg: cfg, instances: make(map[string]*ohosInstance), graphicsWait: 90 * time.Second}
 }
 
 // validate rejects sizes and limits that QEMU or the guest cannot use.

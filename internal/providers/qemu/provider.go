@@ -116,7 +116,7 @@ func NewWindowsHVFProvider(cfg Config) *WindowsHVFProvider {
 			}
 		}
 	}
-	return &WindowsHVFProvider{cfg: cfg, instances: map[string]*instance{}, graphicsWait: 15 * time.Second, barrierWait: 90 * time.Second}
+	return &WindowsHVFProvider{cfg: cfg, instances: map[string]*instance{}, graphicsWait: 15 * time.Second, barrierWait: 3 * time.Minute}
 }
 
 func (p *WindowsHVFProvider) Name() string {
