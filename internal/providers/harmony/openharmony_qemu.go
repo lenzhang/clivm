@@ -41,7 +41,8 @@ type OpenHarmonyQEMUProvider struct {
 	mu        sync.Mutex
 	instances map[string]*ohosInstance
 	// How long the barrier retries a screen of a single color, e.g. while
-	// the launcher draws its first frame after boot.
+	// the launcher draws its first frame after boot. On a busy host that
+	// takes tens of seconds after the guest reports that it has booted.
 	graphicsWait time.Duration
 }
 
@@ -79,7 +80,7 @@ func NewOpenHarmonyQEMUProvider(cfg OpenHarmonyQEMUConfig) *OpenHarmonyQEMUProvi
 	if cfg.BootTimeout == 0 {
 		cfg.BootTimeout = 3 * time.Minute
 	}
-	return &OpenHarmonyQEMUProvider{cfg: cfg, instances: make(map[string]*ohosInstance), graphicsWait: 10 * time.Second}
+	return &OpenHarmonyQEMUProvider{cfg: cfg, instances: make(map[string]*ohosInstance), graphicsWait: 45 * time.Second}
 }
 
 // validate rejects sizes and limits that QEMU or the guest cannot use.
@@ -969,8 +970,14 @@ func (p *OpenHarmonyQEMUProvider) VerifyRestoreBarrier(ctx context.Context, id s
 		// A fresh param read traverses the loopback-only TCP guest forward.
 		r.NetworkResetOK = booted(ctx, h)
 		if r.NetworkResetOK {
+			start := time.Now()
 			err = p.graphicsCanary(ctx, id)
 			r.GraphicsCanaryOK = err == nil
+			if err == nil && time.Since(start) > time.Second {
+				// The guest drew its first picture only now, so the swipe
+				// above had no lock screen to land on.
+				p.keepAwake(ctx, h)
+			}
 		}
 	}
 	if err == nil && (!r.NetworkResetOK || !r.GraphicsCanaryOK) {
