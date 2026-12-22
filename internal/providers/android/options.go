@@ -3,14 +3,26 @@ package android
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 )
 
-// DefaultGPU renders in software, so it also works on hosts without a GPU
-// the emulator can use.
-const DefaultGPU = "swiftshader_indirect"
+// SoftwareGPU works on hosts without a GPU the emulator can use.
+const SoftwareGPU = "swiftshader_indirect"
+
+// DefaultGPU returns the renderer for a host system. Every Mac has a GPU that
+// the headless emulator can use. It draws about three times as many pictures
+// per second as software rendering, which also lets System UI time out during
+// the boot on a busy host. A saved snapshot loads only with the renderer that
+// saved it, so snapshots keep the software default they had.
+func DefaultGPU(goos, snapshot string) string {
+	if goos == "darwin" && snapshot == "" {
+		return "host"
+	}
+	return SoftwareGPU
+}
 
 // GPUModes lists the -gpu modes the emulator accepts. Emulator 37.4 takes
 // auto, host, software, lavapipe, swiftshader, swangle and guest, and still
@@ -26,8 +38,10 @@ type EmulatorOptions struct {
 	Snapshot string
 	// ReadOnly lets several emulators share one AVD.
 	ReadOnly bool
-	// GPU is the -gpu mode. Empty means DefaultGPU.
+	// GPU is the -gpu mode. Empty means DefaultGPU for this host.
 	GPU string
+	// GRPCPort serves the live screen on loopback, 0 for none.
+	GRPCPort int
 	// ExtraArgs follow the options CLIVM sets.
 	ExtraArgs []string
 }
@@ -53,6 +67,9 @@ var reservedOptions = map[string]string{
 	"qemu":                "passes options to QEMU, which can open a window or replace the managed ports",
 	"ui-only":             "would show a window",
 	"usb-passthrough":     "would reach physical USB devices",
+	"grpc":                "is set by CLIVM",
+	"grpc-use-token":      "is set by CLIVM",
+	"grpc-use-jwt":        "would replace the authentication CLIVM uses",
 }
 
 // ValidateEmulatorOptions checks a GPU mode and extra emulator options.
@@ -102,8 +119,12 @@ func EmulatorCommand(name string, port int, o EmulatorOptions) ([]string, error)
 	}
 	gpu := o.GPU
 	if gpu == "" {
-		gpu = DefaultGPU
+		gpu = DefaultGPU(runtime.GOOS, o.Snapshot)
 	}
 	args = append(args, "-gpu", gpu, "-no-boot-anim", "-port", strconv.Itoa(port))
+	if o.GRPCPort != 0 {
+		// Without -grpc-use-token, -grpc turns authentication off.
+		args = append(args, "-grpc", strconv.Itoa(o.GRPCPort), "-grpc-use-token")
+	}
 	return append(args, o.ExtraArgs...), nil
 }

@@ -44,7 +44,7 @@ func EmulatorArgsForInstance(name string, port int, snapshot string, readOnly bo
 
 type Provider struct {
 	Snapshot string
-	// GPU is the -gpu mode, DefaultGPU when empty (CLIVM_ANDROID_GPU).
+	// GPU is the -gpu mode (CLIVM_ANDROID_GPU). Empty means DefaultGPU.
 	GPU string
 	// ExtraArgs follow the emulator options CLIVM sets
 	// (CLIVM_ANDROID_EMULATOR_ARGS).
@@ -58,6 +58,7 @@ type Provider struct {
 	mu        sync.Mutex
 	name      string
 	port      int
+	grpcPort  int
 	// ports assigns a console port in Create and takes it back in Destroy.
 	// A nil pool keeps the fixed port from NewProvider.
 	ports *PortPool
@@ -154,11 +155,20 @@ func (r *Provider) releasePortLocked() {
 	}
 }
 
+func freePort() (int, error) {
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
+	}
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port, nil
+}
+
 func (r *Provider) emulatorArgs() ([]string, error) {
 	if r.envErr != nil {
 		return nil, r.envErr
 	}
-	return EmulatorCommand(r.name, r.port, EmulatorOptions{Snapshot: r.Snapshot, ReadOnly: r.readOnly, GPU: r.GPU, ExtraArgs: r.ExtraArgs})
+	return EmulatorCommand(r.name, r.port, EmulatorOptions{Snapshot: r.Snapshot, ReadOnly: r.readOnly, GPU: r.GPU, GRPCPort: r.grpcPort, ExtraArgs: r.ExtraArgs})
 }
 
 func (*Provider) Name() string { return "android-avd" }
@@ -251,6 +261,9 @@ func (r *Provider) Start(ctx context.Context, id string) error {
 			return errors.New("AVD already started")
 		}
 	}
+	if port, err := freePort(); err == nil {
+		r.grpcPort = port
+	}
 	args, err := r.emulatorArgs()
 	if err != nil {
 		return err
@@ -279,6 +292,7 @@ func (r *Provider) Start(ctx context.Context, id string) error {
 	}
 	emu := &emulator{cmd: cmd, out: out, done: make(chan struct{})}
 	r.emu = emu
+	r.adapter.SetLiveEndpoint(r.grpcPort)
 	r.warmBoot = r.Snapshot != ""
 	go func() {
 		emu.err = cmd.Wait()
