@@ -528,3 +528,58 @@ func TestDeployFollowsHapBundle(t *testing.T) {
 	}
 }
 
+// An empty session asks proc about "", and deserves the real reason: nothing
+// is installed, and after a rejected install the reason names the code and
+// the permission parseInstallResult already pulled out.
+func TestProcWithoutApp(t *testing.T) {
+	ctx := t.Context()
+	const (
+		bundle = "com.aliyun.tongyi4ohos"
+		perm   = "ohos.permission.READ_IMAGEVIDEO"
+		// hdc reports the rejection with exit status zero.
+		failOut = "[Fail] failed to install.\ncode:9568289\nerror: install parse profile prop check error: " + perm + "\n"
+	)
+	dir := t.TempDir()
+	hap := writeHap(t, dir, "app.hap", map[string]string{"module.json": `{"app":{"bundleName":"` + bundle + `"}}`})
+
+	t.Run("never deployed", func(t *testing.T) {
+		a := newDeployAdapter(t, "com.example.app")
+		a.run = func(context.Context, ...string) ([]byte, error) {
+			t.Fatal("unexpected hdc call")
+			return nil, nil
+		}
+		_, err := a.ProcessGroup(ctx, "")
+		if err == nil || !strings.Contains(err.Error(), "no app is deployed in this session") {
+			t.Fatalf("ProcessGroup(\"\") = %v", err)
+		}
+		if strings.Contains(err.Error(), "last install") {
+			t.Fatalf("no install was attempted: %v", err)
+		}
+	})
+
+	t.Run("after a rejected install", func(t *testing.T) {
+		// The registry default, as a session created without --app-id holds it.
+		a := newDeployAdapter(t, "com.example.app")
+		a.run = func(_ context.Context, args ...string) ([]byte, error) {
+			if args[0] != "install" {
+				t.Fatalf("unexpected hdc call: %v", args)
+			}
+			return []byte(failOut), nil
+		}
+		rep, err := a.DeployApp(ctx, hap, protocol.DeployUpgrade)
+		var installErr *InstallError
+		if !errors.As(err, &installErr) || installErr.Code != "9568289" || rep.Replaced {
+			t.Fatalf("DeployApp = %v, %v", rep, err)
+		}
+		// The manifest name never reaches the session after a rejection.
+		if a.recipe.AppID != "com.example.app" {
+			t.Fatalf("recipe rebound to %q after a failed install", a.recipe.AppID)
+		}
+		_, err = a.ProcessGroup(ctx, "")
+		for _, want := range []string{"no app is deployed in this session", "last install", installErr.Code, perm} {
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("ProcessGroup(\"\") = %v, want it to name %q", err, want)
+			}
+		}
+	})
+}

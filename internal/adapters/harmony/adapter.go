@@ -45,6 +45,10 @@ type HarmonyAdapter struct {
 	seen      map[[32]byte]bool
 	seenOrder [][32]byte
 	nextSeq   uint64
+	// lastInstallErr is the parsed outcome of the newest DeployApp, so later
+	// probes can say why a session that failed to install holds no app.
+	// Only DeployApp writes it and only the daemon's serialized RPCs read.
+	lastInstallErr error
 }
 
 var _ adapters.DeviceAdapter = (*HarmonyAdapter)(nil)
@@ -296,6 +300,7 @@ func (a *HarmonyAdapter) DeployApp(ctx context.Context, artifact string, mode pr
 	}
 	out, err := a.run(ctx, "install", "-r", artifact)
 	err = parseInstallResult(out, err)
+	a.lastInstallErr = err
 	rep := adapters.DeployReport{AppID: a.recipe.AppID, Replaced: err == nil, DurationMS: time.Since(start).Milliseconds()}
 	// A successful deploy hands the session the bundle the artifact declares,
 	// so launch, proc and stop agree with what was installed.
@@ -380,6 +385,15 @@ func (a *HarmonyAdapter) StopApp(ctx context.Context, id string) error {
 
 func (a *HarmonyAdapter) ProcessGroup(ctx context.Context, id string) (*protocol.ProcessGroupStatus, error) {
 	if id != a.recipe.AppID {
+		// An empty session asks about "" and deserves the real reason: nothing
+		// is installed, and the last install error says why.
+		if id == "" {
+			msg := "no app is deployed in this session"
+			if a.lastInstallErr != nil {
+				msg += "; last install: " + a.lastInstallErr.Error()
+			}
+			return nil, errors.New(msg)
+		}
 		return nil, errors.New("unexpected bundle")
 	}
 	b, err := a.run(ctx, "shell", "pidof", id)
