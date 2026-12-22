@@ -16,8 +16,9 @@ import (
 // UseLaunchd starts clivmd through launchd on macOS. A program inherits the
 // scheduling limit of what started it, and launchd puts a low one on every
 // agent without a ProcessType. Under a terminal multiplexer started by such an
-// agent, guests draw half as many pictures per second. Only launchd can start
-// a process without that limit.
+// agent, a busy host gives Windows guests 10 to 15 pictures per second instead
+// of 57, and OpenHarmony guests 30 to 40. Only launchd can start a process
+// without that limit.
 var UseLaunchd bool
 
 // launchdKeeps selects the variables that clivmd and its tools read. launchd

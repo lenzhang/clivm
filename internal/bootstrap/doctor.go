@@ -88,7 +88,7 @@ func (r DoctorReport) String() string {
 	}
 	fmt.Fprintf(&b, "Host   ffmpeg %s   acceleration %s   share encoding %s\n", first(r.FFmpeg, "missing (MP4 unavailable)"), r.Hypervisor, sharing)
 	if r.Priority == "low" {
-		b.WriteString("Host   warning  macOS runs programs started from this terminal at low priority. Guests draw about half as many pictures per second.\n" +
+		b.WriteString("Host   warning  macOS runs programs started from this terminal at low priority. Guests start slowly and draw far fewer pictures: 10 to 40 per second instead of close to 60.\n" +
 			"       A launchd agent without ProcessType Interactive probably started it. Set that in the agent and restart it, or run clivm setup --interactive-daemon.\n")
 	}
 	b.WriteString("Doctor checks host device tools. It does not check whether an app is installed or running.")
