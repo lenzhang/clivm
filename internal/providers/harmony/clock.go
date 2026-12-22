@@ -38,7 +38,7 @@ func skewLimitMS(limitMS int64) int64 {
 func checkDevEcoClockSkew(skewMS, limitMS int64) error {
 	limitMS = skewLimitMS(limitMS)
 	if skewMS < -limitMS || skewMS > limitMS {
-		return fmt.Errorf("guest clock skew %d ms exceeds the limit of %d ms (Config.MaxClockSkewMS); time-sensitive checks are not valid above %d ms", skewMS, limitMS, maxClockSkewMS)
+		return fmt.Errorf("guest clock skew %d ms exceeds the limit of %d ms (CLIVM_HARMONY_MAX_CLOCK_SKEW_MS raises it); time-sensitive checks are not valid above %d ms", skewMS, limitMS, maxClockSkewMS)
 	}
 	return nil
 }

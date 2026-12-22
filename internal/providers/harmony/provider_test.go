@@ -259,7 +259,7 @@ func TestDevEcoClockSkewLimit(t *testing.T) {
 			if tc.ok {
 				return
 			}
-			parts := []string{strconv.FormatInt(tc.skew, 10), "Config.MaxClockSkewMS", "not valid above 1000 ms"}
+			parts := []string{strconv.FormatInt(tc.skew, 10), "CLIVM_HARMONY_MAX_CLOCK_SKEW_MS", "not valid above 1000 ms"}
 			parts = append(parts, fmt.Sprintf("limit of %d ms", skewLimitMS(tc.limit)))
 			for _, part := range parts {
 				if !strings.Contains(err.Error(), part) {
@@ -301,7 +301,7 @@ perl -MTime::HiRes=time -e 'printf("%d\n", time() * 1000 + $ARGV[0])' "$OFFSET_M
 				t.Fatalf("reported skew %d ms, want about %d", r.ClockSkewMS, offset)
 			}
 			if !tc.ok {
-				for _, part := range []string{"Config.MaxClockSkewMS", "not valid above 1000 ms"} {
+				for _, part := range []string{"CLIVM_HARMONY_MAX_CLOCK_SKEW_MS", "not valid above 1000 ms"} {
 					if !strings.Contains(err.Error(), part) {
 						t.Errorf("missing %q in %v", part, err)
 					}

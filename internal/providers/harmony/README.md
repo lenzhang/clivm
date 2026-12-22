@@ -19,9 +19,10 @@ environment stays and no system setting is touched.
 
 The DevEco guest clock cannot be set (hdc shell is not root), so the
 restore barrier only measures it and always reports the skew. The limit is
-the shared 1000 ms unless Config.MaxClockSkewMS raises it (0 keeps the
+the shared 1000 ms unless CLIVM_HARMONY_MAX_CLOCK_SKEW_MS, set for clivmd,
+raises it to at most 600000 (Config.MaxClockSkewMS, 0 keeps the
 default). Above 1000 ms time-sensitive checks are not valid, and a failing
-barrier names Config.MaxClockSkewMS.
+barrier names the variable.
 
 After Create and Start, construct the adapter with
 `harmony.HDC{Path: handle.Metadata["hdc"], Target: handle.ControlEndpoint}`.
