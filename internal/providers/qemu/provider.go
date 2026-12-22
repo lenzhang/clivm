@@ -56,6 +56,9 @@ type Config struct {
 	// DiagnosticsDir keeps the screendump of a guest that fails the restore
 	// barrier. It defaults to "diagnostics" beside the instance directories.
 	DiagnosticsDir string
+	// BootTimeout is how long the barrier waits for the guest helper to
+	// answer, 3 minutes by default. A busy host needs longer.
+	BootTimeout time.Duration
 }
 
 type WindowsHVFProvider struct {
@@ -108,6 +111,9 @@ func NewWindowsHVFProvider(cfg Config) *WindowsHVFProvider {
 	if cfg.Target == "" {
 		cfg.Target = protocol.TargetWindows
 	}
+	if cfg.BootTimeout == 0 {
+		cfg.BootTimeout = 3 * time.Minute
+	}
 	// Resolve boot files before QEMU switches to the instance directory.
 	for _, path := range []*string{&cfg.KernelPath, &cfg.InitrdPath, &cfg.Firmware} {
 		if *path != "" {
@@ -116,7 +122,7 @@ func NewWindowsHVFProvider(cfg Config) *WindowsHVFProvider {
 			}
 		}
 	}
-	return &WindowsHVFProvider{cfg: cfg, instances: map[string]*instance{}, graphicsWait: 15 * time.Second, barrierWait: 3 * time.Minute}
+	return &WindowsHVFProvider{cfg: cfg, instances: map[string]*instance{}, graphicsWait: 15 * time.Second, barrierWait: cfg.BootTimeout}
 }
 
 func (p *WindowsHVFProvider) Name() string {

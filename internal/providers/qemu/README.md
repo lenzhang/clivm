@@ -45,6 +45,7 @@ clivmd reads these variables at startup. Restart clivmd after changing them.
 | `CLIVM_QEMU_RESOLUTION` | unset | `WIDTHxHEIGHT` for virtio-gpu, for example `1920x1080`. Selects `virtio-gpu-pci` when `CLIVM_QEMU_DISPLAY` is unset |
 | `CLIVM_QEMU_DISK_BUS` | `virtio` | `virtio` needs the viostor driver in the guest, otherwise Windows stops at INACCESSIBLE_BOOT_DEVICE. `nvme` uses the driver built into Windows |
 | `CLIVM_QEMU_EXTRA_ARGS` | unset | Extra QEMU arguments, split like a shell without expansion. Options that open a window or replace the managed VNC and QMP endpoints are rejected |
+| `CLIVM_QEMU_BOOT_TIMEOUT` | `3m` | How long to wait for the guest helper after a start, as a duration or in seconds. A busy host needs longer |
 | `CLIVM_QEMU_DISABLE_TPM` | unset | `1` skips swtpm and the TPM device |
 
 For example, to record at 1080p once viogpudo is installed in the template:

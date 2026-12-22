@@ -447,6 +447,7 @@ func qemuConfigFromEnv(template string) (qemu.Config, string) {
 		log.Printf("Ignoring CLIVM_QEMU_EXTRA_ARGS: %v", err)
 	}
 	cfg.Probe, cfg.SyncClock = windows.ProbeGuest, windows.SyncGuestClock
+	cfg.BootTimeout = envDuration("CLIVM_QEMU_BOOT_TIMEOUT")
 	return cfg, template
 }
 
@@ -527,8 +528,6 @@ func unixnuConfigFromEnv() unixnu.Config {
 	return cfg
 }
 
-// openHarmonyConfigFromEnv reads the optional CLIVM_OPENHARMONY_* sizes and
-// boot timeout. An invalid value is logged and the default is kept.
 // envNumber returns 0 for a variable that is unset or out of range.
 func envNumber(key string, low, high int) int {
 	v := strings.TrimSpace(os.Getenv(key))
@@ -543,6 +542,26 @@ func envNumber(key string, low, high int) int {
 	return n
 }
 
+// envDuration accepts a Go duration such as 10m, or whole seconds. It returns
+// 0 for a variable that is unset or under ten seconds.
+func envDuration(key string) time.Duration {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return 0
+	}
+	d, err := time.ParseDuration(v)
+	if n, e := strconv.Atoi(v); e == nil {
+		d, err = time.Duration(n)*time.Second, nil
+	}
+	if err != nil || d < 10*time.Second {
+		log.Printf("Ignoring %s=%q: expected a duration of at least 10s, such as 10m or 600", key, v)
+		return 0
+	}
+	return d
+}
+
+// openHarmonyConfigFromEnv reads the optional CLIVM_OPENHARMONY_* sizes and
+// boot timeout. An invalid value is logged and the default is kept.
 func openHarmonyConfigFromEnv(hdcPath string) harmonyprov.OpenHarmonyQEMUConfig {
 	cfg := harmonyprov.OpenHarmonyQEMUConfig{HDCPath: hdcPath}
 	if v := strings.TrimSpace(os.Getenv("CLIVM_OPENHARMONY_RESOLUTION")); v != "" {
@@ -554,18 +573,7 @@ func openHarmonyConfigFromEnv(hdcPath string) harmonyprov.OpenHarmonyQEMUConfig 
 	}
 	cfg.CPUs = envNumber("CLIVM_OPENHARMONY_CPUS", 2, 256)
 	cfg.MemoryMiB = envNumber("CLIVM_OPENHARMONY_MEMORY_MIB", 1024, 1<<20)
-	if v := strings.TrimSpace(os.Getenv("CLIVM_OPENHARMONY_BOOT_TIMEOUT")); v != "" {
-		// Accept a Go duration such as 10m, or whole seconds.
-		d, err := time.ParseDuration(v)
-		if n, e := strconv.Atoi(v); e == nil {
-			d, err = time.Duration(n)*time.Second, nil
-		}
-		if err != nil || d < 10*time.Second {
-			log.Printf("Ignoring CLIVM_OPENHARMONY_BOOT_TIMEOUT=%q: expected a duration of at least 10s, such as 10m or 600", v)
-		} else {
-			cfg.BootTimeout = d
-		}
-	}
+	cfg.BootTimeout = envDuration("CLIVM_OPENHARMONY_BOOT_TIMEOUT")
 	return cfg
 }
 
