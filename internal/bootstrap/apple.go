@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -172,16 +173,36 @@ func olderThanSources(binary, dir string) bool {
 	return newer
 }
 
-func (r *SetupReport) buildMacHelpers(ctx context.Context) error {
+// macTool is a Swift package in a CLIVM checkout.
+type macTool struct{ dir, name string }
+
+var (
+	guestTools = []macTool{
+		{"native/macos-helper", "clivm-macos-helper"},
+		{"native/macos-vz-runner", "clivm-vz-runner"},
+	}
+	shareEncoder = macTool{"native/macos-encoder", "clivm-macos-encoder"}
+)
+
+// buildShareEncoder installs the program that compresses shared screens on
+// the graphics hardware. Sharing works without it, so a failed build is only
+// reported. Releases contain it.
+func (r *SetupReport) buildShareEncoder(ctx context.Context) {
+	if runtime.GOOS != "darwin" || file(filepath.Join(shareEncoder.dir, "Package.swift")) == "" {
+		return
+	}
+	if err := r.buildMacTools(ctx, shareEncoder); err != nil {
+		r.Steps = append(r.Steps, fmt.Sprintf("Shared screens use software compression: %v", err))
+	}
+}
+
+func (r *SetupReport) buildMacTools(ctx context.Context, tools ...macTool) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
 	}
 	swift := executable("swift")
-	for _, pkg := range []struct{ dir, name string }{
-		{"native/macos-helper", "clivm-macos-helper"},
-		{"native/macos-vz-runner", "clivm-vz-runner"},
-	} {
+	for _, pkg := range tools {
 		if installed := macHelper(pkg.name); installed != "" && !olderThanSources(installed, pkg.dir) {
 			continue
 		}

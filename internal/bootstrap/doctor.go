@@ -36,9 +36,12 @@ type TargetReport struct {
 }
 
 type DoctorReport struct {
-	Targets    []TargetReport `json:"targets"`
-	FFmpeg     string         `json:"ffmpeg"`
-	Hypervisor string         `json:"hypervisor"`
+	Targets []TargetReport `json:"targets"`
+	FFmpeg  string         `json:"ffmpeg"`
+	// ShareEncoder compresses shared screens on the graphics hardware. It
+	// is empty where the daemon compresses them itself.
+	ShareEncoder string `json:"share_encoder"`
+	Hypervisor   string `json:"hypervisor"`
 }
 
 func (r DoctorReport) String() string {
@@ -75,7 +78,11 @@ func (r DoctorReport) String() string {
 		}
 	}
 	w.Flush()
-	fmt.Fprintf(&b, "Host   ffmpeg %s   acceleration %s\n", first(r.FFmpeg, "missing (MP4 unavailable)"), r.Hypervisor)
+	sharing := "software"
+	if r.ShareEncoder != "" {
+		sharing = "hardware"
+	}
+	fmt.Fprintf(&b, "Host   ffmpeg %s   acceleration %s   share encoding %s\n", first(r.FFmpeg, "missing (MP4 unavailable)"), r.Hypervisor, sharing)
 	b.WriteString("Doctor checks host device tools. It does not check whether an app is installed or running.")
 	return b.String()
 }
@@ -378,6 +385,9 @@ func Doctor(ctx context.Context, target protocol.TargetOS) (DoctorReport, error)
 		r.Targets = append(r.Targets, t)
 	}
 	r.FFmpeg = executable("ffmpeg")
+	if runtime.GOOS == "darwin" {
+		r.ShareEncoder = macHelper(shareEncoder.name)
+	}
 	r.Hypervisor = harmony.HostAcceleration(ctx)
 	return r, ctx.Err()
 }

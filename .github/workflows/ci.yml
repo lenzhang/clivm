@@ -80,6 +80,7 @@ jobs:
       - uses: actions/checkout@v7
       - run: swift build -c release --package-path native/macos-helper
       - run: swift build -c release --package-path native/macos-vz-runner
+      - run: swift build -c release --package-path native/macos-encoder
 
   site:
     name: Site & Hygiene Audit

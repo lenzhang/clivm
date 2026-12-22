@@ -536,16 +536,16 @@ printf product > "$3/.build/release/$7"
 [ "$1 $2 $3 $4 $5" = "--force --sign - --entitlements native/macos-vz-runner/clivm-vz.entitlements" ]
 printf signed >> "$6"`)
 	r := SetupReport{DryRun: true}
-	must(t, r.buildMacHelpers(t.Context()))
+	must(t, r.buildMacTools(t.Context(), guestTools...))
 	absent(t, "built", ".clivm/bin", "bin/clivm-vz-runner")
 	r.DryRun = false
 	if runtime.GOOS == "darwin" {
 		_, err := Setup(t.Context(), SetupOptions{Target: protocol.TargetMacOS})
 		must(t, err)
 	} else {
-		must(t, r.buildMacHelpers(t.Context()))
+		must(t, r.buildMacTools(t.Context(), guestTools...))
 	}
-	must(t, r.buildMacHelpers(t.Context()))
+	must(t, r.buildMacTools(t.Context(), guestTools...))
 	if readText(t, "built") != "clivm-macos-helper\nclivm-vz-runner\n" {
 		t.Fatal("unexpected rebuild")
 	}
@@ -553,7 +553,7 @@ printf signed >> "$6"`)
 	write(t, "native/macos-vz-runner/Sources/clivm-vz-runner/main.swift", []byte("changed"))
 	future := time.Now().Add(time.Minute)
 	must(t, os.Chtimes("native/macos-vz-runner/Sources/clivm-vz-runner/main.swift", future, future))
-	must(t, r.buildMacHelpers(t.Context()))
+	must(t, r.buildMacTools(t.Context(), guestTools...))
 	if readText(t, "built") != "clivm-macos-helper\nclivm-vz-runner\nclivm-vz-runner\n" {
 		t.Fatal(readText(t, "built"))
 	}
@@ -561,6 +561,32 @@ printf signed >> "$6"`)
 		if readText(t, dir+"clivm-vz-runner") != "productsigned" || readText(t, dir+"clivm-macos-helper") != "product" {
 			t.Fatal(dir)
 		}
+	}
+}
+
+func TestShareEncoderIsOptional(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS only")
+	}
+	host(t)
+	var r SetupReport
+	r.buildShareEncoder(t.Context())
+	if len(r.Steps) != 0 {
+		t.Fatal("outside a checkout there is nothing to build", r.Steps)
+	}
+	write(t, "native/macos-encoder/Package.swift", []byte("fixture"))
+	script(t, "bin/swift", "exit 1")
+	r.buildShareEncoder(t.Context())
+	if !strings.Contains(strings.Join(r.Steps, "\n"), "software compression") {
+		t.Fatal(r.Steps)
+	}
+	script(t, "bin/swift", `
+/bin/mkdir -p "$3/.build/release"
+printf product > "$3/.build/release/$7"
+/bin/chmod 700 "$3/.build/release/$7"`)
+	r.buildShareEncoder(t.Context())
+	if readText(t, "bin/clivm-macos-encoder") != "product" || readText(t, ".clivm/bin/clivm-macos-encoder") != "product" {
+		t.Fatal(r.Steps)
 	}
 }
 

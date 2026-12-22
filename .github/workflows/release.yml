@@ -49,7 +49,9 @@ jobs:
         run: |
           swift build -c release --package-path native/macos-helper
           swift build -c release --package-path native/macos-vz-runner
+          swift build -c release --package-path native/macos-encoder
           cp native/macos-helper/.build/release/clivm-macos-helper bundle/
+          cp native/macos-encoder/.build/release/clivm-macos-encoder bundle/
           cp native/macos-vz-runner/.build/release/clivm-vz-runner native/macos-vz-runner/clivm-vz.entitlements bundle/
           codesign --force --sign - --entitlements bundle/clivm-vz.entitlements bundle/clivm-vz-runner
           codesign --verify bundle/clivm-vz-runner

@@ -21,7 +21,7 @@ func extract(stage string, data []byte, goos string) ([]string, error) {
 		suffix = ".exe"
 	}
 	required := []string{"clivm" + suffix, "clivmd" + suffix, "clivm-relay" + suffix}
-	allowed := map[string]bool{"clivm-macos-helper": true, "clivm-vz-runner": true, "clivm-vz.entitlements": true}
+	allowed := map[string]bool{"clivm-macos-helper": true, "clivm-vz-runner": true, "clivm-macos-encoder": true, "clivm-vz.entitlements": true}
 	for _, name := range required {
 		allowed[name] = true
 	}
