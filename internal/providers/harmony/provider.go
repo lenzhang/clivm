@@ -128,6 +128,11 @@ func DiscoverTools(t Tools) (Tools, error) {
 type Config struct {
 	Tools                   Tools
 	Name, Target, ImageRoot string
+	// MaxClockSkewMS raises the restore barrier's guest clock limit above
+	// the shared 1000 ms default; 0 keeps the default. The DevEco guest
+	// clock cannot be set (hdc shell is not root), so a skewed guest can
+	// only be reported, not corrected.
+	MaxClockSkewMS int64
 	// A guest-specific implementation must reset stale connections and
 	// capture a fresh guest frame that passes CheckCanaryFrame. The frame
 	// need not change: an idle home screen is static.
@@ -573,14 +578,15 @@ func (p *HarmonyProvider) VerifyRestoreBarrier(ctx context.Context, id string) (
 	}
 	r.ChannelOK = true
 	// DevEco is read-only here. Repeat borderline failures within one second of the limit.
-	const retryLimit = maxClockSkewMS + 1000
-	err = checkClockSkew(r.ClockSkewMS)
+	limit := int64(p.cfg.MaxClockSkewMS)
+	retryLimit := skewLimitMS(limit) + 1000
+	err = checkDevEcoClockSkew(r.ClockSkewMS, limit)
 	if err != nil && r.ClockSkewMS >= -retryLimit && r.ClockSkewMS <= retryLimit {
 		r.ClockSkewMS, _, _, err = measureGuestClockSkew(ctx, h)
 		if err != nil {
 			return r, err
 		}
-		err = checkClockSkew(r.ClockSkewMS)
+		err = checkDevEcoClockSkew(r.ClockSkewMS, limit)
 	}
 	if err != nil {
 		return r, err

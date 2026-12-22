@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
@@ -232,6 +233,80 @@ func TestClockSkewLimit(t *testing.T) {
 		if (checkClockSkew(skew) == nil) != (skew >= -1000 && skew <= 1000) {
 			t.Errorf("unexpected threshold for %d ms", skew)
 		}
+	}
+}
+
+func TestDevEcoClockSkewLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		limit, skew int64
+		ok          bool
+	}{
+		{"default holds at 1000", 0, 1000, true},
+		{"default fails at 1001", 0, 1001, false},
+		{"default fails at -1001", 0, -1001, false},
+		{"negative keeps the default", -1, 999, true},
+		{"measured 8442 fails the default", 0, 8442, false},
+		{"raised limit accepts 8442", 8500, 8442, true},
+		{"raised limit rejects 8501", 8500, 8501, false},
+		{"raised limit rejects -8501", 8500, -8501, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkDevEcoClockSkew(tc.skew, tc.limit)
+			if (err == nil) != tc.ok {
+				t.Fatalf("skew %d ms, limit %d ms: %v", tc.skew, tc.limit, err)
+			}
+			if tc.ok {
+				return
+			}
+			parts := []string{strconv.FormatInt(tc.skew, 10), "Config.MaxClockSkewMS", "not valid above 1000 ms"}
+			parts = append(parts, fmt.Sprintf("limit of %d ms", skewLimitMS(tc.limit)))
+			for _, part := range parts {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("missing %q in %v", part, err)
+				}
+			}
+		})
+	}
+}
+
+func TestDevEcoBarrierConfiguredSkew(t *testing.T) {
+	for _, tc := range []struct {
+		name, offset string
+		limit        int64
+		ok           bool
+		calls        int
+	}{
+		{"8442 ms within a raised limit", "8442", 9000, true, 1},
+		{"9000 ms above a raised limit", "9000", 8500, false, 2},
+		{"8442 ms far above the default", "8442", 0, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, calls := clockHDC(t, `
+[ "$*" = "+%s%3N" ] || exit 2
+perl -MTime::HiRes=time -e 'printf("%d\n", time() * 1000 + $ARGV[0])' "$OFFSET_MS"`)
+			p := NewHarmonyProvider(Config{MaxClockSkewMS: tc.limit, VerifyGuest: func(context.Context, HDC) (bool, bool, error) {
+				return true, true, nil
+			}})
+			p.instances["dev"] = &instance{hdc: h, cmd: &exec.Cmd{}}
+			t.Setenv("OFFSET_MS", tc.offset)
+			r, err := p.VerifyRestoreBarrier(t.Context(), "dev")
+			offset, _ := strconv.ParseInt(tc.offset, 10, 64)
+			if (err == nil) != tc.ok || calls() != strings.Repeat("+%s%3N\n", tc.calls) {
+				t.Fatal(r, err, calls())
+			}
+			// The barrier always reports what the guest clock actually read.
+			if r.ClockSkewMS < offset || r.ClockSkewMS > offset+1500 {
+				t.Fatalf("reported skew %d ms, want about %d", r.ClockSkewMS, offset)
+			}
+			if !tc.ok {
+				for _, part := range []string{"Config.MaxClockSkewMS", "not valid above 1000 ms"} {
+					if !strings.Contains(err.Error(), part) {
+						t.Errorf("missing %q in %v", part, err)
+					}
+				}
+			}
+		})
 	}
 }
 
