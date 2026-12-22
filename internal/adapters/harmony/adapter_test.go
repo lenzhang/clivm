@@ -1,12 +1,14 @@
 package harmony
 
 import (
+	"archive/zip"
 	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"image"
 	"image/png"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -415,3 +417,114 @@ func TestFaultLogHistoryIsBounded(t *testing.T) {
 		t.Fatal(events, next, err)
 	}
 }
+
+// writeHap builds a zip archive with the given entries, like a HAP package.
+func writeHap(t *testing.T, dir, name string, entries map[string]string) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	for n, body := range entries {
+		w, err := zw.Create(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = io.WriteString(w, body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestHapBundleName(t *testing.T) {
+	dir := t.TempDir()
+	const bundle = "com.aliyun.tongyi4ohos"
+	corrupt := filepath.Join(dir, "corrupt.hap")
+	if err := os.WriteFile(corrupt, []byte("this is not a zip archive"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Valid JSON overall, but the entry passes the 1 MiB read bound.
+	oversized := `{"app":{"bundleName":"` + bundle + `"},"pad":"` + strings.Repeat("x", (1<<20)+16) + `"}`
+	for _, tc := range []struct{ name, artifact, want string }{
+		{"stage model module.json", writeHap(t, dir, "stage.hap", map[string]string{"module.json": `{"app":{"bundleName":"` + bundle + `","bundleType":"app"}}`}), bundle},
+		{"fa config.json", writeHap(t, dir, "fa.hap", map[string]string{"config.json": `{"app":{"bundleName":"com.ohos.old"}}`}), "com.ohos.old"},
+		{"module wins over config", writeHap(t, dir, "both.hap", map[string]string{"module.json": `{"app":{"bundleName":"` + bundle + `"}}`, "config.json": `{"app":{"bundleName":"com.ohos.old"}}`}), bundle},
+		{"no manifest", writeHap(t, dir, "bare.hap", map[string]string{"README.md": "hi"}), ""},
+		{"no bundle name", writeHap(t, dir, "empty.hap", map[string]string{"module.json": `{"app":{}}`}), ""},
+		{"invalid name", writeHap(t, dir, "bad.hap", map[string]string{"module.json": `{"app":{"bundleName":"not a bundle!"}}`}), ""},
+		{"oversized manifest", writeHap(t, dir, "big.hap", map[string]string{"module.json": oversized}), ""},
+		{"corrupt zip", corrupt, ""},
+		{"missing file", filepath.Join(dir, "gone.hap"), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := HapBundleName(tc.artifact); got != tc.want {
+				t.Fatalf("HapBundleName(%q) = %q, want %q", tc.artifact, got, tc.want)
+			}
+		})
+	}
+}
+
+func newDeployAdapter(t *testing.T, recipe string) *HarmonyAdapter {
+	t.Helper()
+	a, err := NewHarmonyAdapter(provider.HDC{Target: "127.0.0.1:1234"}, protocol.EnvironmentRecipe{AppID: recipe})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+// A successful deploy hands the session the bundle the HAP declares, so
+// launch, proc and stop agree with what was installed. Reading the manifest
+// is local: it must not add a guest call or hold the install back.
+func TestDeployFollowsHapBundle(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	const bundle = "com.aliyun.tongyi4ohos"
+	hap := writeHap(t, dir, "app.hap", map[string]string{"module.json": `{"app":{"bundleName":"` + bundle + `"}}`})
+	bare := writeHap(t, dir, "bare.hap", map[string]string{"README.md": "hi"})
+	corrupt := filepath.Join(dir, "corrupt.hap")
+	if err := os.WriteFile(corrupt, []byte("not a zip at all"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, recipe, artifact, out, wantReport, wantRecipe string
+	}{
+		{"matching id", bundle, hap, "install bundle successfully.", bundle, bundle},
+		{"session default follows the hap", "com.example.app", hap, "install bundle successfully.", bundle, bundle},
+		{"no manifest keeps the recipe", "org.example", bare, "install bundle successfully.", "org.example", "org.example"},
+		{"corrupt zip still installs", "org.example", corrupt, "install bundle successfully.", "org.example", "org.example"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newDeployAdapter(t, tc.recipe)
+			var calls []string
+			a.run = func(_ context.Context, args ...string) ([]byte, error) {
+				calls = append(calls, strings.Join(args, " "))
+				if args[0] == "install" {
+					return []byte(tc.out), nil
+				}
+				return []byte("42\n"), nil // pidof
+			}
+			rep, err := a.DeployApp(ctx, tc.artifact, protocol.DeployUpgrade)
+			if err != nil || !rep.Replaced || rep.AppID != tc.wantReport || a.recipe.AppID != tc.wantRecipe {
+				t.Fatal(rep, err, a.recipe.AppID)
+			}
+			if !slices.Equal(calls, []string{"install -r " + tc.artifact}) {
+				t.Fatal(calls)
+			}
+			group, err := a.ProcessGroup(ctx, tc.wantReport)
+			if err != nil || len(group.Members) != 1 || group.Members[0].PID != 42 {
+				t.Fatal(group, err)
+			}
+		})
+	}
+}
+

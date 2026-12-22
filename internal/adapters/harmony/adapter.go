@@ -282,6 +282,9 @@ func (a *HarmonyAdapter) InjectRemoteInput(ctx context.Context, e protocol.Remot
 
 func (a *HarmonyAdapter) DeployApp(ctx context.Context, artifact string, mode protocol.DeployMode) (adapters.DeployReport, error) {
 	start := time.Now()
+	// The HAP names the bundle the session must follow. Read it before the
+	// install so a missing or corrupt manifest simply leaves the caller's id.
+	bundle := HapBundleName(artifact)
 	switch mode {
 	case protocol.DeployUpgrade, protocol.DeployHot, protocol.DeployReinstall:
 	case protocol.DeployClean:
@@ -293,7 +296,14 @@ func (a *HarmonyAdapter) DeployApp(ctx context.Context, artifact string, mode pr
 	}
 	out, err := a.run(ctx, "install", "-r", artifact)
 	err = parseInstallResult(out, err)
-	return adapters.DeployReport{AppID: a.recipe.AppID, Replaced: err == nil, DurationMS: time.Since(start).Milliseconds()}, err
+	rep := adapters.DeployReport{AppID: a.recipe.AppID, Replaced: err == nil, DurationMS: time.Since(start).Milliseconds()}
+	// A successful deploy hands the session the bundle the artifact declares,
+	// so launch, proc and stop agree with what was installed.
+	if err == nil && bundle != "" {
+		a.recipe.AppID = bundle
+		rep.AppID = bundle
+	}
+	return rep, err
 }
 
 func (a *HarmonyAdapter) LaunchApp(ctx context.Context, id string) (int, error) {
