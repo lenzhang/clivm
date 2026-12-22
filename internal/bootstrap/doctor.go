@@ -66,7 +66,7 @@ func (r DoctorReport) String() string {
 		for _, key := range slices.Sorted(maps.Keys(t.Optional)) {
 			label := "optional"
 			switch {
-			case strings.HasSuffix(key, " source") || strings.HasSuffix(key, " check") || key == "display" || key == "disk bus":
+			case strings.HasSuffix(key, " source") || strings.HasSuffix(key, " check") || key == "display" || key == "disk bus" || key == "system type" || key == "ready means":
 				label = "info"
 			case strings.HasPrefix(key, "template "):
 				label = "warning"
@@ -247,10 +247,7 @@ func inspect(ctx context.Context, target protocol.TargetOS, cfg HostConfig) (Tar
 		r.check("hdc", discoverHDC(ctx, cfg.OpenHarmonyDir, cfg.HDCPath))
 		r.setTasks(capability("hdc / uitest", r.Missing...), "deploy", "screenshot", "interact")
 		r.sqliteTask("hdc")
-		r.Optional["deveco-emu"] = "not installed"
-		if st, err := os.Stat("/Applications/DevEco-Studio.app"); err == nil && st.IsDir() {
-			r.Optional["deveco-emu"] = "installed"
-		}
+		inspectDevEco(&r, cfg, img, err)
 	case protocol.TargetAndroid:
 		r.inspectAndroid(ctx, cfg)
 	case protocol.TargetIOS:
@@ -365,6 +362,30 @@ func inspect(ctx context.Context, target protocol.TargetOS, cfg HostConfig) (Tar
 		r.Setup = first(r.Setup, "clivm setup --target "+string(target))
 	}
 	return r, ctx.Err()
+}
+
+// inspectDevEco reports the DevEco Emulator side of HarmonyOS. It only reads
+// files and configuration; it starts nothing.
+func inspectDevEco(r *TargetReport, cfg HostConfig, img harmony.OpenHarmonyImages, imgErr error) {
+	tools, _ := harmony.DiscoverTools(harmony.Tools{})
+	emulator := tools.Emulator
+	r.Optional["deveco-emu"] = first(emulator, "not installed")
+	if name := strings.TrimSpace(os.Getenv("CLIVM_HARMONY_EMULATOR")); name != "" {
+		r.Optional["emulator name"] = name + " (CLIVM_HARMONY_EMULATOR)"
+	} else {
+		r.Optional["emulator name"] = "missing (set CLIVM_HARMONY_EMULATOR to a DevEco Studio device)"
+	}
+	system := "no OpenHarmony QEMU images in " + cfg.OpenHarmonyDir
+	if imgErr == nil {
+		system = "OpenHarmony QEMU images at " + img.Dir
+	}
+	if emulator != "" {
+		system += "; HarmonyOS DevEco at " + emulator
+	} else {
+		system += "; no HarmonyOS DevEco Emulator found"
+	}
+	r.Optional["system type"] = system
+	r.Optional["ready means"] = "the device tools are usable, not that an app is installed"
 }
 
 func Doctor(ctx context.Context, target protocol.TargetOS) (DoctorReport, error) {
