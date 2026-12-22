@@ -26,6 +26,18 @@ func TestOpenHarmonyRegistry(t *testing.T) {
 	t.Setenv("HOME", root)
 	t.Setenv("CLIVM_HOST_CONFIG", filepath.Join(root, "host.json"))
 	t.Setenv("CLIVM_HARMONY_EMULATOR", "optional")
+	// DevEco's tools are there, but no such device.
+	t.Setenv("DEVECO_HOME", root)
+	t.Setenv("DEVECO_SDK_HOME", root)
+	for _, name := range []string{"emulator/Emulator", "toolchains/hdc"} {
+		bin := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(bin), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	t.Setenv("CLIVM_TEMPLATE_DIR", "")
 	t.Setenv("CLIVM_OPENHARMONY_DIR", "")
 	t.Setenv("CLIVM_HDC_PATH", "")
