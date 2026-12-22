@@ -49,6 +49,8 @@ sc.exe create ClivmWinHelper binPath= "C:\Clivm\ClivmWinHelper.exe" start= auto 
 sc.exe start ClivmWinHelper
 # Windows allows 45 seconds at boot and never retries, too little on a busy host.
 reg.exe add HKLM\SYSTEM\CurrentControlSet\Control /v ServicesPipeTimeout /t REG_DWORD /d 900000 /f
+# Lets the 1 ms clock that the service asks for pace the desktop. Needs a restart.
+reg.exe add "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel" /v GlobalTimerResolutionRequests /t REG_DWORD /d 1 /f
 New-NetFirewallRule -DisplayName ClivmWinHelper -Direction Inbound -Action Allow -Program C:\Clivm\ClivmWinHelper.exe -Protocol TCP -LocalPort 7733 -RemoteAddress 10.0.2.2
 ```
 
