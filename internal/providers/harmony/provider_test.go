@@ -295,8 +295,9 @@ perl -MTime::HiRes=time -e 'printf("%d\n", time() * 1000 + $ARGV[0])' "$OFFSET_M
 			if (err == nil) != tc.ok || calls() != strings.Repeat("+%s%3N\n", tc.calls) {
 				t.Fatal(r, err, calls())
 			}
-			// The barrier always reports what the guest clock actually read.
-			if r.ClockSkewMS < offset || r.ClockSkewMS > offset+1500 {
+			// The barrier always reports what the guest clock actually read:
+			// the offset, less at most the measurement round trip.
+			if r.ClockSkewMS < offset-500 || r.ClockSkewMS > offset+50 {
 				t.Fatalf("reported skew %d ms, want about %d", r.ClockSkewMS, offset)
 			}
 			if !tc.ok {
