@@ -22,9 +22,10 @@ type uiHints struct {
 	at    time.Time
 	// rest is how long the screen must be still before the next read. Some
 	// guests build the tree on the app's main thread, so a slow read delays
-	// a touch that lands during it. The slower it is, the rarer it gets. The
-	// first one waits too, as its cost is unknown and people touch the
-	// screen right after taking control.
+	// a touch that lands during it. The slower it is, the rarer it gets, and
+	// a really slow guest records coordinates instead. The first read waits
+	// too, as its cost is unknown and people touch the screen right after
+	// taking control.
 	rest  time.Duration
 	abort context.CancelFunc // ends the read under way
 }
@@ -34,11 +35,29 @@ const (
 	hintTimeout = 4 * time.Second
 	hintMaxAge  = 10 * time.Second
 	hintRest    = 8 // times the duration of the last read
+	hintSlow    = 300 * time.Millisecond
 )
+
+// restAfter returns how long the screen must be still after a read that took
+// cost. A failed read may have been cut short by a touch, so its cost says
+// little: back off from the rest before it.
+func restAfter(before, cost time.Duration, failed bool) time.Duration {
+	rest := max(hintSettle, hintRest*cost)
+	if cost > hintSlow {
+		rest = 100 * cost
+	}
+	if failed {
+		rest = max(rest, 2*before, hintRest*hintSettle)
+	}
+	return min(rest, 5*time.Minute)
+}
 
 func (s *session) readUI() *uiHints {
 	ctx, cancel := context.WithCancel(s.ctx)
 	h := &uiHints{cancel: cancel, screen: s.screen, rest: hintRest * hintSettle}
+	if known := time.Duration(s.uiRest.Load()); known > 0 {
+		h.rest = known
+	}
 	go func() {
 		defer cancel()
 		tick := time.NewTicker(hintSettle / 3)
@@ -59,16 +78,12 @@ func (s *session) readUI() *uiHints {
 			h.mu.Unlock()
 			ui, err := s.device.InspectUI(step, s.epoch, hintQuery)
 			done()
-			h.rest = max(hintSettle, hintRest*time.Since(start))
-			if err != nil || ui == nil || ui.Epoch != 0 && ui.Epoch != s.epoch {
+			failed := err != nil || ui == nil || ui.Epoch != 0 && ui.Epoch != s.epoch
+			if failed {
 				ui = nil
-				// Give a guest that cannot answer now some rest.
-				h.rest = max(h.rest, hintRest*hintSettle)
-				select {
-				case <-ctx.Done():
-				case <-time.After(h.rest):
-				}
 			}
+			h.rest = restAfter(h.rest, time.Since(start), failed)
+			s.uiRest.Store(int64(h.rest))
 			s.mu.Lock()
 			scale := max(s.scale, 1)
 			s.mu.Unlock()

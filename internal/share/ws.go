@@ -101,6 +101,8 @@ func (s *socket) write(op byte, parts ...[]byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.deadline(time.Now().Add(writeTimeout))
+	// An HTTP/2 stream is reset when the deadline passes, even while idle.
+	defer s.deadline(time.Time{})
 	if _, err := s.w.Write(msg); err != nil {
 		return err
 	}

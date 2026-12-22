@@ -280,6 +280,9 @@ func (s *session) changeControl(ctx context.Context, v *viewer, id string, owner
 			}
 			s.holder = id
 			s.injected.Store(0)
+			// People touch the screen right after taking control. Count that
+			// moment as a touch, so the first read waits like any other.
+			s.lastInput.Store(time.Now().UnixNano())
 			s.hints = s.readUI()
 			s.notify()
 		}

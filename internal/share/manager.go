@@ -75,6 +75,7 @@ type session struct {
 	channel   adapters.LiveSession
 	injected  atomic.Uint64 // number of the last input that reached the guest
 	lastInput atomic.Int64  // its time, in Unix nanoseconds
+	uiRest    atomic.Int64  // see uiHints.rest, kept between controllers
 
 	// Serialize daemon transitions and guest writes independently of capture.
 	writer sync.Mutex

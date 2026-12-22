@@ -480,3 +480,32 @@ func TestTilesAndArea(t *testing.T) {
 		t.Fatal("no earlier picture")
 	}
 }
+
+// The relay's HTTP/2 stream ends when a write deadline passes, even if the
+// write is long done and the screen is merely still.
+func TestSocketClearsWriteDeadline(t *testing.T) {
+	var last time.Time
+	s := &socket{w: io.Discard, flush: func() error { return nil }, deadline: func(at time.Time) error { last = at; return nil }}
+	if err := s.write(wsText, []byte("hi")); err != nil || !last.IsZero() {
+		t.Fatal(last, err)
+	}
+}
+
+func TestSlowTreeReadsBackOff(t *testing.T) {
+	const ms = time.Millisecond
+	for _, c := range []struct {
+		before, cost time.Duration
+		failed       bool
+		want         time.Duration
+	}{
+		{2400 * ms, 20 * ms, false, 300 * ms},
+		{300 * ms, 200 * ms, false, 1600 * ms},
+		{2400 * ms, 900 * ms, false, 90 * time.Second},
+		{2400 * ms, 100 * ms, true, 4800 * ms}, // a touch ended it
+		{300 * ms, 4 * time.Second, true, 5 * time.Minute},
+	} {
+		if got := restAfter(c.before, c.cost, c.failed); got != c.want {
+			t.Errorf("%+v: %v", c, got)
+		}
+	}
+}
