@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"clivm/internal/protocol"
 )
 
 type HostConfig struct {
@@ -23,9 +25,24 @@ type HostConfig struct {
 	WindowsTemplate  string `json:"windows_template_dir,omitempty"`
 	WindowsFirmware  string `json:"windows_firmware,omitempty"`
 	MacOSTemplate    string `json:"macos_template_dir,omitempty"`
+	// The snapshots of a freshly booted guest that clivm up starts from.
+	OpenHarmonyFastStart string `json:"openharmony_fast_start,omitempty"`
+	WindowsFastStart     string `json:"windows_fast_start,omitempty"`
 	// InteractiveDaemon has launchd start clivmd on macOS, free of the
 	// scheduling limit of the terminal it is started from.
 	InteractiveDaemon bool `json:"interactive_daemon,omitempty"`
+}
+
+// FastStart returns the field that names the target's fast start snapshot, or
+// nil for a target without fast start.
+func (cfg *HostConfig) FastStart(target protocol.TargetOS) *string {
+	switch target {
+	case protocol.TargetHarmonyOS:
+		return &cfg.OpenHarmonyFastStart
+	case protocol.TargetWindows:
+		return &cfg.WindowsFastStart
+	}
+	return nil
 }
 
 func configPath() (string, error) {

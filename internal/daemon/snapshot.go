@@ -87,12 +87,8 @@ func (d *Daemon) snapshotRoutes(mux *http.ServeMux) {
 		if !ok {
 			return nil, unsupported("provider cannot save snapshots")
 		}
-		var template string
-		if t, ok := s.provider.(interface{ TemplateDir() string }); ok {
-			template = t.TemplateDir()
-		}
 		info := p.SnapshotInfo{Arch: s.arch, Name: q.Name, Description: q.Description, Target: s.info.Target, Provider: s.info.Provider, AppID: s.info.AppID, AppBuildID: s.info.AppBuildID}
-		v, err := d.snapshots.Create(ctx, info, template, func(dir string) (providers.SnapshotArtifact, error) {
+		v, err := d.snapshots.Create(ctx, info, templateDir(s.provider), func(dir string) (providers.SnapshotArtifact, error) {
 			return saver.SaveSnapshot(ctx, s.info.Identity.InstanceID, dir, providers.SnapshotSaveOptions{Name: q.Name, Description: q.Description, DiskOnly: q.DiskOnly})
 		})
 		return v, snapshotError(err)

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -365,6 +366,40 @@ func seal(ctx context.Context, h *hashes, dir, template string, info *p.Snapshot
 	})
 }
 
+const templateStampKey = "template_stamp"
+
+// templateStamp describes the images in templateDir that the snapshot's disks
+// need. It returns "" if it needs none or they are missing.
+func templateStamp(info p.SnapshotInfo, templateDir string) string {
+	if templateDir == "" {
+		return ""
+	}
+	h := sha256.New()
+	found := false
+	for _, f := range info.Files {
+		if f.BackingRel == "" {
+			continue
+		}
+		st, err := os.Stat(filepath.Join(templateDir, filepath.FromSlash(f.BackingRel)))
+		if err != nil {
+			return ""
+		}
+		fmt.Fprintf(h, "%s\x00%d\x00%d\x00", f.BackingRel, st.Size(), st.ModTime().UnixNano())
+		found = true
+	}
+	if !found {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// FitsTemplate reports whether templateDir still has the images from which
+// the snapshot was made, unchanged.
+func FitsTemplate(info p.SnapshotInfo, templateDir string) bool {
+	stamp := info.Metadata[templateStampKey]
+	return stamp != "" && stamp == templateStamp(info, templateDir)
+}
+
 func write(dir string, info p.SnapshotInfo) error {
 	if err := check(info); err != nil {
 		return err
@@ -464,8 +499,17 @@ func (s *Store) Create(ctx context.Context, info p.SnapshotInfo, templateDir str
 			info.Arch = a.Arch
 		}
 		info.Metadata, info.Portable = a.Metadata, a.Portable
-		err = seal(ctx, &s.hashes, dir, templateDir, &info)
-		return info, err
+		if err = seal(ctx, &s.hashes, dir, templateDir, &info); err != nil {
+			return info, err
+		}
+		if stamp := templateStamp(info, templateDir); stamp != "" {
+			info.Metadata = maps.Clone(info.Metadata)
+			if info.Metadata == nil {
+				info.Metadata = map[string]string{}
+			}
+			info.Metadata[templateStampKey] = stamp
+		}
+		return info, nil
 	})
 	if err == nil {
 		err = s.publish(tmp, result)

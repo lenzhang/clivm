@@ -45,7 +45,9 @@ type APIError struct {
 }
 
 type UpRequest struct {
-	Snapshot            string             `json:"snapshot,omitempty"`
+	Snapshot string `json:"snapshot,omitempty"`
+	// Cold boots the template even if the target has a fast start snapshot.
+	Cold                bool               `json:"cold,omitempty"`
 	Name                string             `json:"name,omitempty"`
 	RecipePath          string             `json:"recipe_path,omitempty"`
 	Recipe              *EnvironmentRecipe `json:"recipe,omitempty"`

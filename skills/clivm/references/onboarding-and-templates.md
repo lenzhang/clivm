@@ -184,6 +184,13 @@ stays in the snapshot directory and out of exports. `--disk-only` leaves it
 out, for a smaller snapshot. An older Windows helper cannot set the clock of
 such a guest, so its snapshots boot too: prepare the template again.
 
+`clivm setup --target windows --fast-start` (or `harmonyos`) boots the template
+once, saves that guest as the snapshot `fast-start-...` and has plain
+`clivm up` start from it. `clivm ps` and the JSON of `up` name the snapshot.
+Use `clivm up --cold` for a test that needs a real boot, such as one of
+autostart. Repeat the setup after an update of QEMU or the host's system. If
+the template has changed, clivmd logs that and boots it.
+
 After the Restore Barrier completes, check `clivm capabilities` and `clivm proc`,
 then read fresh UI refs. Use explicit session IDs when switching between runs.
 

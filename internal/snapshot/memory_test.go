@@ -6,9 +6,11 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	p "clivm/internal/protocol"
 	"clivm/internal/providers"
@@ -72,5 +74,36 @@ func TestMemoryStaysLocal(t *testing.T) {
 	must(t, err)
 	if state(filepath.Join(s.root, "imported")) {
 		t.Fatal("imported a memory state")
+	}
+}
+
+func TestFitsTemplate(t *testing.T) {
+	if _, err := exec.LookPath("qemu-img"); err != nil {
+		t.Skip(err)
+	}
+	template := t.TempDir()
+	base := filepath.Join(template, "disk.raw")
+	must(t, os.WriteFile(base, make([]byte, 1<<20), 0600))
+	s := NewStore(t.TempDir())
+	create := func(name string, disks bool) p.SnapshotInfo {
+		info, err := s.Create(t.Context(), p.SnapshotInfo{Name: name, Provider: "qemu-hvf-win", Target: p.TargetWindows}, template, func(dir string) (providers.SnapshotArtifact, error) {
+			if !disks {
+				return providers.SnapshotArtifact{}, os.WriteFile(filepath.Join(dir, "disk"), nil, 0600)
+			}
+			return providers.SnapshotArtifact{}, exec.Command("qemu-img", "create", "-q", "-f", "qcow2", "-F", "raw", "-b", base, filepath.Join(dir, "disk.qcow2")).Run()
+		})
+		must(t, err)
+		return info
+	}
+	if FitsTemplate(create("independent", false), template) {
+		t.Fatal("nothing ties it to the template")
+	}
+	info := create("overlay", true)
+	if !FitsTemplate(info, template) || FitsTemplate(info, t.TempDir()) || FitsTemplate(info, "") {
+		t.Fatal(info)
+	}
+	must(t, os.Chtimes(base, time.Time{}, time.Now().Add(time.Hour)))
+	if FitsTemplate(info, template) {
+		t.Fatal("the template has changed")
 	}
 }

@@ -150,6 +150,16 @@ clivm up --snapshot app-v1.2 --artifact build/new.hap
 
 A snapshot of Windows (`qemu-hvf-win`) or OpenHarmony (`openharmony-qemu`) also keeps the memory of the running guest. On the Mac that saved it, a restore continues that guest instead of booting, about 3 seconds until the app runs, and the app itself starts anew. The memory adds up to a few GB to the snapshot. `clivm snapshot save --disk-only` leaves it out, and exports never contain it.
 
+Plain `clivm up` can start as fast. This boots the template once, saves the running guest as a snapshot and starts later sessions from it:
+
+```sh
+clivm setup --target windows --fast-start
+clivm setup --target harmonyos --fast-start
+clivm up --target windows --cold      # boot the template this time
+```
+
+Run it again after an update of QEMU or macOS. After a change of the template, `clivm up` boots until you do. `--fast-start=false` turns it off.
+
 To make the snapshot the default for `clivm up`, set `snapshot` in `clivm.yaml`.
 
 ```yaml

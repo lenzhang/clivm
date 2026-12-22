@@ -128,6 +128,18 @@ func buildTieredRegistry(shareMgr *share.Manager, cfg unixnu.Config, tiers stora
 	if err != nil {
 		log.Printf("Ignoring host config: %v", err)
 	}
+	// Read on every start, so that clivm setup --fast-start takes effect at
+	// once.
+	reg.FastStart = func(target p.TargetOS) string {
+		cfg, err := bootstrap.LoadHostConfig()
+		if err != nil {
+			log.Printf("Ignoring host config: %v", err)
+		}
+		if name := cfg.FastStart(target); name != nil {
+			return *name
+		}
+		return ""
+	}
 	host := saved.Effective()
 	// A VZ bundle goes to apple-vz, anything else to unixnu-virt.
 	vzTemplate := ""
