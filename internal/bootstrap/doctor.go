@@ -378,10 +378,17 @@ func inspectDevEco(r *TargetReport, cfg HostConfig, img harmony.OpenHarmonyImage
 	tools, _ := harmony.DiscoverTools(harmony.Tools{})
 	emulator := tools.Emulator
 	r.Optional["deveco-emu"] = first(emulator, "not installed")
-	if name := strings.TrimSpace(os.Getenv("CLIVM_HARMONY_EMULATOR")); name != "" {
-		r.Optional["emulator name"] = name + " (CLIVM_HARMONY_EMULATOR)"
+	if name := cfg.DevEcoDevice; name != "" {
+		dir, err := harmony.FindDevice(name, cfg.DevEcoDir, harmony.DeviceDir())
+		if err != nil {
+			r.Optional["emulator name"] = err.Error()
+		} else if harmony.HasSavedMemory(dir) {
+			r.Optional["emulator name"] = name + " (Quick Boot)"
+		} else {
+			r.Optional["emulator name"] = name + " (boots each time, as it has no Quick Boot state)"
+		}
 	} else {
-		r.Optional["emulator name"] = "missing (set CLIVM_HARMONY_EMULATOR to a DevEco Studio device)"
+		r.Optional["emulator name"] = "none (choose one with clivm setup --target harmonyos --deveco NAME)"
 	}
 	system := "no OpenHarmony QEMU images in " + cfg.OpenHarmonyDir
 	if imgErr == nil {

@@ -55,7 +55,7 @@ export PATH="$PWD/bin:$PATH"
 | Windows | `clivm setup --target windows --dir ./templates/windows` | QEMU, swtpm, `CLIVM_WIN_FIRMWARE` and a Windows ARM64 image with the guest helper. [Prepare an installed image](internal/providers/qemu/README.md#prepare-a-windows-template) with `clivm template prepare --target windows` |
 | HarmonyOS / OpenHarmony | `clivm setup --target harmonyos` | QEMU and `qemu-img`. Setup reuses a verified `hdc` from DevEco Studio or `CLIVM_HDC_PATH`. If the SDK download fails, setup keeps the downloaded QEMU images for the next run. |
 
-For standard `.hap` builds, **`openharmony-qemu` needs neither DevEco Studio nor a Huawei ID**. To test commercial HMS Kits, configure a DevEco emulator and use `clivm up --provider deveco-emu`. See the [platform guide](https://lenzhang.github.io/clivm/docs.html#install) for configuration details.
+For standard `.hap` builds, **`openharmony-qemu` needs neither DevEco Studio nor a Huawei ID**. To test commercial HMS Kits, create a device in DevEco Studio, run `clivm setup --target harmonyos --deveco DEVICE` and use `clivm up --target harmonyos --provider deveco-emu`. See the [platform guide](https://lenzhang.github.io/clivm/docs.html#install) for configuration details.
 
 ## 60-second workflow
 

@@ -732,7 +732,7 @@ esac
 		t.Fatal(err)
 	}
 	p := NewOpenHarmonyQEMUProvider(OpenHarmonyQEMUConfig{})
-	p.keepAwake(t.Context(), h)
+	keepAwake(t.Context(), h, p.cfg.Width, p.cfg.Height)
 	log, err := os.ReadFile(h.Path + ".log")
 	if err != nil {
 		t.Fatal(err)

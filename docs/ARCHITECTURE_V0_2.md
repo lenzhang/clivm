@@ -132,7 +132,7 @@ Agent 偶尔截一张图、点一下，可以每次起一个进程；人看着�
 | Android | 模拟器 gRPC `streamScreenshot` | gRPC `sendTouch` | gRPC `sendKey`，非 ASCII 走 adb |
 | OpenHarmony (QEMU) | QEMU D-Bus 显示接口 | 同左 | `uitest` |
 | Windows (QEMU) | QEMU D-Bus 显示接口 | 同左 | 客户机助手 |
-| HarmonyOS (DevEco) | 5 个常驻 `hdc shell` 循环轮流截图，屏幕没变不发 | `uinput`，按下、移动、抬起各一条；没有 `uinput` 时用 `uitest`，每个手势一条 | `uitest` |
+| HarmonyOS (DevEco) | 模拟器用 `-streamOutput` 共享的内存（26.0.1 起），只取变化的部分；旧版模拟器用 5 个常驻 `hdc shell` 循环轮流截图。屏幕没变都不发 | `uitest` 加载 `native/harmony-touch`，按下、移动、抬起各一条，经 `hdc` 转发的端口送达；加载失败时用 `uitest`，每个手势一条 | `uitest` |
 | iOS、macOS | 轮询 `CaptureFrame` | 原有方式 | 原有方式 |
 
    没有实时通道，或通道打不开时，自动退回轮询；`/stats` 的 `source` 会显示 `live` 或 `polling`。

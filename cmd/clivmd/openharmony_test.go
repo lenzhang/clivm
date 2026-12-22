@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	harmonyadapter "clivm/internal/adapters/harmony"
 	"context"
 	"errors"
 	"image"
@@ -22,6 +23,7 @@ import (
 
 func TestOpenHarmonyRegistry(t *testing.T) {
 	root := t.TempDir()
+	t.Setenv("HOME", root)
 	t.Setenv("CLIVM_HOST_CONFIG", filepath.Join(root, "host.json"))
 	t.Setenv("CLIVM_HARMONY_EMULATOR", "optional")
 	t.Setenv("CLIVM_TEMPLATE_DIR", "")
@@ -49,7 +51,7 @@ func TestOpenHarmonyRegistry(t *testing.T) {
 			_, err := d.Up(t.Context(), p.UpRequest{Target: p.TargetHarmonyOS, Provider: provider})
 			want := filepath.Join(dir, "ramdisk.img")
 			if provider == "deveco-emu" {
-				want = "missing HarmonyOS template"
+				want = `no DevEco device "optional" in ` + root
 			}
 			if err == nil || !strings.Contains(err.Error(), want) {
 				t.Fatalf("%q expected %q, got %v", provider, want, err)
@@ -134,8 +136,10 @@ func TestExplicitDevEcoSession(t *testing.T) {
 	t.Setenv("DEVECO_HOME", root)
 	t.Setenv("DEVECO_SDK_HOME", root)
 	t.Setenv("FAKE_SDK", root)
-	if err := os.WriteFile(filepath.Join(template, "Image"), []byte("kernel"), 0600); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"Image", "config.ini"} {
+		if err := os.WriteFile(filepath.Join(template, name), []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// The display never changes, like an idle home screen.
 	if err := os.WriteFile(filepath.Join(root, "frame"), testPNG(t, false), 0600); err != nil {
@@ -238,7 +242,7 @@ esac
 			t.Setenv("RECV", tc.recv)
 			ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
 			defer cancel()
-			network, graphics, err := probeDevEcoGuest(ctx, h)
+			network, graphics, err := harmonyadapter.VerifyDevEcoGuest(ctx, h)
 			if !network || graphics != (tc.want == "") {
 				t.Fatal(network, graphics, err)
 			}

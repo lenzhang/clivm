@@ -32,6 +32,7 @@ Session precedence is explicit ID or --session, CLIVM_SESSION, .clivm/current_se
   doctor [--target OS] [--json]
   setup [--target all|OS] [--download] [--avd NAME] [--dir PATH] [--dry-run] [--force]
       [--emulator-url URL --sdk-url URL | --from-emulator-zip PATH --from-sdk-archive PATH]
+  setup --target harmonyos --deveco DEVICE [--dir PATH] [--force]  (DevEco Studio's emulator)
   setup --interactive-daemon[=false]  (macOS: launchd starts clivmd, at normal priority)
   init [--dir PATH --overwrite]
   skill list | skill install (--all | --agent NAME) [--project | --global]
@@ -224,6 +225,7 @@ func (c *command) execute(name string) (any, error) {
 			f.BoolVar(&opts.Download, "download", false, "allow large downloads with --target all (default uses local files and cache only). Explicit --target harmonyos or --target android downloads missing runtimes automatically")
 			f.StringVar(&opts.AVD, "avd", "", "use this Android AVD instead of discovering or creating one")
 			f.StringVar(&opts.Dir, "dir", "", "OpenHarmony install root or desktop template directory")
+			f.StringVar(&opts.DevEco, "deveco", "", "harmonyos: also offer a copy of this device of DevEco Studio's emulator. Stop the device first. --dir names its directory if DevEco keeps it elsewhere")
 			f.StringVar(&opts.EmulatorURL, "emulator-url", "", "Oniro emulator ZIP URL")
 			f.StringVar(&opts.SDKURL, "sdk-url", "", "OpenHarmony SDK tar.gz URL")
 			f.StringVar(&opts.FromEmulatorZip, "from-emulator-zip", "", "local emulator ZIP")

@@ -55,7 +55,7 @@ export PATH="$PWD/bin:$PATH"
 | Windows | `clivm setup --target windows --dir ./templates/windows` | 安装 QEMU 和 swtpm，设置 `CLIVM_WIN_FIRMWARE`，准备装有辅助程序的 Windows ARM64 镜像。已装好的镜像可用 `clivm template prepare --target windows` [完成准备](internal/providers/qemu/README.md#prepare-a-windows-template) |
 | HarmonyOS / OpenHarmony | `clivm setup --target harmonyos` | 准备 QEMU 和 `qemu-img`。配置时会复用经验证可用的 `hdc`，可来自 DevEco Studio 或由 `CLIVM_HDC_PATH` 指定。若 SDK 下载失败，下次运行时会复用已下载的 QEMU 镜像。 |
 
-测试标准 `.hap` 应用时，默认的 **`openharmony-qemu` 无需安装 DevEco Studio，也无需登录华为账号**。如需验证商业版 HMS Kits，请配置 DevEco 模拟器，运行 `clivm up --provider deveco-emu`。详见[平台配置指南](https://lenzhang.github.io/clivm/docs.html#install)。
+测试标准 `.hap` 应用时，默认的 **`openharmony-qemu` 无需安装 DevEco Studio，也无需登录华为账号**。如需验证商业版 HMS Kits，请先在 DevEco Studio 中创建模拟器，运行 `clivm setup --target harmonyos --deveco 模拟器名称`，再用 `clivm up --target harmonyos --provider deveco-emu` 启动。详见[平台配置指南](https://lenzhang.github.io/clivm/docs.html#install)。
 
 ## 60 秒走完一次验证流程
 

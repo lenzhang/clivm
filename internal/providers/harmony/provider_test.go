@@ -48,8 +48,10 @@ func TestInstanceClone(t *testing.T) {
 	if err := os.Mkdir(src, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(src, "data"), []byte("original"), 0600); err != nil {
-		t.Fatal(err)
+	for name, text := range map[string]string{"data": "original", deviceConfig: "name=Phone", savedMemory: "memory"} {
+		if err := os.WriteFile(filepath.Join(src, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	p := NewHarmonyProvider(Config{Tools: Tools{Emulator: "/usr/bin/true", HDC: "/usr/bin/true"}, Name: "Phone", Target: "127.0.0.1:12345"})
 	h, err := p.Create(t.Context(), providers.InstanceSpec{InstanceID: "one", TemplateDir: src, WorkDir: dir, Recipe: protocol.EnvironmentRecipe{Target: protocol.TargetHarmonyOS}})
@@ -57,11 +59,15 @@ func TestInstanceClone(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := strings.Join(p.args(p.instances["one"]), " ")
-	if !strings.Contains(args, "-noWindow") || !strings.Contains(args, "-instancePath "+h.Metadata["instancePath"]) || !strings.Contains(args, "-hdcport 12345") {
+	if !strings.Contains(args, "-noWindow") || !strings.Contains(args, "-instancePath "+h.Metadata["instancePath"]) || !strings.Contains(args, "-hdcPort 12345 -noWindow -streamOutput") {
 		t.Fatal(args)
 	}
-	if err = os.WriteFile(filepath.Join(h.Metadata["instancePath"], "data"), []byte("private"), 0600); err != nil {
+	device := filepath.Join(h.Metadata["instancePath"], "Phone")
+	if err = os.WriteFile(filepath.Join(device, "data"), []byte("private"), 0600); err != nil {
 		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(device, savedMemory)); err != nil || string(b) != "memory" {
+		t.Fatal("the copy cannot continue from the template's memory", err)
 	}
 	saved := t.TempDir()
 	if _, err = p.SaveSnapshot(t.Context(), "one", saved, providers.SnapshotSaveOptions{}); err != nil {
@@ -75,14 +81,17 @@ func TestInstanceClone(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.Destroy(t.Context(), "copy")
-	state := filepath.Join(fork.Metadata["instancePath"], "data")
+	if _, err := os.Stat(filepath.Join(fork.Metadata["instancePath"], "Phone", savedMemory)); !os.IsNotExist(err) {
+		t.Fatal("the snapshot kept memory that does not fit its disks", err)
+	}
+	state := filepath.Join(fork.Metadata["instancePath"], "Phone", "data")
 	if b, err := os.ReadFile(state); err != nil || string(b) != "private" {
 		t.Fatal(string(b), err)
 	}
 	if err = os.WriteFile(state, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if b, err := os.ReadFile(filepath.Join(saved, "instance", "data")); err != nil || string(b) != "private" {
+	if b, err := os.ReadFile(filepath.Join(saved, "instance", "Phone", "data")); err != nil || string(b) != "private" {
 		t.Fatal(string(b), err)
 	}
 	b, err := os.ReadFile(filepath.Join(src, "data"))
@@ -151,8 +160,12 @@ func TestDevEcoTargetPortRange(t *testing.T) {
 	})
 	t.Run("skips held ports", func(t *testing.T) {
 		p := NewHarmonyProvider(Config{})
-		fillInstances(p, "127.0.0.1:12345")
-		if target, err := p.allocateTarget(); err != nil || target != "127.0.0.1:12345" {
+		free, err := p.allocateTarget() // a running emulator may hold any port
+		if err != nil {
+			t.Fatal(err)
+		}
+		fillInstances(p, free)
+		if target, err := p.allocateTarget(); err != nil || target != free {
 			t.Fatalf("%s, %v", target, err)
 		}
 	})
@@ -176,8 +189,9 @@ func TestDevEcoTargetPortRange(t *testing.T) {
 			t.Skip("Darwin cp -c")
 		}
 		dir := t.TempDir()
+		// DevEco's own directory, with one directory per device.
 		src := filepath.Join(dir, "base")
-		if err := os.Mkdir(src, 0700); err != nil {
+		if err := errors.Join(os.MkdirAll(filepath.Join(src, "Phone"), 0700), os.WriteFile(filepath.Join(src, "Phone", deviceConfig), nil, 0600)); err != nil {
 			t.Fatal(err)
 		}
 		p := NewHarmonyProvider(Config{Tools: Tools{Emulator: "/usr/bin/true", HDC: "/usr/bin/true"}, Name: "Phone"})
@@ -418,6 +432,15 @@ exit 3`, `exit 1`)
 	}
 }
 
+func TestDevEcoWithoutSharedScreen(t *testing.T) {
+	p, _ := fakeDevEco(t, `case "$*" in *-streamOutput*) echo "Emulator: Unknown option 'streamoutput'."; exit 1;; esac
+exec sleep 30`, `echo true`)
+	defer p.Destroy(context.Background(), "dev")
+	if err := p.Start(t.Context(), "dev"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestDevEcoEmulatorLocale(t *testing.T) {
 	for _, tc := range []struct{ name, inherited string }{
 		{"replaces another locale", "en_US.UTF-8"},
@@ -523,7 +546,7 @@ func TestDevEcoBootTimeoutNamesStep(t *testing.T) {
 			p, _ := fakeDevEco(t, "echo 'kernel: starting'\nexec sleep 30", `[ "$*" = "-t 127.0.0.1:9020 shell param get bootevent.boot.completed" ] || exit 2
 `+tc.hdc)
 			defer p.Destroy(context.Background(), "dev")
-			ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 			defer cancel()
 			err := p.Start(ctx, "dev")
 			if !errors.Is(err, context.DeadlineExceeded) {
@@ -596,5 +619,49 @@ func TestCheckCanaryFrame(t *testing.T) {
 		if err := CheckCanaryFrame(tc.data); (err != nil) != tc.blank {
 			t.Errorf("%s: %v", tc.name, err)
 		}
+	}
+}
+
+// A guest that fails after its Quick Boot state gets a second chance.
+func TestDevEcoBootsBadQuickBootState(t *testing.T) {
+	runs := filepath.Join(t.TempDir(), "runs")
+	p, dir := fakeDevEco(t, `echo "$*" >>'`+runs+`'
+exec sleep 30`, `case "$*" in *date*) perl -MTime::HiRes=time -e 'printf q(%d), time*1000';; *) echo true;; esac`)
+	defer p.Destroy(context.Background(), "dev")
+	p.cfg.MaxClockSkewMS = 600000
+	p.cfg.VerifyGuest = func(context.Context, HDC) (bool, bool, error) {
+		b, err := os.ReadFile(runs)
+		if err == nil && !strings.Contains(string(b), "-bootMode coldboot") {
+			err = errors.New("file transfer hangs")
+		}
+		return err == nil, err == nil, err
+	}
+	start := func() error {
+		if err := p.Start(t.Context(), "dev"); err != nil {
+			t.Fatal(err)
+		}
+		_, err := p.VerifyRestoreBarrier(t.Context(), "dev")
+		return err
+	}
+	if err := start(); err == nil || !strings.Contains(err.Error(), "file transfer hangs") {
+		t.Fatal("a device that booted is at fault itself", err)
+	}
+	p.instances["dev"].stop()
+	device := filepath.Join(dir, "instance", "Phone")
+	if err := os.MkdirAll(device, 0700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(filepath.Join(device, savedMemory))
+	if err == nil {
+		err = errors.Join(f.Truncate(1<<30), f.Close())
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = start(); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(runs); strings.Count(string(b), "\n") != 3 {
+		t.Fatalf("%s", b)
 	}
 }

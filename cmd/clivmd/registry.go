@@ -365,25 +365,36 @@ func buildTieredRegistry(shareMgr *share.Manager, cfg unixnu.Config, tiers stora
 	}
 
 	// 5. HarmonyOS NEXT Emulator (deveco-emu + emulator-only hdc/uitest)
-	if hmName := strings.TrimSpace(os.Getenv("CLIVM_HARMONY_EMULATOR")); hmName != "" {
+	if hmName := host.DevEcoDevice; hmName != "" {
+		template := os.Getenv("CLIVM_TEMPLATE_DIR") // reported if the device is nowhere
+		if dir, err := harmonyprov.FindDevice(hmName, template, host.DevEcoDir, harmonyprov.DeviceDir()); err == nil {
+			template = dir
+		} else if template == "" {
+			template = filepath.Join(harmonyprov.DeviceDir(), hmName)
+		}
 		hmProv := harmonyprov.NewHarmonyProvider(harmonyprov.Config{
 			Name:      hmName,
 			ImageRoot: os.Getenv("CLIVM_HARMONY_IMAGE_ROOT"),
 			// The DevEco guest's clock can be seconds off and cannot be set.
 			MaxClockSkewMS: int64(envNumber("CLIVM_HARMONY_MAX_CLOCK_SKEW_MS", 1000, 600000)),
-			VerifyGuest:    probeDevEcoGuest,
+			VerifyGuest:    harmonyadapter.VerifyDevEcoGuest,
 		})
 		reg.Register(
-			runtimeFor(hmProv, tiers.TemplateRoot),
+			runtimeFor(hmProv, template),
 			func(_ context.Context, h *providers.InstanceHandle) (adapters.DeviceAdapter, error) {
 				appID := "com.example.app"
 				if h.Metadata != nil && h.Metadata["app_id"] != "" {
 					appID = h.Metadata["app_id"]
 				}
-				return harmonyadapter.NewHarmonyAdapter(harmonyprov.HDC{Path: h.Metadata["hdc"], Target: h.ControlEndpoint}, p.EnvironmentRecipe{
+				a, err := harmonyadapter.NewHarmonyAdapter(harmonyprov.HDC{Path: h.Metadata["hdc"], Target: h.ControlEndpoint}, p.EnvironmentRecipe{
 					Target: p.TargetHarmonyOS,
 					AppID:  appID,
 				})
+				if err != nil {
+					return nil, err
+				}
+				a.SharedFrames, err = harmonyprov.SharedFramesName(h.ControlEndpoint)
+				return a, err
 			},
 			appBridgeFactory,
 		)
@@ -402,40 +413,6 @@ func buildTieredRegistry(shareMgr *share.Manager, cfg unixnu.Config, tiers stora
 	)
 
 	return reg
-}
-
-// DevEco does not expose QMP or a guest helper that could paint a marker.
-// Reconnect only this emulator, then require a fresh uitest capture that
-// decodes and is not one flat color, as HarmonyProvider's restore barrier
-// requires. Pixels need not change: an idle home screen is static.
-func probeDevEcoGuest(ctx context.Context, h harmonyprov.HDC) (bool, bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	if err := h.Reconnect(ctx); err != nil {
-		return false, false, err
-	}
-	a, err := harmonyadapter.NewHarmonyAdapter(h, p.EnvironmentRecipe{Target: p.TargetHarmonyOS, AppID: "com.example.app"})
-	if err != nil {
-		return false, false, err
-	}
-	var last error
-	for {
-		frame, err := a.CaptureFrame(ctx, 0)
-		if err == nil {
-			if err = harmonyprov.CheckCanaryFrame(frame.Data); err == nil {
-				return true, true, nil
-			}
-		}
-		// A capture cut short by the deadline says nothing about the display.
-		if ctx.Err() == nil || last == nil {
-			last = err
-		}
-		select {
-		case <-ctx.Done():
-			return true, false, fmt.Errorf("DevEco graphics canary: no usable uitest screenCap frame: %w, last capture: %v", ctx.Err(), last)
-		case <-time.After(300 * time.Millisecond):
-		}
-	}
 }
 
 func qemuConfigFromEnv(template string) (qemu.Config, string) {

@@ -12,6 +12,7 @@ import (
 	"image/draw"
 	"image/jpeg"
 	"io"
+	"log"
 	"strconv"
 	"strings"
 	"sync"
@@ -50,7 +51,6 @@ pause() { read -t $1 x <&3; }
 turn() { until read -t 2 x <&3; do echo . || exit 1; [ $k = 1 ] && break; done; }
 pass() { echo >&3; }
 if [ $k = 1 ]; then
-command -v uinput >/dev/null && echo touch
 { mkfifo $p && exec 3<>$p && pass && read -t 0.5 x <&3 && pass; } 2>/dev/null || rm -f $p
 fi
 if [ ! -p $p ]; then
@@ -82,10 +82,10 @@ done`
 
 const maxShellPicture = 32 << 20
 
-// shellScreen is the screen and touch panel of a guest that offers nothing
-// but a shell, such as DevEco's emulator.
+// shellScreen is the screen of a guest that offers nothing but a shell, such
+// as a DevEco emulator that does not share its pictures.
 type shellScreen struct {
-	run   func(context.Context, ...string) ([]byte, error)
+	run   runFunc
 	mark  string // $m
 	loops []io.ReadCloser
 	fresh chan struct{}
@@ -98,16 +98,14 @@ type shellScreen struct {
 	img      *image.RGBA // newest picture
 	taken    float64     // when the guest captured it, on its clock
 	captured time.Time
-	touch    bool // the guest has uinput
 
 	shown *image.RGBA // owned by NextFrame
 
-	// Input is called by one goroutine at a time.
-	held bool
-	x, y int
+	touch *touchPanel // nil if the guest cannot have one
+	woken time.Time   // owned by Input
 }
 
-func openShellScreen(ctx context.Context, start func(...string) (io.ReadCloser, error), run func(context.Context, ...string) ([]byte, error)) (adapters.LiveSession, error) {
+func openShellScreen(ctx context.Context, start func(...string) (io.ReadCloser, error), run runFunc) (adapters.LiveSession, error) {
 	if start == nil {
 		return nil, adapters.ErrNoLiveScreen
 	}
@@ -146,6 +144,14 @@ func openShellScreen(ctx context.Context, start func(...string) (io.ReadCloser, 
 			break // fewer pictures per second
 		}
 	}
+	var err error
+	if s.touch, err = openTouch(ctx, run); err != nil {
+		if ctx.Err() != nil {
+			s.Close()
+			return nil, ctx.Err()
+		}
+		log.Printf("Touches reach the HarmonyOS guest only as whole gestures: %v", err)
+	}
 	return s, nil
 }
 
@@ -158,12 +164,6 @@ func (s *shellScreen) read(out io.Reader) error {
 	var at float64
 	for lines.Scan() {
 		line := bytes.TrimSpace(lines.Bytes())
-		if string(line) == "touch" {
-			s.mu.Lock()
-			s.touch = true
-			s.mu.Unlock()
-			continue
-		}
 		if t, ok := strings.CutPrefix(string(line[:min(len(line), 40)]), "at "); ok {
 			at, _ = strconv.ParseFloat(t, 64)
 			continue
@@ -232,53 +232,26 @@ func (s *shellScreen) NextFrame(ctx context.Context) (*adapters.LiveFrame, error
 	}
 }
 
-// Input presses, moves and lifts a finger with uinput as the viewer does it.
-// Without uinput the adapter runs one command per gesture instead, after the
-// finger is lifted.
+// Input also wakes the loops, which look seldom while the screen rests.
 func (s *shellScreen) Input(ctx context.Context, ev protocol.RemoteInputEvent) error {
-	s.mu.Lock()
-	touch := s.touch
-	s.mu.Unlock()
-	if !touch {
+	if s.touch == nil {
 		return errors.ErrUnsupported
 	}
-	x, y := max(0, ev.X), max(0, ev.Y)
-	switch ev.Kind {
-	case "pointer_down":
-		s.held, s.x, s.y = true, x, y
-		return s.inject(ctx, fmt.Sprintf("-d %d %d", x, y))
-	case "pointer_move":
-		if !s.held || x == s.x && y == s.y {
-			return nil
-		}
-		// Glide for about as long as it takes to send the next move.
-		args := fmt.Sprintf("-m %d %d %d %d 20", s.x, s.y, x, y)
-		s.x, s.y = x, y
-		return s.inject(ctx, args)
-	case "pointer_up":
-		s.held = false
-		return s.inject(ctx, fmt.Sprintf("-u %d %d", x, y))
-	case "tap":
-		return s.inject(ctx, fmt.Sprintf("-c %d %d", x, y))
+	if now := time.Now(); now.Sub(s.woken) > 100*time.Millisecond && (s.touch.held || ev.Kind != "pointer_move") {
+		s.woken = now
+		s.work.Go(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			s.run(ctx, "shell", "[ -f "+s.mark+" ] && echo $$ >"+s.mark)
+		})
 	}
-	return errors.ErrUnsupported
-}
-
-// inject starts uinput and does not wait for it. It sends its event at once,
-// but then lingers for 80 ms, during which a finger would stand still.
-func (s *shellScreen) inject(ctx context.Context, args string) error {
-	// hdc waits for a plain ( ... ) & to end, but not for another program.
-	_, err := s.run(ctx, "shell", fmt.Sprintf("echo $$ >%[1]s; sh -c 'uinput -T %[2]s; [ -f %[1]s ] && echo $$ >%[1]s' >/dev/null 2>&1 &", s.mark, args))
-	return err
+	return s.touch.Input(ctx, ev)
 }
 
 func (s *shellScreen) Close() error {
 	s.close.Do(func() {
-		if s.held {
-			// Do not leave the guest with a finger down.
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			s.Input(ctx, protocol.RemoteInputEvent{Kind: "pointer_up", X: s.x, Y: s.y})
-			cancel()
+		if s.touch != nil {
+			s.touch.Close()
 		}
 		for _, out := range s.loops {
 			out.Close()

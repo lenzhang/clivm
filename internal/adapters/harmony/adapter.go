@@ -32,8 +32,12 @@ type HarmonyAdapter struct {
 	// FallbackFrame is set before use when the runtime exposes a framebuffer.
 	FallbackFrame func(context.Context) ([]byte, error)
 	// Live is set before use when the runtime has a display and touch panel
-	// of its own. Without it a share reads the screen from one hdc shell.
-	Live            func(context.Context) (adapters.LiveSession, error)
+	// of its own.
+	Live func(context.Context) (adapters.LiveSession, error)
+	// SharedFrames is set before use to the name of the memory in which the
+	// emulator may share its screen. If it does not, a share reads the screen
+	// from hdc shells.
+	SharedFrames    string
 	stream          func(...string) (io.ReadCloser, error)
 	run             func(context.Context, ...string) ([]byte, error)
 	recipe          protocol.EnvironmentRecipe
@@ -136,6 +140,9 @@ func (a *HarmonyAdapter) CaptureFrame(ctx context.Context, epoch uint64) (*proto
 func (a *HarmonyAdapter) OpenLive(ctx context.Context) (adapters.LiveSession, error) {
 	if a.Live != nil {
 		return a.Live(ctx)
+	}
+	if s, err := a.openShared(ctx); err == nil || ctx.Err() != nil {
+		return s, err
 	}
 	return openShellScreen(ctx, a.stream, a.run)
 }

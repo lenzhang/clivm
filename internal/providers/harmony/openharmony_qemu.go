@@ -970,7 +970,7 @@ func (p *OpenHarmonyQEMUProvider) VerifyRestoreBarrier(ctx context.Context, id s
 			return r, errors.Join(err, syncErr)
 		}
 	}
-	p.keepAwake(ctx, h)
+	keepAwake(ctx, h, p.cfg.Width, p.cfg.Height)
 	if p.cfg.VerifyGuest != nil {
 		r.NetworkResetOK, r.GraphicsCanaryOK, err = p.cfg.VerifyGuest(ctx, h)
 	} else {
@@ -983,7 +983,7 @@ func (p *OpenHarmonyQEMUProvider) VerifyRestoreBarrier(ctx context.Context, id s
 			if err == nil && time.Since(start) > time.Second {
 				// The guest drew its first picture only now, so the swipe
 				// above had no lock screen to land on.
-				p.keepAwake(ctx, h)
+				keepAwake(ctx, h, p.cfg.Width, p.cfg.Height)
 			}
 		}
 	}
@@ -1003,7 +1003,7 @@ var screenLocked = regexp.MustCompile(`screenLocked\s+(true|false)`)
 // replaces it with its own while it shows, so repeat until both hold. Images
 // without power-shell or a PIN lock keep their state, and the graphics canary
 // or the next action shows it.
-func (p *OpenHarmonyQEMUProvider) keepAwake(ctx context.Context, h HDC) {
+func keepAwake(ctx context.Context, h HDC, width, height int) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	forever := strconv.Itoa(math.MaxInt32)
@@ -1014,8 +1014,8 @@ func (p *OpenHarmonyQEMUProvider) keepAwake(ctx context.Context, h HDC) {
 		locked := screenLocked.FindSubmatch(lock)
 		if locked != nil && string(locked[1]) == "true" {
 			// Swipe up from the bottom edge, as a person unlocks the device.
-			w, ht := strconv.Itoa(p.cfg.Width/2), p.cfg.Height
-			_, _ = h.Run(ctx, "shell", "uitest", "uiInput", "swipe", w, strconv.Itoa(ht*9/10), w, strconv.Itoa(ht/5), "1000")
+			w := strconv.Itoa(width / 2)
+			_, _ = h.Run(ctx, "shell", "uitest", "uiInput", "swipe", w, strconv.Itoa(height*9/10), w, strconv.Itoa(height/5), "1000")
 		}
 		power, err := h.Run(ctx, "shell", "hidumper", "-s", "3301", "-a", "-a")
 		if err != nil || locked == nil || string(locked[1]) == "false" && bytes.Contains(power, []byte("OverrideTimeout="+forever+"ms")) {
