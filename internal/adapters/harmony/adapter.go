@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"image/png"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -29,7 +30,11 @@ type HarmonyAdapter struct {
 	// gesture pairs a share viewer's press and release.
 	gesture adapters.Gesture
 	// FallbackFrame is set before use when the runtime exposes a framebuffer.
-	FallbackFrame   func(context.Context) ([]byte, error)
+	FallbackFrame func(context.Context) ([]byte, error)
+	// Live is set before use when the runtime has a display and touch panel
+	// of its own. Without it a share reads the screen from one hdc shell.
+	Live            func(context.Context) (adapters.LiveSession, error)
+	stream          func(...string) (io.ReadCloser, error)
 	run             func(context.Context, ...string) ([]byte, error)
 	recipe          protocol.EnvironmentRecipe
 	mu              sync.Mutex
@@ -59,7 +64,7 @@ func NewHarmonyAdapter(h provider.HDC, r protocol.EnvironmentRecipe) (*HarmonyAd
 	if !identifier.MatchString(r.AppID) {
 		return nil, errors.New("invalid bundle name")
 	}
-	return &HarmonyAdapter{run: h.Run, recipe: r, seen: make(map[[32]byte]bool)}, nil
+	return &HarmonyAdapter{run: h.Run, stream: h.Stream, recipe: r, seen: make(map[[32]byte]bool)}, nil
 }
 
 func (*HarmonyAdapter) Name() string { return "hdc-uitest" }
@@ -122,6 +127,13 @@ func (a *HarmonyAdapter) CaptureFrame(ctx context.Context, epoch uint64) (*proto
 		return nil, err
 	}
 	return &protocol.FramePacket{Epoch: epoch, FrameID: a.frame.Add(1), Format: "png", Width: cfg.Width, Height: cfg.Height, Scale: 1, Data: b, Captured: time.Now()}, nil
+}
+
+func (a *HarmonyAdapter) OpenLive(ctx context.Context) (adapters.LiveSession, error) {
+	if a.Live != nil {
+		return a.Live(ctx)
+	}
+	return openShellScreen(ctx, a.stream)
 }
 
 func (a *HarmonyAdapter) inspect(ctx context.Context, epoch uint64) (*protocol.UISnapshot, error) {

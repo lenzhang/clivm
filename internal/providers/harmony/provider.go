@@ -61,7 +61,8 @@ func (e *HDCError) Error() string {
 
 func (e *HDCError) Unwrap() error { return e.ExitError }
 
-func (h HDC) Run(ctx context.Context, args ...string) ([]byte, error) {
+// command names the target in every call, so hdc cannot pick a USB device.
+func (h HDC) command(ctx context.Context, args []string) (*exec.Cmd, error) {
 	if !strings.HasPrefix(h.Target, "127.0.0.1:") {
 		return nil, errors.New("expected loopback HDC target")
 	}
@@ -78,12 +79,52 @@ func (h HDC) Run(ctx context.Context, args ...string) ([]byte, error) {
 		}
 		prefix = append(prefix, "-s", h.Server)
 	}
-	out, err := exec.CommandContext(ctx, h.Path, append(prefix, args...)...).CombinedOutput()
+	return exec.CommandContext(ctx, h.Path, append(prefix, args...)...), nil
+}
+
+func (h HDC) Run(ctx context.Context, args ...string) ([]byte, error) {
+	cmd, err := h.command(ctx, args)
+	if err != nil {
+		return nil, err
+	}
+	out, err := cmd.CombinedOutput()
 	diagnostic := strings.TrimSpace(string(out))
 	if err != nil || strings.HasPrefix(diagnostic, "[Fail]") {
 		return out, &HDCError{ExitError: err, Output: diagnostic}
 	}
 	return out, nil
+}
+
+// Stream starts a command that keeps printing. Close ends it.
+func (h HDC) Stream(args ...string) (io.ReadCloser, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd, err := h.command(ctx, args)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	out, err := cmd.StdoutPipe()
+	if err == nil {
+		err = cmd.Start()
+	}
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	return &hdcStream{out, cmd, cancel}, nil
+}
+
+type hdcStream struct {
+	io.ReadCloser
+	cmd    *exec.Cmd
+	cancel context.CancelFunc
+}
+
+func (s *hdcStream) Close() error {
+	s.cancel()
+	s.ReadCloser.Close()
+	s.cmd.Wait()
+	return nil
 }
 
 type Tools struct{ Emulator, HDC string }

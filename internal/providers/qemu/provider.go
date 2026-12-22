@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"clivm/internal/adapters"
 	"clivm/internal/protocol"
 	"clivm/internal/providers"
 	"clivm/internal/storage"
@@ -486,6 +487,15 @@ func (p *WindowsHVFProvider) CaptureFrame(ctx context.Context, id string) (data 
 		})
 	})
 	return
+}
+
+// OpenLive connects to the running guest's display and pointer.
+func (p *WindowsHVFProvider) OpenLive(ctx context.Context, id string) (adapters.LiveSession, error) {
+	var port int
+	if err := p.withInstance(id, func(i *instance) error { port = i.vnc; return nil }); err != nil {
+		return nil, err
+	}
+	return OpenLiveDisplay(ctx, "tcp4", "127.0.0.1:"+strconv.Itoa(port))
 }
 
 func (p *WindowsHVFProvider) Pause(ctx context.Context, id string) error {

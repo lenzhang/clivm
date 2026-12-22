@@ -301,6 +301,9 @@ func buildTieredRegistry(shareMgr *share.Manager, cfg unixnu.Config, tiers stora
 				helper := windows.NewWindowsAdapter(&windows.Client{Address: h.ControlEndpoint}, p.EnvironmentRecipe{
 					Target: h.Target, AppID: h.Metadata["app_id"],
 				})
+				helper.Live = func(ctx context.Context) (adapters.LiveSession, error) {
+					return prov.OpenLive(ctx, h.InstanceID)
+				}
 				if h.Target == p.TargetWindows {
 					return helper, nil
 				}
@@ -353,6 +356,9 @@ func buildTieredRegistry(shareMgr *share.Manager, cfg unixnu.Config, tiers stora
 				}
 				a.FallbackFrame = func(ctx context.Context) ([]byte, error) {
 					return ohos.ScreendumpPNG(ctx, h.InstanceID)
+				}
+				a.Live = func(ctx context.Context) (adapters.LiveSession, error) {
+					return ohos.OpenLive(ctx, h.InstanceID)
 				}
 				return a, nil
 			}, appBridgeFactory)

@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"clivm/internal/adapters"
 	"clivm/internal/protocol"
 	"clivm/internal/providers"
 	"clivm/internal/providers/qemu"
@@ -282,6 +283,12 @@ func (p *OpenHarmonyQEMUProvider) Create(ctx context.Context, s providers.Instan
 		ControlEndpoint: i.hdc.Target, WorkDir: dir, Metadata: map[string]string{"hdc": hdc, "qmp": i.socket, "app_id": s.Recipe.AppID}}, nil
 }
 
+// vncSocket serves the live screen. Its name is as long as qmp.sock, so the
+// same path length limit holds.
+func (i *ohosInstance) vncSocket() string {
+	return filepath.Join(filepath.Dir(i.socket), "vnc.sock")
+}
+
 func (i *ohosInstance) cleanup() error {
 	if i.reservation != nil {
 		i.reservation.Close()
@@ -367,7 +374,8 @@ func (p *OpenHarmonyQEMUProvider) args(ctx context.Context, i *ohosInstance) ([]
 	return append(args, "-initrd", filepath.Join(i.images.Dir, "ramdisk.img"), "-kernel", filepath.Join(i.images.Dir, i.images.Kernel),
 		"-append", cmdline, "-rtc", "base=utc,clock=host", "-boot", "c",
 		"-netdev", "user,id=net0,hostfwd=tcp:"+i.hdc.Target+"-:55555", "-device", "virtio-net-pci,netdev=net0,romfile=",
-		"-serial", "file:"+filepath.Join(i.dir, "serial.log"), "-qmp", "unix:"+escape(i.socket)+",server=on,wait=off", "-monitor", "none"), accel, nil
+		"-serial", "file:"+filepath.Join(i.dir, "serial.log"), "-qmp", "unix:"+escape(i.socket)+",server=on,wait=off", "-monitor", "none",
+		"-vnc", "unix:"+escape(i.vncSocket())), accel, nil
 }
 
 func (p *OpenHarmonyQEMUProvider) lookup(id string) (*ohosInstance, error) {
@@ -462,7 +470,9 @@ func (i *ohosInstance) release() {
 		i.qmp = nil
 	}
 	i.cmd, i.done = nil, nil
-	os.Remove(i.socket)
+	for _, socket := range []string{i.socket, i.vncSocket()} {
+		os.Remove(socket)
+	}
 	i.reserve()
 }
 
@@ -843,6 +853,21 @@ func (p *OpenHarmonyQEMUProvider) ScreendumpPNG(ctx context.Context, id string) 
 		return nil, err
 	}
 	return i.monitor(ctx, "screendump")
+}
+
+// OpenLive connects to the running guest's display and pointer.
+func (p *OpenHarmonyQEMUProvider) OpenLive(ctx context.Context, id string) (adapters.LiveSession, error) {
+	i, err := p.lookup(id)
+	if err != nil {
+		return nil, err
+	}
+	i.mu.Lock()
+	running := !i.destroyed && i.cmd != nil
+	i.mu.Unlock()
+	if !running {
+		return nil, errors.New("OpenHarmony VM not running")
+	}
+	return qemu.OpenLiveDisplay(ctx, "unix", i.vncSocket())
 }
 
 func (p *OpenHarmonyQEMUProvider) control(ctx context.Context, id, command string) error {
