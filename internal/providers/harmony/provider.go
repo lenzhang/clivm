@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image/png"
 	"io"
+	"math/rand"
 	"net"
 	"os"
 	"os/exec"
@@ -35,6 +36,13 @@ func targetPort(target string) (string, error) {
 }
 
 func ValidateTarget(target string) error { _, err := targetPort(target); return err }
+
+// The DevEco Emulator refuses -hdcport values outside this range, including
+// the ephemeral ports the kernel would otherwise hand out.
+const (
+	hdcPortMin = 10000
+	hdcPortMax = 16555
+)
 
 // HDC never falls back to the default (possibly USB-connected) device.
 type HDC struct {
@@ -178,6 +186,48 @@ func (*HarmonyProvider) SupportedTargets() []protocol.TargetOS {
 }
 
 func (*HarmonyProvider) ExecutionKind() protocol.ExecutionKind { return protocol.ExecEmulator }
+
+// target resolves the HDC loopback address within the range the Emulator
+// accepts. An allocated target stays inside it; an explicit Config.Target
+// outside it is refused with the range in the message.
+func (p *HarmonyProvider) target() (string, error) {
+	if p.cfg.Target == "" {
+		return p.allocateTarget()
+	}
+	if err := ValidateTarget(p.cfg.Target); err != nil {
+		return "", err
+	}
+	port, _ := targetPort(p.cfg.Target)
+	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n < hdcPortMin || n > hdcPortMax {
+		return "", fmt.Errorf("emulator target %q is outside the port range the DevEco Emulator accepts, %d..%d", p.cfg.Target, hdcPortMin, hdcPortMax)
+	}
+	return p.cfg.Target, nil
+}
+
+// allocateTarget scans the accepted range from a random start for a free
+// loopback port, skipping addresses held by other instances even before
+// their emulator binds them.
+func (p *HarmonyProvider) allocateTarget() (string, error) {
+	used := make(map[string]bool, len(p.instances))
+	for _, i := range p.instances {
+		used[i.hdc.Target] = true
+	}
+	size := hdcPortMax - hdcPortMin + 1
+	start := rand.Intn(size)
+	for n := range size {
+		target := "127.0.0.1:" + strconv.Itoa(hdcPortMin+(start+n)%size)
+		if used[target] {
+			continue
+		}
+		l, err := net.Listen("tcp4", target)
+		if err != nil {
+			continue
+		}
+		l.Close()
+		return target, nil
+	}
+	return "", fmt.Errorf("no free loopback port in the range the DevEco Emulator accepts, %d..%d", hdcPortMin, hdcPortMax)
+}
 func (*HarmonyProvider) LifecycleCapabilities() protocol.LifecycleCapabilities {
 	return protocol.LifecycleCapabilities{
 		ColdBoot:             protocol.CapConditional,
@@ -198,18 +248,6 @@ func (p *HarmonyProvider) Create(ctx context.Context, s providers.InstanceSpec) 
 			s.TemplateDir = s.CheckpointPath
 		}
 	}
-	target := p.cfg.Target
-	if target == "" {
-		l, err := net.Listen("tcp4", "127.0.0.1:0")
-		if err != nil {
-			return nil, err
-		}
-		target = l.Addr().String()
-		l.Close()
-	}
-	if err := ValidateTarget(target); err != nil {
-		return nil, err
-	}
 	tools, err := DiscoverTools(p.cfg.Tools)
 	if err != nil {
 		return nil, err
@@ -218,6 +256,10 @@ func (p *HarmonyProvider) Create(ctx context.Context, s providers.InstanceSpec) 
 	defer p.mu.Unlock()
 	if p.instances[s.InstanceID] != nil {
 		return nil, errors.New("duplicate instance ID")
+	}
+	target, err := p.target()
+	if err != nil {
+		return nil, err
 	}
 	for _, i := range p.instances {
 		if i.hdc.Target == target {

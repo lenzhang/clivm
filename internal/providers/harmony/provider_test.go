@@ -49,13 +49,13 @@ func TestInstanceClone(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(src, "data"), []byte("original"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	p := NewHarmonyProvider(Config{Tools: Tools{Emulator: "/usr/bin/true", HDC: "/usr/bin/true"}, Name: "Phone", Target: "127.0.0.1:7070"})
+	p := NewHarmonyProvider(Config{Tools: Tools{Emulator: "/usr/bin/true", HDC: "/usr/bin/true"}, Name: "Phone", Target: "127.0.0.1:12345"})
 	h, err := p.Create(t.Context(), providers.InstanceSpec{InstanceID: "one", TemplateDir: src, WorkDir: dir, Recipe: protocol.EnvironmentRecipe{Target: protocol.TargetHarmonyOS}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	args := strings.Join(p.args(p.instances["one"]), " ")
-	if !strings.Contains(args, "-noWindow") || !strings.Contains(args, "-instancePath "+h.Metadata["instancePath"]) || !strings.Contains(args, "-hdcport 7070") {
+	if !strings.Contains(args, "-noWindow") || !strings.Contains(args, "-instancePath "+h.Metadata["instancePath"]) || !strings.Contains(args, "-hdcport 12345") {
 		t.Fatal(args)
 	}
 	if err = os.WriteFile(filepath.Join(h.Metadata["instancePath"], "data"), []byte("private"), 0600); err != nil {
@@ -87,6 +87,109 @@ func TestInstanceClone(t *testing.T) {
 	if err != nil || string(b) != "original" {
 		t.Fatal(string(b), err)
 	}
+}
+
+// fillInstances holds every loopback port in the accepted range except the
+// listed ones.
+func fillInstances(p *HarmonyProvider, skip ...string) {
+	skipped := make(map[string]bool, len(skip))
+	for _, s := range skip {
+		skipped[s] = true
+	}
+	for port := hdcPortMin; port <= hdcPortMax; port++ {
+		target := "127.0.0.1:" + strconv.Itoa(port)
+		if skipped[target] {
+			continue
+		}
+		p.instances[target] = &instance{hdc: HDC{Target: target}}
+	}
+}
+
+func TestDevEcoTargetPortRange(t *testing.T) {
+	for _, tc := range []struct {
+		name, target, want string
+	}{
+		{"lower bound", "127.0.0.1:10000", ""},
+		{"middle", "127.0.0.1:12345", ""},
+		{"upper bound", "127.0.0.1:16555", ""},
+		{"below the range", "127.0.0.1:5554", "10000..16555"},
+		{"just below", "127.0.0.1:9999", "10000..16555"},
+		{"just above", "127.0.0.1:16556", "10000..16555"},
+		{"ephemeral", "127.0.0.1:65535", "10000..16555"},
+		{"emulator serial", "emulator-5554", "10000..16555"},
+		{"not loopback", "192.168.0.8:12345", "non-emulator"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := NewHarmonyProvider(Config{Target: tc.target})
+			got, err := p.target()
+			if tc.want == "" {
+				if err != nil || got != tc.target {
+					t.Fatalf("%s: %v", got, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("%v", err)
+			}
+		})
+	}
+	t.Run("allocates in range", func(t *testing.T) {
+		p := NewHarmonyProvider(Config{})
+		for range 32 {
+			target, err := p.allocateTarget()
+			if err != nil {
+				t.Fatal(err)
+			}
+			port, err := targetPort(target)
+			n, _ := strconv.ParseUint(port, 10, 16)
+			if err != nil || n < hdcPortMin || n > hdcPortMax {
+				t.Fatalf("allocated %s", target)
+			}
+		}
+	})
+	t.Run("skips held ports", func(t *testing.T) {
+		p := NewHarmonyProvider(Config{})
+		fillInstances(p, "127.0.0.1:12345")
+		if target, err := p.allocateTarget(); err != nil || target != "127.0.0.1:12345" {
+			t.Fatalf("%s, %v", target, err)
+		}
+	})
+	t.Run("none free", func(t *testing.T) {
+		p := NewHarmonyProvider(Config{})
+		fillInstances(p)
+		if _, err := p.allocateTarget(); err == nil || !strings.Contains(err.Error(), "10000..16555") {
+			t.Fatal(err)
+		}
+	})
+	t.Run("create refused", func(t *testing.T) {
+		dir := t.TempDir()
+		p := NewHarmonyProvider(Config{Tools: Tools{Emulator: "/usr/bin/true", HDC: "/usr/bin/true"}, Name: "Phone", Target: "127.0.0.1:5554"})
+		_, err := p.Create(t.Context(), providers.InstanceSpec{InstanceID: "one", TemplateDir: dir, WorkDir: dir, Recipe: protocol.EnvironmentRecipe{Target: protocol.TargetHarmonyOS}})
+		if err == nil || !strings.Contains(err.Error(), "10000..16555") {
+			t.Fatal(err)
+		}
+	})
+	t.Run("create allocates", func(t *testing.T) {
+		if runtime.GOOS != "darwin" {
+			t.Skip("Darwin cp -c")
+		}
+		dir := t.TempDir()
+		src := filepath.Join(dir, "base")
+		if err := os.Mkdir(src, 0700); err != nil {
+			t.Fatal(err)
+		}
+		p := NewHarmonyProvider(Config{Tools: Tools{Emulator: "/usr/bin/true", HDC: "/usr/bin/true"}, Name: "Phone"})
+		h, err := p.Create(t.Context(), providers.InstanceSpec{InstanceID: "one", TemplateDir: src, WorkDir: dir, Recipe: protocol.EnvironmentRecipe{Target: protocol.TargetHarmonyOS}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer p.Destroy(t.Context(), "one")
+		port, err := targetPort(h.ControlEndpoint)
+		n, _ := strconv.ParseUint(port, 10, 16)
+		if err != nil || n < hdcPortMin || n > hdcPortMax {
+			t.Fatalf("allocated %s", h.ControlEndpoint)
+		}
+	})
 }
 
 func TestHDCAlwaysSelectsTarget(t *testing.T) {
