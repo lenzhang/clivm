@@ -29,3 +29,21 @@
    `clivm do bug-repro.yaml`. Check the failing assertion on the affected
    build and the passing assertion after the fix. Save only the reviewed
    batch and approved evidence. Replaying clicks alone cannot establish a fix.
+
+## When a share feels slow
+
+Insert `/stats` before the `?` of the share link and open it. Times are P50 and
+P95 in milliseconds.
+
+- `source` is `live` when the guest pushes its screen. `polling` means one
+  capture command per picture: iOS and macOS guests, or a live channel that
+  failed. The clivmd log gives the reason for a failure.
+- `queue` and `inject` are the input side, `capture` and `encode` the picture
+  side, `round_trip` the network and the browser. `visible` is the time from a
+  press to the first picture drawn after it.
+- `hardware_pictures` stays 0 when clivmd compresses on the CPU. On a Mac run
+  `clivm setup` from a checkout to build the encoder. `clivm doctor` shows
+  `share encoding hardware` when it is found.
+- `video_pictures` stays 0 in a browser without WebCodecs. Browsers allow it
+  only on HTTPS and `localhost` pages, so a plain `http://` LAN link gets JPEG,
+  which needs several times the bandwidth. Use an HTTPS relay on slow links.

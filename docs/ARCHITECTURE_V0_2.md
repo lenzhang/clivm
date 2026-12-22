@@ -107,13 +107,39 @@ Share URL:  https://share.example.org/s/k9x2m?t=eyJ...  (via clivm-relay)
 ```
 1. **办公网/VPN 同网段**：直接走开发机 `clivmd` 内置 HTTP/WebSocket 端口，点开即连，零中转延迟。
 2. **跨网段 / 居家办公 / NAT 穿透**：团队只需在任意一台内网或云端小机器部署一个 **200 行 Go 代码的无状态反向隧道 `clivm-relay`**（也可直接复用 `Tailscale` / `Cloudflare Tunnel`）。开发机执行 `clivm share` 时主动向 `clivm-relay` 建一条加密 WebSocket/YAMUX 反向多路复用连接，不落盘任何业务数据，关闭分享连接即断。
-3. **按需推流（0 观众 = 0 开销）**：只有当外部浏览器真正打开分享链接时，开发机才启动针对该虚拟机后台帧缓冲的自适应编码（轻量 WebSocket JPEG/WebP 差分帧或 H.264，30fps 低延迟）；所有人关掉网页后立刻停流。
+3. **按需推流（0 观众 = 0 开销）**：只有当外部浏览器真正打开分享链接时，开发机才启动针对该虚拟机后台帧缓冲的自适应编码（见 4.3）；所有人关掉网页后立刻停流。
 
 ### 4.2 安全与人机单写者锁（不乱环境、不撞操作）
 - **最小暴露面**：分享链接仅暴露该单一虚拟机的**画面流 + 虚拟键鼠/触控事件 + 可选操作步骤说明**，外部试玩者**完全无法访问开发机宿主机文件系统、Shell 或 `clivmd` 控制接口**。
 - **单写者控制权切换**：
   - 默认可设为 `view-only`（旁观 Agent 跑自动化）或 `interactive`（允许试玩）。
   - 一旦试玩者在网页上点击“开始操作”，会话进入 `HUMAN_CONTROL`，本机正在操作的 Agent 自动挂起等待；试玩结束释放（或超时无操作）后自动执行 `RESYNC_UI` 刷新窗口焦点与子树版本，再把干净状态交回给 Agent 或开发者。
+
+### 4.3 实时画面与输入通道（人看、人点的专用通路）
+Agent 偶尔截一张图、点一下，可以每次起一个进程；人看着屏幕点则不行。两条路径因此分开：
+
+| | Agent 路径 | 实时路径（分享） |
+|---|---|---|
+| 接口 | `CaptureFrame` / `InjectRemoteInput` | `adapters.LiveScreen` → `LiveSession` |
+| 画面 | 每张一次命令，无损 PNG | 常驻连接，画面变化才推送，只保留最新一张 |
+| 输入 | 每次一条命令 | 写入常驻连接，不等画面，不等上一次输入的回复 |
+| 会话锁 | 持有 | **不持有**。只有自己的输入锁，收回控制权时先抬起按下的指针 |
+
+1. **数据来源**
+
+| 目标 | 画面 | 指针 | 文字与按键 |
+|---|---|---|---|
+| Android | 模拟器 gRPC `streamScreenshot` | gRPC `sendTouch` | gRPC `sendKey`，非 ASCII 走 adb |
+| OpenHarmony (QEMU) | QEMU VNC（Unix socket） | VNC | `uitest` |
+| Windows (QEMU) | QEMU VNC（回环地址） | VNC | 客户机助手 |
+| HarmonyOS (DevEco) | 一个常驻 `hdc shell` 循环截图，屏幕没变不发 | `uitest`，每个手势一条命令 | `uitest` |
+| iOS、macOS | 轮询 `CaptureFrame` | 原有方式 | 原有方式 |
+
+   没有实时通道，或通道打不开时，自动退回轮询；`/stats` 的 `source` 会显示 `live` 或 `polling`。
+2. **压缩**：不传原图。小改动只发变化区域的 JPEG。变化超过屏幕 1/8 时，用宿主机的媒体引擎编码 H.264（`native/macos-encoder`，VideoToolbox），浏览器用 WebCodecs 解码。WebCodecs 只在 HTTPS 和 `localhost` 页面可用；其他页面改用硬件 JPEG。没有编码程序的宿主机（Linux、Windows）用 CPU 编码 JPEG。
+3. **拥塞控制**：浏览器每画完一张就确认一次。未确认的图达到上限就不再发送，之后直接发最新一张，不排队。往返时间变长时降低画质和码率，画面静止后补清晰图。
+4. **传输**：一条 WebSocket 承载画面（二进制）和输入、控制、确认（JSON）。Relay 把它接到开发机的一条双向 HTTP/2 流。浏览器或代理不支持 WebSocket 时退回 SSE + POST。
+5. **度量**：`GET /s/<id>/stats?t=<token>` 返回排队、注入、采集、编码、往返、点击到可见的 P50/P95，以及字节数和硬件编码张数。只有时长和计数，不含输入内容和画面。
 
 ---
 
