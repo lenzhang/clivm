@@ -304,10 +304,15 @@ func TestStorageTiers(t *testing.T) {
 	t.Setenv("CLIVM_QEMU_RESOLUTION", "")
 	t.Setenv("CLIVM_QEMU_DISK_BUS", "")
 	t.Setenv("CLIVM_QEMU_EXTRA_ARGS", "")
-	if c, _ := qemuConfigFromEnv(base); c.DisplayDevice != "ramfb" || c.DiskBus != "" || c.ExtraArgs != nil {
+	t.Setenv("CLIVM_QEMU_BOOT_TIMEOUT", "20m")
+	if c, _ := qemuConfigFromEnv(base); c.DisplayDevice != "ramfb" || c.DiskBus != "" || c.ExtraArgs != nil || c.BootTimeout != 20*time.Minute {
 		t.Fatal(c)
 	}
 	t.Setenv("CLIVM_QEMU_DISPLAY", "")
+	t.Setenv("CLIVM_QEMU_BOOT_TIMEOUT", "soon")
+	if c, _ := qemuConfigFromEnv(base); c.BootTimeout != 0 {
+		t.Fatal(c.BootTimeout)
+	}
 
 	linux := t.TempDir()
 	t.Setenv("CLIVM_QEMU_TEMPLATE_DIR", linux)

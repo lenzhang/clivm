@@ -120,7 +120,7 @@ fi
 # Stage on the destination filesystem so each rename is atomic.
 mkdir -p "$dest"
 stage=$(mktemp -d "$dest/.clivm.XXXXXXXX")
-for name in clivm clivmd clivm-relay clivm-macos-helper clivm-vz-runner clivm-vz.entitlements; do
+for name in clivm clivmd clivm-relay clivm-macos-helper clivm-vz-runner clivm-macos-encoder clivm-vz.entitlements; do
     src="$tmp/bin/$name"
     case "$name" in
         clivm|clivmd|clivm-relay) ;;

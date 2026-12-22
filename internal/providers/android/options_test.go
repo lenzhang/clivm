@@ -97,3 +97,16 @@ func TestClockSkewRetry(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultGPU(t *testing.T) {
+	for _, c := range []struct{ goos, snapshot, want string }{
+		{"darwin", "", "host"},
+		{"darwin", "warm", SoftwareGPU},
+		{"linux", "", SoftwareGPU},
+		{"windows", "", SoftwareGPU},
+	} {
+		if got := DefaultGPU(c.goos, c.snapshot); got != c.want {
+			t.Errorf("%+v: %s", c, got)
+		}
+	}
+}

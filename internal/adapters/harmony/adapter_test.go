@@ -1,12 +1,14 @@
 package harmony
 
 import (
+	"archive/zip"
 	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"image"
 	"image/png"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -413,5 +415,201 @@ func TestFaultLogHistoryIsBounded(t *testing.T) {
 	}
 	if events, next, err := a.DrainOSEvents(t.Context(), 1, cursor); err != nil || len(events) != 0 || next != cursor {
 		t.Fatal(events, next, err)
+	}
+}
+
+// writeHap builds a zip archive with the given entries, like a HAP package.
+func writeHap(t *testing.T, dir, name string, entries map[string]string) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	for n, body := range entries {
+		w, err := zw.Create(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = io.WriteString(w, body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestHapBundleName(t *testing.T) {
+	dir := t.TempDir()
+	const bundle = "com.aliyun.tongyi4ohos"
+	corrupt := filepath.Join(dir, "corrupt.hap")
+	if err := os.WriteFile(corrupt, []byte("this is not a zip archive"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Valid JSON overall, but the entry passes the 1 MiB read bound.
+	oversized := `{"app":{"bundleName":"` + bundle + `"},"pad":"` + strings.Repeat("x", (1<<20)+16) + `"}`
+	for _, tc := range []struct{ name, artifact, want string }{
+		{"stage model module.json", writeHap(t, dir, "stage.hap", map[string]string{"module.json": `{"app":{"bundleName":"` + bundle + `","bundleType":"app"}}`}), bundle},
+		{"fa config.json", writeHap(t, dir, "fa.hap", map[string]string{"config.json": `{"app":{"bundleName":"com.ohos.old"}}`}), "com.ohos.old"},
+		{"module wins over config", writeHap(t, dir, "both.hap", map[string]string{"module.json": `{"app":{"bundleName":"` + bundle + `"}}`, "config.json": `{"app":{"bundleName":"com.ohos.old"}}`}), bundle},
+		{"no manifest", writeHap(t, dir, "bare.hap", map[string]string{"README.md": "hi"}), ""},
+		{"no bundle name", writeHap(t, dir, "empty.hap", map[string]string{"module.json": `{"app":{}}`}), ""},
+		{"invalid name", writeHap(t, dir, "bad.hap", map[string]string{"module.json": `{"app":{"bundleName":"not a bundle!"}}`}), ""},
+		{"oversized manifest", writeHap(t, dir, "big.hap", map[string]string{"module.json": oversized}), ""},
+		{"corrupt zip", corrupt, ""},
+		{"missing file", filepath.Join(dir, "gone.hap"), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := HapBundleName(tc.artifact); got != tc.want {
+				t.Fatalf("HapBundleName(%q) = %q, want %q", tc.artifact, got, tc.want)
+			}
+		})
+	}
+}
+
+func newDeployAdapter(t *testing.T, recipe string) *HarmonyAdapter {
+	t.Helper()
+	a, err := NewHarmonyAdapter(provider.HDC{Target: "127.0.0.1:1234"}, protocol.EnvironmentRecipe{AppID: recipe})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+// A successful deploy hands the session the bundle the HAP declares, so
+// launch, proc and stop agree with what was installed. Reading the manifest
+// is local: it must not add a guest call or hold the install back.
+func TestDeployFollowsHapBundle(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	const bundle = "com.aliyun.tongyi4ohos"
+	hap := writeHap(t, dir, "app.hap", map[string]string{"module.json": `{"app":{"bundleName":"` + bundle + `"}}`})
+	bare := writeHap(t, dir, "bare.hap", map[string]string{"README.md": "hi"})
+	corrupt := filepath.Join(dir, "corrupt.hap")
+	if err := os.WriteFile(corrupt, []byte("not a zip at all"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, recipe, artifact, out, wantReport, wantRecipe string
+	}{
+		{"matching id", bundle, hap, "install bundle successfully.", bundle, bundle},
+		{"session default follows the hap", "com.example.app", hap, "install bundle successfully.", bundle, bundle},
+		{"no manifest keeps the recipe", "org.example", bare, "install bundle successfully.", "org.example", "org.example"},
+		{"corrupt zip still installs", "org.example", corrupt, "install bundle successfully.", "org.example", "org.example"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newDeployAdapter(t, tc.recipe)
+			var calls []string
+			a.run = func(_ context.Context, args ...string) ([]byte, error) {
+				calls = append(calls, strings.Join(args, " "))
+				if args[0] == "install" {
+					return []byte(tc.out), nil
+				}
+				return []byte("42\n"), nil // pidof
+			}
+			rep, err := a.DeployApp(ctx, tc.artifact, protocol.DeployUpgrade)
+			if err != nil || !rep.Replaced || rep.AppID != tc.wantReport || a.recipe.AppID != tc.wantRecipe {
+				t.Fatal(rep, err, a.recipe.AppID)
+			}
+			if !slices.Equal(calls, []string{"install -r " + tc.artifact}) {
+				t.Fatal(calls)
+			}
+			group, err := a.ProcessGroup(ctx, tc.wantReport)
+			if err != nil || len(group.Members) != 1 || group.Members[0].PID != 42 {
+				t.Fatal(group, err)
+			}
+		})
+	}
+}
+
+// An empty session asks proc about "", and deserves the real reason: nothing
+// is installed, and after a rejected install the reason names the code and
+// the permission parseInstallResult already pulled out.
+func TestProcWithoutApp(t *testing.T) {
+	ctx := t.Context()
+	const (
+		bundle = "com.aliyun.tongyi4ohos"
+		perm   = "ohos.permission.READ_IMAGEVIDEO"
+		// hdc reports the rejection with exit status zero.
+		failOut = "[Fail] failed to install.\ncode:9568289\nerror: install parse profile prop check error: " + perm + "\n"
+	)
+	dir := t.TempDir()
+	hap := writeHap(t, dir, "app.hap", map[string]string{"module.json": `{"app":{"bundleName":"` + bundle + `"}}`})
+
+	t.Run("never deployed", func(t *testing.T) {
+		a := newDeployAdapter(t, "com.example.app")
+		a.run = func(context.Context, ...string) ([]byte, error) {
+			t.Fatal("unexpected hdc call")
+			return nil, nil
+		}
+		_, err := a.ProcessGroup(ctx, "")
+		if err == nil || !strings.Contains(err.Error(), "no app is deployed in this session") {
+			t.Fatalf("ProcessGroup(\"\") = %v", err)
+		}
+		if strings.Contains(err.Error(), "last install") {
+			t.Fatalf("no install was attempted: %v", err)
+		}
+	})
+
+	t.Run("after a rejected install", func(t *testing.T) {
+		// The registry default, as a session created without --app-id holds it.
+		a := newDeployAdapter(t, "com.example.app")
+		a.run = func(_ context.Context, args ...string) ([]byte, error) {
+			if args[0] != "install" {
+				t.Fatalf("unexpected hdc call: %v", args)
+			}
+			return []byte(failOut), nil
+		}
+		rep, err := a.DeployApp(ctx, hap, protocol.DeployUpgrade)
+		var installErr *InstallError
+		if !errors.As(err, &installErr) || installErr.Code != "9568289" || rep.Replaced {
+			t.Fatalf("DeployApp = %v, %v", rep, err)
+		}
+		// The manifest name never reaches the session after a rejection.
+		if a.recipe.AppID != "com.example.app" {
+			t.Fatalf("recipe rebound to %q after a failed install", a.recipe.AppID)
+		}
+		_, err = a.ProcessGroup(ctx, "")
+		for _, want := range []string{"no app is deployed in this session", "last install", installErr.Code, perm} {
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("ProcessGroup(\"\") = %v, want it to name %q", err, want)
+			}
+		}
+	})
+}
+
+func TestFaultLogLastFatalMessage(t *testing.T) {
+	native := "----[faultlog]----\nFaultType:CppCrash\nReason:SIGSEGV\n" +
+		"Pid:2629\nUid:20020216\n" +
+		"LastFatalMessage:cannot load com.huawei.hms.mapservice.kit/mapLibrary\n" +
+		"/data/log/faultlog/faultlogger/cppcrash-2629.txt\n"
+	plain := "----[faultlog]----\nFaultType:JsError\nName:Error\nErrorMessage:boom\n"
+	for _, tc := range []struct {
+		name, log, wantKind, wantModule, wantSummary, wantRef string
+	}{
+		{"names the missing package", native, "native", "com.huawei.hms.mapservice.kit", "cannot load com.huawei.hms.mapservice.kit/mapLibrary", "/data/log/faultlog/faultlogger/cppcrash-2629.txt"},
+		{"without a fatal message", plain, "ArkTS", "", "boom", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ev, ok := ParseFaultLog(tc.log)
+			if !ok {
+				t.Fatal("ParseFaultLog rejected the record")
+			}
+			if ev.Fields["kind"] != tc.wantKind || ev.Category != "crash" || ev.EvidenceRef != tc.wantRef {
+				t.Fatalf("kind=%q category=%q evidence=%q", ev.Fields["kind"], ev.Category, ev.EvidenceRef)
+			}
+			if ev.Fields["missingmodule"] != tc.wantModule {
+				t.Fatalf("missingmodule = %q, want %q", ev.Fields["missingmodule"], tc.wantModule)
+			}
+			if !strings.Contains(ev.Summary, tc.wantSummary) {
+				t.Fatalf("summary %q does not name %q", ev.Summary, tc.wantSummary)
+			}
+		})
 	}
 }

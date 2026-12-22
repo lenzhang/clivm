@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -73,7 +74,7 @@ func TestProviderWithPortPool(t *testing.T) {
 
 func TestHeadless(t *testing.T) {
 	args, err := EmulatorArgs("Pixel_9", 5554)
-	if err != nil || strings.Join(args, " ") != "-avd Pixel_9 -no-window -no-audio -no-snapshot -gpu swiftshader_indirect -no-boot-anim -port 5554" {
+	if err != nil || strings.Join(args, " ") != "-avd Pixel_9 -no-window -no-audio -no-snapshot -gpu "+DefaultGPU(runtime.GOOS, "")+" -no-boot-anim -port 5554" {
 		t.Fatal(args, err)
 	}
 	r := NewProvider("Pixel_9", 5554)

@@ -27,6 +27,9 @@ func (s *session) launchAndVerify(ctx context.Context, req p.DeployRequest) erro
 	if s.info.AppPID == 0 && s.info.AppID != "" {
 		pid, err := s.device.LaunchApp(ctx, s.info.AppID)
 		if err != nil {
+			// The launch failure belongs in the session too, beside the
+			// install facts the deploy already recorded.
+			s.info.AppCheck = &p.AppHealthReport{Stage: "launch", FailureReason: err.Error(), CheckedAt: time.Now().UTC()}
 			return err
 		}
 		s.info.AppPID = pid

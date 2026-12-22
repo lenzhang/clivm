@@ -293,6 +293,67 @@ func TestDoctorRejectsBrokenShims(t *testing.T) {
 	}
 }
 
+func TestDoctorHarmonyDevEco(t *testing.T) {
+	for _, tc := range []struct {
+		name, emulatorName string
+		deveco, images     bool
+	}{
+		{"both present", "Phone", true, true},
+		{"name not configured", "", true, true},
+		{"deveco missing", "Phone", false, true},
+		{"images missing", "Phone", true, false},
+		{"neither present", "", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := host(t)
+			t.Setenv("CLIVM_HARMONY_EMULATOR", tc.emulatorName)
+			t.Setenv("DEVECO_HOME", filepath.Join(root, "deveco"))
+			if tc.deveco {
+				script(t, "deveco/tools/emulator/Emulator", `echo ran > "$HOME/emu-ran"; exit 1`)
+			}
+			if tc.images {
+				for _, name := range []string{"Image", "ramdisk.img", "updater.img", "system.img", "vendor.img", "userdata.img"} {
+					write(t, ".clivm/openharmony/images/"+name, []byte("img"))
+				}
+			}
+			d, err := Doctor(t.Context(), protocol.TargetHarmonyOS)
+			must(t, err)
+			h := d.Targets[0]
+			emulator := "not installed"
+			if tc.deveco {
+				emulator = filepath.Join(root, "deveco/tools/emulator/Emulator")
+			}
+			if h.Optional["deveco-emu"] != emulator {
+				t.Fatal(h.Optional)
+			}
+			if tc.emulatorName != "" {
+				if h.Optional["emulator name"] != tc.emulatorName+" (CLIVM_HARMONY_EMULATOR)" {
+					t.Fatal(h.Optional)
+				}
+			} else if !strings.Contains(h.Optional["emulator name"], "missing") {
+				t.Fatal(h.Optional)
+			}
+			wantImages := "no OpenHarmony QEMU images in " + filepath.Join(root, ".clivm/openharmony")
+			if tc.images {
+				wantImages = "OpenHarmony QEMU images at " + filepath.Join(root, ".clivm/openharmony/images")
+			}
+			wantDeveco := "no HarmonyOS DevEco Emulator found"
+			if tc.deveco {
+				wantDeveco = "HarmonyOS DevEco at " + emulator
+			}
+			if h.Optional["system type"] != wantImages+"; "+wantDeveco {
+				t.Fatal(h.Optional)
+			}
+			if h.Optional["ready means"] != "the device tools are usable, not that an app is installed" {
+				t.Fatal(h.Optional)
+			}
+			// The report only looks at files and configuration.
+			absent(t, filepath.Join(root, "emu-ran"))
+			checkText(t, d.String(), "system type", "emulator name", emulator, "ready means", "info")
+		})
+	}
+}
+
 func TestDoctorAndroidPATHOnly(t *testing.T) {
 	host(t)
 	t.Setenv("ANDROID_HOME", "")

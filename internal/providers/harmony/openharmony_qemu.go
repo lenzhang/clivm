@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"clivm/internal/adapters"
 	"clivm/internal/protocol"
 	"clivm/internal/providers"
 	"clivm/internal/providers/qemu"
@@ -40,7 +41,8 @@ type OpenHarmonyQEMUProvider struct {
 	mu        sync.Mutex
 	instances map[string]*ohosInstance
 	// How long the barrier retries a screen of a single color, e.g. while
-	// the launcher draws its first frame after boot.
+	// the launcher draws its first frame after boot. On a busy host that
+	// can take a minute after the guest reports that it has booted.
 	graphicsWait time.Duration
 }
 
@@ -78,7 +80,7 @@ func NewOpenHarmonyQEMUProvider(cfg OpenHarmonyQEMUConfig) *OpenHarmonyQEMUProvi
 	if cfg.BootTimeout == 0 {
 		cfg.BootTimeout = 3 * time.Minute
 	}
-	return &OpenHarmonyQEMUProvider{cfg: cfg, instances: make(map[string]*ohosInstance), graphicsWait: 10 * time.Second}
+	return &OpenHarmonyQEMUProvider{cfg: cfg, instances: make(map[string]*ohosInstance), graphicsWait: 90 * time.Second}
 }
 
 // validate rejects sizes and limits that QEMU or the guest cannot use.
@@ -282,6 +284,12 @@ func (p *OpenHarmonyQEMUProvider) Create(ctx context.Context, s providers.Instan
 		ControlEndpoint: i.hdc.Target, WorkDir: dir, Metadata: map[string]string{"hdc": hdc, "qmp": i.socket, "app_id": s.Recipe.AppID}}, nil
 }
 
+// vncSocket serves the live screen. Its name is as long as qmp.sock, so the
+// same path length limit holds.
+func (i *ohosInstance) vncSocket() string {
+	return filepath.Join(filepath.Dir(i.socket), "vnc.sock")
+}
+
 func (i *ohosInstance) cleanup() error {
 	if i.reservation != nil {
 		i.reservation.Close()
@@ -367,7 +375,8 @@ func (p *OpenHarmonyQEMUProvider) args(ctx context.Context, i *ohosInstance) ([]
 	return append(args, "-initrd", filepath.Join(i.images.Dir, "ramdisk.img"), "-kernel", filepath.Join(i.images.Dir, i.images.Kernel),
 		"-append", cmdline, "-rtc", "base=utc,clock=host", "-boot", "c",
 		"-netdev", "user,id=net0,hostfwd=tcp:"+i.hdc.Target+"-:55555", "-device", "virtio-net-pci,netdev=net0,romfile=",
-		"-serial", "file:"+filepath.Join(i.dir, "serial.log"), "-qmp", "unix:"+escape(i.socket)+",server=on,wait=off", "-monitor", "none"), accel, nil
+		"-serial", "file:"+filepath.Join(i.dir, "serial.log"), "-qmp", "unix:"+escape(i.socket)+",server=on,wait=off", "-monitor", "none",
+		"-vnc", "unix:"+escape(i.vncSocket())), accel, nil
 }
 
 func (p *OpenHarmonyQEMUProvider) lookup(id string) (*ohosInstance, error) {
@@ -462,7 +471,9 @@ func (i *ohosInstance) release() {
 		i.qmp = nil
 	}
 	i.cmd, i.done = nil, nil
-	os.Remove(i.socket)
+	for _, socket := range []string{i.socket, i.vncSocket()} {
+		os.Remove(socket)
+	}
 	i.reserve()
 }
 
@@ -845,6 +856,21 @@ func (p *OpenHarmonyQEMUProvider) ScreendumpPNG(ctx context.Context, id string) 
 	return i.monitor(ctx, "screendump")
 }
 
+// OpenLive connects to the running guest's display and pointer.
+func (p *OpenHarmonyQEMUProvider) OpenLive(ctx context.Context, id string) (adapters.LiveSession, error) {
+	i, err := p.lookup(id)
+	if err != nil {
+		return nil, err
+	}
+	i.mu.Lock()
+	running := !i.destroyed && i.cmd != nil
+	i.mu.Unlock()
+	if !running {
+		return nil, errors.New("OpenHarmony VM not running")
+	}
+	return qemu.OpenLiveDisplay(ctx, "unix", i.vncSocket())
+}
+
 func (p *OpenHarmonyQEMUProvider) control(ctx context.Context, id, command string) error {
 	i, err := p.lookup(id)
 	if err != nil {
@@ -944,8 +970,14 @@ func (p *OpenHarmonyQEMUProvider) VerifyRestoreBarrier(ctx context.Context, id s
 		// A fresh param read traverses the loopback-only TCP guest forward.
 		r.NetworkResetOK = booted(ctx, h)
 		if r.NetworkResetOK {
+			start := time.Now()
 			err = p.graphicsCanary(ctx, id)
 			r.GraphicsCanaryOK = err == nil
+			if err == nil && time.Since(start) > time.Second {
+				// The guest drew its first picture only now, so the swipe
+				// above had no lock screen to land on.
+				p.keepAwake(ctx, h)
+			}
 		}
 	}
 	if err == nil && (!r.NetworkResetOK || !r.GraphicsCanaryOK) {

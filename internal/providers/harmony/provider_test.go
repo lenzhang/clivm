@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -49,13 +51,13 @@ func TestInstanceClone(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(src, "data"), []byte("original"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	p := NewHarmonyProvider(Config{Tools: Tools{Emulator: "/usr/bin/true", HDC: "/usr/bin/true"}, Name: "Phone", Target: "127.0.0.1:7070"})
+	p := NewHarmonyProvider(Config{Tools: Tools{Emulator: "/usr/bin/true", HDC: "/usr/bin/true"}, Name: "Phone", Target: "127.0.0.1:12345"})
 	h, err := p.Create(t.Context(), providers.InstanceSpec{InstanceID: "one", TemplateDir: src, WorkDir: dir, Recipe: protocol.EnvironmentRecipe{Target: protocol.TargetHarmonyOS}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	args := strings.Join(p.args(p.instances["one"]), " ")
-	if !strings.Contains(args, "-noWindow") || !strings.Contains(args, "-instancePath "+h.Metadata["instancePath"]) || !strings.Contains(args, "-hdcport 7070") {
+	if !strings.Contains(args, "-noWindow") || !strings.Contains(args, "-instancePath "+h.Metadata["instancePath"]) || !strings.Contains(args, "-hdcport 12345") {
 		t.Fatal(args)
 	}
 	if err = os.WriteFile(filepath.Join(h.Metadata["instancePath"], "data"), []byte("private"), 0600); err != nil {
@@ -87,6 +89,109 @@ func TestInstanceClone(t *testing.T) {
 	if err != nil || string(b) != "original" {
 		t.Fatal(string(b), err)
 	}
+}
+
+// fillInstances holds every loopback port in the accepted range except the
+// listed ones.
+func fillInstances(p *HarmonyProvider, skip ...string) {
+	skipped := make(map[string]bool, len(skip))
+	for _, s := range skip {
+		skipped[s] = true
+	}
+	for port := hdcPortMin; port <= hdcPortMax; port++ {
+		target := "127.0.0.1:" + strconv.Itoa(port)
+		if skipped[target] {
+			continue
+		}
+		p.instances[target] = &instance{hdc: HDC{Target: target}}
+	}
+}
+
+func TestDevEcoTargetPortRange(t *testing.T) {
+	for _, tc := range []struct {
+		name, target, want string
+	}{
+		{"lower bound", "127.0.0.1:10000", ""},
+		{"middle", "127.0.0.1:12345", ""},
+		{"upper bound", "127.0.0.1:16555", ""},
+		{"below the range", "127.0.0.1:5554", "10000..16555"},
+		{"just below", "127.0.0.1:9999", "10000..16555"},
+		{"just above", "127.0.0.1:16556", "10000..16555"},
+		{"ephemeral", "127.0.0.1:65535", "10000..16555"},
+		{"emulator serial", "emulator-5554", "10000..16555"},
+		{"not loopback", "192.168.0.8:12345", "non-emulator"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := NewHarmonyProvider(Config{Target: tc.target})
+			got, err := p.target()
+			if tc.want == "" {
+				if err != nil || got != tc.target {
+					t.Fatalf("%s: %v", got, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("%v", err)
+			}
+		})
+	}
+	t.Run("allocates in range", func(t *testing.T) {
+		p := NewHarmonyProvider(Config{})
+		for range 32 {
+			target, err := p.allocateTarget()
+			if err != nil {
+				t.Fatal(err)
+			}
+			port, err := targetPort(target)
+			n, _ := strconv.ParseUint(port, 10, 16)
+			if err != nil || n < hdcPortMin || n > hdcPortMax {
+				t.Fatalf("allocated %s", target)
+			}
+		}
+	})
+	t.Run("skips held ports", func(t *testing.T) {
+		p := NewHarmonyProvider(Config{})
+		fillInstances(p, "127.0.0.1:12345")
+		if target, err := p.allocateTarget(); err != nil || target != "127.0.0.1:12345" {
+			t.Fatalf("%s, %v", target, err)
+		}
+	})
+	t.Run("none free", func(t *testing.T) {
+		p := NewHarmonyProvider(Config{})
+		fillInstances(p)
+		if _, err := p.allocateTarget(); err == nil || !strings.Contains(err.Error(), "10000..16555") {
+			t.Fatal(err)
+		}
+	})
+	t.Run("create refused", func(t *testing.T) {
+		dir := t.TempDir()
+		p := NewHarmonyProvider(Config{Tools: Tools{Emulator: "/usr/bin/true", HDC: "/usr/bin/true"}, Name: "Phone", Target: "127.0.0.1:5554"})
+		_, err := p.Create(t.Context(), providers.InstanceSpec{InstanceID: "one", TemplateDir: dir, WorkDir: dir, Recipe: protocol.EnvironmentRecipe{Target: protocol.TargetHarmonyOS}})
+		if err == nil || !strings.Contains(err.Error(), "10000..16555") {
+			t.Fatal(err)
+		}
+	})
+	t.Run("create allocates", func(t *testing.T) {
+		if runtime.GOOS != "darwin" {
+			t.Skip("Darwin cp -c")
+		}
+		dir := t.TempDir()
+		src := filepath.Join(dir, "base")
+		if err := os.Mkdir(src, 0700); err != nil {
+			t.Fatal(err)
+		}
+		p := NewHarmonyProvider(Config{Tools: Tools{Emulator: "/usr/bin/true", HDC: "/usr/bin/true"}, Name: "Phone"})
+		h, err := p.Create(t.Context(), providers.InstanceSpec{InstanceID: "one", TemplateDir: src, WorkDir: dir, Recipe: protocol.EnvironmentRecipe{Target: protocol.TargetHarmonyOS}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer p.Destroy(t.Context(), "one")
+		port, err := targetPort(h.ControlEndpoint)
+		n, _ := strconv.ParseUint(port, 10, 16)
+		if err != nil || n < hdcPortMin || n > hdcPortMax {
+			t.Fatalf("allocated %s", h.ControlEndpoint)
+		}
+	})
 }
 
 func TestHDCAlwaysSelectsTarget(t *testing.T) {
@@ -128,6 +233,81 @@ func TestClockSkewLimit(t *testing.T) {
 		if (checkClockSkew(skew) == nil) != (skew >= -1000 && skew <= 1000) {
 			t.Errorf("unexpected threshold for %d ms", skew)
 		}
+	}
+}
+
+func TestDevEcoClockSkewLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		limit, skew int64
+		ok          bool
+	}{
+		{"default holds at 1000", 0, 1000, true},
+		{"default fails at 1001", 0, 1001, false},
+		{"default fails at -1001", 0, -1001, false},
+		{"negative keeps the default", -1, 999, true},
+		{"measured 8442 fails the default", 0, 8442, false},
+		{"raised limit accepts 8442", 8500, 8442, true},
+		{"raised limit rejects 8501", 8500, 8501, false},
+		{"raised limit rejects -8501", 8500, -8501, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkDevEcoClockSkew(tc.skew, tc.limit)
+			if (err == nil) != tc.ok {
+				t.Fatalf("skew %d ms, limit %d ms: %v", tc.skew, tc.limit, err)
+			}
+			if tc.ok {
+				return
+			}
+			parts := []string{strconv.FormatInt(tc.skew, 10), "CLIVM_HARMONY_MAX_CLOCK_SKEW_MS", "not valid above 1000 ms"}
+			parts = append(parts, fmt.Sprintf("limit of %d ms", skewLimitMS(tc.limit)))
+			for _, part := range parts {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("missing %q in %v", part, err)
+				}
+			}
+		})
+	}
+}
+
+func TestDevEcoBarrierConfiguredSkew(t *testing.T) {
+	for _, tc := range []struct {
+		name, offset string
+		limit        int64
+		ok           bool
+		calls        int
+	}{
+		{"8442 ms within a raised limit", "8442", 9000, true, 1},
+		{"9000 ms above a raised limit", "9000", 8500, false, 2},
+		{"8442 ms far above the default", "8442", 0, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, calls := clockHDC(t, `
+[ "$*" = "+%s%3N" ] || exit 2
+perl -MTime::HiRes=time -e 'printf("%d\n", time() * 1000 + $ARGV[0])' "$OFFSET_MS"`)
+			p := NewHarmonyProvider(Config{MaxClockSkewMS: tc.limit, VerifyGuest: func(context.Context, HDC) (bool, bool, error) {
+				return true, true, nil
+			}})
+			p.instances["dev"] = &instance{hdc: h, cmd: &exec.Cmd{}}
+			t.Setenv("OFFSET_MS", tc.offset)
+			r, err := p.VerifyRestoreBarrier(t.Context(), "dev")
+			offset, _ := strconv.ParseInt(tc.offset, 10, 64)
+			if (err == nil) != tc.ok || calls() != strings.Repeat("+%s%3N\n", tc.calls) {
+				t.Fatal(r, err, calls())
+			}
+			// The barrier always reports what the guest clock actually read:
+			// the offset, less at most the measurement round trip.
+			if r.ClockSkewMS < offset-500 || r.ClockSkewMS > offset+50 {
+				t.Fatalf("reported skew %d ms, want about %d", r.ClockSkewMS, offset)
+			}
+			if !tc.ok {
+				for _, part := range []string{"CLIVM_HARMONY_MAX_CLOCK_SKEW_MS", "not valid above 1000 ms"} {
+					if !strings.Contains(err.Error(), part) {
+						t.Errorf("missing %q in %v", part, err)
+					}
+				}
+			}
+		})
 	}
 }
 
@@ -235,6 +415,43 @@ exit 3`, `exit 1`)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatal("emulator log outlived Destroy", err)
+	}
+}
+
+func TestDevEcoEmulatorLocale(t *testing.T) {
+	for _, tc := range []struct{ name, inherited string }{
+		{"replaces another locale", "en_US.UTF-8"},
+		{"replaces C", "C"},
+		{"replaces an empty locale", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logPath := filepath.Join(t.TempDir(), "emu-env")
+			t.Setenv("EMU_ENV_LOG", logPath)
+			t.Setenv("LANG", tc.inherited)
+			t.Setenv("LC_ALL", tc.inherited)
+			t.Setenv("CLIVM_LOCALE_KEEP", "kept")
+			p, _ := fakeDevEco(t, `env | grep -E '^(LANG|LC_ALL|CLIVM_LOCALE_KEEP)=' >> "$EMU_ENV_LOG"
+exec sleep 30`, `echo true`)
+			defer p.Destroy(context.Background(), "dev")
+			if err := p.Start(t.Context(), "dev"); err != nil {
+				t.Fatal(err)
+			}
+			b, err := os.ReadFile(logPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The shim shell may move LANG within its own environ, so
+			// compare the set: the locale is replaced, other variables stay.
+			got := strings.Split(strings.TrimSpace(string(b)), "\n")
+			slices.Sort(got)
+			want := []string{"CLIVM_LOCALE_KEEP=kept", "LANG=zh_CN.UTF-8", "LC_ALL=zh_CN.UTF-8"}
+			if !slices.Equal(got, want) {
+				t.Fatalf("emulator env %q, want %q", got, want)
+			}
+			if os.Getenv("LANG") != tc.inherited || os.Getenv("LC_ALL") != tc.inherited {
+				t.Fatal("parent environment changed")
+			}
+		})
 	}
 }
 

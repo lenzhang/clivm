@@ -1,13 +1,54 @@
 package harmony
 
 import (
+	"archive/zip"
+	"encoding/json"
 	"errors"
+	"io"
 	"regexp"
 	"strings"
 	"unicode"
 
 	provider "clivm/internal/providers/harmony"
 )
+
+// maxManifestBytes bounds the manifest read: module.json is small, and a
+// crafted or corrupt entry must not make the deploy hang or bloat memory.
+const maxManifestBytes = 1 << 20 // 1 MiB
+
+// HapBundleName reports the bundle a HAP package declares, from module.json
+// (stage model) or config.json (older FA packages). It returns "" when the
+// artifact is not a readable zip or declares no usable name, so callers keep
+// the app id they were given instead of guessing.
+func HapBundleName(artifact string) string {
+	z, err := zip.OpenReader(artifact)
+	if err != nil {
+		return ""
+	}
+	defer z.Close()
+	for _, name := range [...]string{"module.json", "config.json"} {
+		f, err := z.Open(name)
+		if err != nil {
+			continue
+		}
+		// One byte past the bound proves the entry is too large without
+		// reading all of it.
+		b, err := io.ReadAll(io.LimitReader(f, maxManifestBytes+1))
+		f.Close()
+		if err != nil || len(b) > maxManifestBytes {
+			continue
+		}
+		var manifest struct {
+			App struct {
+				BundleName string `json:"bundleName"`
+			} `json:"app"`
+		}
+		if json.Unmarshal(b, &manifest) == nil && identifier.MatchString(manifest.App.BundleName) {
+			return manifest.App.BundleName
+		}
+	}
+	return ""
+}
 
 // InstallError describes a rejected package, including failures reported with exit status zero.
 type InstallError struct {

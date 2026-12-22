@@ -301,6 +301,9 @@ func buildTieredRegistry(shareMgr *share.Manager, cfg unixnu.Config, tiers stora
 				helper := windows.NewWindowsAdapter(&windows.Client{Address: h.ControlEndpoint}, p.EnvironmentRecipe{
 					Target: h.Target, AppID: h.Metadata["app_id"],
 				})
+				helper.Live = func(ctx context.Context) (adapters.LiveSession, error) {
+					return prov.OpenLive(ctx, h.InstanceID)
+				}
 				if h.Target == p.TargetWindows {
 					return helper, nil
 				}
@@ -354,6 +357,9 @@ func buildTieredRegistry(shareMgr *share.Manager, cfg unixnu.Config, tiers stora
 				a.FallbackFrame = func(ctx context.Context) ([]byte, error) {
 					return ohos.ScreendumpPNG(ctx, h.InstanceID)
 				}
+				a.Live = func(ctx context.Context) (adapters.LiveSession, error) {
+					return ohos.OpenLive(ctx, h.InstanceID)
+				}
 				return a, nil
 			}, appBridgeFactory)
 	}
@@ -361,9 +367,11 @@ func buildTieredRegistry(shareMgr *share.Manager, cfg unixnu.Config, tiers stora
 	// 5. HarmonyOS NEXT Emulator (deveco-emu + emulator-only hdc/uitest)
 	if hmName := strings.TrimSpace(os.Getenv("CLIVM_HARMONY_EMULATOR")); hmName != "" {
 		hmProv := harmonyprov.NewHarmonyProvider(harmonyprov.Config{
-			Name:        hmName,
-			ImageRoot:   os.Getenv("CLIVM_HARMONY_IMAGE_ROOT"),
-			VerifyGuest: probeDevEcoGuest,
+			Name:      hmName,
+			ImageRoot: os.Getenv("CLIVM_HARMONY_IMAGE_ROOT"),
+			// The DevEco guest's clock can be seconds off and cannot be set.
+			MaxClockSkewMS: int64(envNumber("CLIVM_HARMONY_MAX_CLOCK_SKEW_MS", 1000, 600000)),
+			VerifyGuest:    probeDevEcoGuest,
 		})
 		reg.Register(
 			runtimeFor(hmProv, tiers.TemplateRoot),
@@ -439,6 +447,7 @@ func qemuConfigFromEnv(template string) (qemu.Config, string) {
 		log.Printf("Ignoring CLIVM_QEMU_EXTRA_ARGS: %v", err)
 	}
 	cfg.Probe, cfg.SyncClock = windows.ProbeGuest, windows.SyncGuestClock
+	cfg.BootTimeout = envDuration("CLIVM_QEMU_BOOT_TIMEOUT")
 	return cfg, template
 }
 
@@ -519,6 +528,38 @@ func unixnuConfigFromEnv() unixnu.Config {
 	return cfg
 }
 
+// envNumber returns 0 for a variable that is unset or out of range.
+func envNumber(key string, low, high int) int {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return 0
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < low || n > high {
+		log.Printf("Ignoring %s=%q: expected a whole number from %d to %d", key, v, low, high)
+		return 0
+	}
+	return n
+}
+
+// envDuration accepts a Go duration such as 10m, or whole seconds. It returns
+// 0 for a variable that is unset or under ten seconds.
+func envDuration(key string) time.Duration {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return 0
+	}
+	d, err := time.ParseDuration(v)
+	if n, e := strconv.Atoi(v); e == nil {
+		d, err = time.Duration(n)*time.Second, nil
+	}
+	if err != nil || d < 10*time.Second {
+		log.Printf("Ignoring %s=%q: expected a duration of at least 10s, such as 10m or 600", key, v)
+		return 0
+	}
+	return d
+}
+
 // openHarmonyConfigFromEnv reads the optional CLIVM_OPENHARMONY_* sizes and
 // boot timeout. An invalid value is logged and the default is kept.
 func openHarmonyConfigFromEnv(hdcPath string) harmonyprov.OpenHarmonyQEMUConfig {
@@ -530,32 +571,9 @@ func openHarmonyConfigFromEnv(hdcPath string) harmonyprov.OpenHarmonyQEMUConfig 
 			cfg.Width, cfg.Height = w, h
 		}
 	}
-	number := func(key string, low, high int) int {
-		v := strings.TrimSpace(os.Getenv(key))
-		if v == "" {
-			return 0
-		}
-		n, err := strconv.Atoi(v)
-		if err != nil || n < low || n > high {
-			log.Printf("Ignoring %s=%q: expected a whole number from %d to %d", key, v, low, high)
-			return 0
-		}
-		return n
-	}
-	cfg.CPUs = number("CLIVM_OPENHARMONY_CPUS", 2, 256)
-	cfg.MemoryMiB = number("CLIVM_OPENHARMONY_MEMORY_MIB", 1024, 1<<20)
-	if v := strings.TrimSpace(os.Getenv("CLIVM_OPENHARMONY_BOOT_TIMEOUT")); v != "" {
-		// Accept a Go duration such as 10m, or whole seconds.
-		d, err := time.ParseDuration(v)
-		if n, e := strconv.Atoi(v); e == nil {
-			d, err = time.Duration(n)*time.Second, nil
-		}
-		if err != nil || d < 10*time.Second {
-			log.Printf("Ignoring CLIVM_OPENHARMONY_BOOT_TIMEOUT=%q: expected a duration of at least 10s, such as 10m or 600", v)
-		} else {
-			cfg.BootTimeout = d
-		}
-	}
+	cfg.CPUs = envNumber("CLIVM_OPENHARMONY_CPUS", 2, 256)
+	cfg.MemoryMiB = envNumber("CLIVM_OPENHARMONY_MEMORY_MIB", 1024, 1<<20)
+	cfg.BootTimeout = envDuration("CLIVM_OPENHARMONY_BOOT_TIMEOUT")
 	return cfg
 }
 

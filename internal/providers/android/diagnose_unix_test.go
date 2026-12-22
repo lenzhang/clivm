@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -139,7 +140,7 @@ func TestEmulatorOptionsReachProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, err := os.ReadFile(argv)
-	want := "-avd\nPixel\n-no-window\n-no-audio\n-no-snapshot\n-gpu\nlavapipe\n-no-boot-anim\n-port\n5562\n-memory\n4096\n-prop\npersist.sys.timezone=Asia/Shanghai\n"
+	want := "-avd\nPixel\n-no-window\n-no-audio\n-no-snapshot\n-gpu\nlavapipe\n-no-boot-anim\n-port\n5562\n-grpc\n" + strconv.Itoa(r.grpcPort) + "\n-grpc-use-token\n-memory\n4096\n-prop\npersist.sys.timezone=Asia/Shanghai\n"
 	if err != nil || string(b) != want {
 		t.Fatalf("%q %v", b, err)
 	}

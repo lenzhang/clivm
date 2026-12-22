@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image/png"
 	"io"
+	"math/rand"
 	"net"
 	"os"
 	"os/exec"
@@ -36,6 +37,13 @@ func targetPort(target string) (string, error) {
 
 func ValidateTarget(target string) error { _, err := targetPort(target); return err }
 
+// The DevEco Emulator refuses -hdcport values outside this range, including
+// the ephemeral ports the kernel would otherwise hand out.
+const (
+	hdcPortMin = 10000
+	hdcPortMax = 16555
+)
+
 // HDC never falls back to the default (possibly USB-connected) device.
 type HDC struct {
 	Path, Target string
@@ -61,7 +69,8 @@ func (e *HDCError) Error() string {
 
 func (e *HDCError) Unwrap() error { return e.ExitError }
 
-func (h HDC) Run(ctx context.Context, args ...string) ([]byte, error) {
+// command names the target in every call, so hdc cannot pick a USB device.
+func (h HDC) command(ctx context.Context, args []string) (*exec.Cmd, error) {
 	if !strings.HasPrefix(h.Target, "127.0.0.1:") {
 		return nil, errors.New("expected loopback HDC target")
 	}
@@ -78,12 +87,52 @@ func (h HDC) Run(ctx context.Context, args ...string) ([]byte, error) {
 		}
 		prefix = append(prefix, "-s", h.Server)
 	}
-	out, err := exec.CommandContext(ctx, h.Path, append(prefix, args...)...).CombinedOutput()
+	return exec.CommandContext(ctx, h.Path, append(prefix, args...)...), nil
+}
+
+func (h HDC) Run(ctx context.Context, args ...string) ([]byte, error) {
+	cmd, err := h.command(ctx, args)
+	if err != nil {
+		return nil, err
+	}
+	out, err := cmd.CombinedOutput()
 	diagnostic := strings.TrimSpace(string(out))
 	if err != nil || strings.HasPrefix(diagnostic, "[Fail]") {
 		return out, &HDCError{ExitError: err, Output: diagnostic}
 	}
 	return out, nil
+}
+
+// Stream starts a command that keeps printing. Close ends it.
+func (h HDC) Stream(args ...string) (io.ReadCloser, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd, err := h.command(ctx, args)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	out, err := cmd.StdoutPipe()
+	if err == nil {
+		err = cmd.Start()
+	}
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	return &hdcStream{out, cmd, cancel}, nil
+}
+
+type hdcStream struct {
+	io.ReadCloser
+	cmd    *exec.Cmd
+	cancel context.CancelFunc
+}
+
+func (s *hdcStream) Close() error {
+	s.cancel()
+	s.ReadCloser.Close()
+	s.cmd.Wait()
+	return nil
 }
 
 type Tools struct{ Emulator, HDC string }
@@ -120,6 +169,11 @@ func DiscoverTools(t Tools) (Tools, error) {
 type Config struct {
 	Tools                   Tools
 	Name, Target, ImageRoot string
+	// MaxClockSkewMS raises the restore barrier's guest clock limit above
+	// the shared 1000 ms default; 0 keeps the default. The DevEco guest
+	// clock cannot be set (hdc shell is not root), so a skewed guest can
+	// only be reported, not corrected.
+	MaxClockSkewMS int64
 	// A guest-specific implementation must reset stale connections and
 	// capture a fresh guest frame that passes CheckCanaryFrame. The frame
 	// need not change: an idle home screen is static.
@@ -178,6 +232,48 @@ func (*HarmonyProvider) SupportedTargets() []protocol.TargetOS {
 }
 
 func (*HarmonyProvider) ExecutionKind() protocol.ExecutionKind { return protocol.ExecEmulator }
+
+// target resolves the HDC loopback address within the range the Emulator
+// accepts. An allocated target stays inside it; an explicit Config.Target
+// outside it is refused with the range in the message.
+func (p *HarmonyProvider) target() (string, error) {
+	if p.cfg.Target == "" {
+		return p.allocateTarget()
+	}
+	if err := ValidateTarget(p.cfg.Target); err != nil {
+		return "", err
+	}
+	port, _ := targetPort(p.cfg.Target)
+	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n < hdcPortMin || n > hdcPortMax {
+		return "", fmt.Errorf("emulator target %q is outside the port range the DevEco Emulator accepts, %d..%d", p.cfg.Target, hdcPortMin, hdcPortMax)
+	}
+	return p.cfg.Target, nil
+}
+
+// allocateTarget scans the accepted range from a random start for a free
+// loopback port, skipping addresses held by other instances even before
+// their emulator binds them.
+func (p *HarmonyProvider) allocateTarget() (string, error) {
+	used := make(map[string]bool, len(p.instances))
+	for _, i := range p.instances {
+		used[i.hdc.Target] = true
+	}
+	size := hdcPortMax - hdcPortMin + 1
+	start := rand.Intn(size)
+	for n := range size {
+		target := "127.0.0.1:" + strconv.Itoa(hdcPortMin+(start+n)%size)
+		if used[target] {
+			continue
+		}
+		l, err := net.Listen("tcp4", target)
+		if err != nil {
+			continue
+		}
+		l.Close()
+		return target, nil
+	}
+	return "", fmt.Errorf("no free loopback port in the range the DevEco Emulator accepts, %d..%d", hdcPortMin, hdcPortMax)
+}
 func (*HarmonyProvider) LifecycleCapabilities() protocol.LifecycleCapabilities {
 	return protocol.LifecycleCapabilities{
 		ColdBoot:             protocol.CapConditional,
@@ -198,18 +294,6 @@ func (p *HarmonyProvider) Create(ctx context.Context, s providers.InstanceSpec) 
 			s.TemplateDir = s.CheckpointPath
 		}
 	}
-	target := p.cfg.Target
-	if target == "" {
-		l, err := net.Listen("tcp4", "127.0.0.1:0")
-		if err != nil {
-			return nil, err
-		}
-		target = l.Addr().String()
-		l.Close()
-	}
-	if err := ValidateTarget(target); err != nil {
-		return nil, err
-	}
 	tools, err := DiscoverTools(p.cfg.Tools)
 	if err != nil {
 		return nil, err
@@ -218,6 +302,10 @@ func (p *HarmonyProvider) Create(ctx context.Context, s providers.InstanceSpec) 
 	defer p.mu.Unlock()
 	if p.instances[s.InstanceID] != nil {
 		return nil, errors.New("duplicate instance ID")
+	}
+	target, err := p.target()
+	if err != nil {
+		return nil, err
 	}
 	for _, i := range p.instances {
 		if i.hdc.Target == target {
@@ -299,6 +387,7 @@ func (p *HarmonyProvider) Start(ctx context.Context, id string) error {
 	}
 	cmd := exec.Command(i.emulator, p.args(i)...)
 	cmd.Stdout, cmd.Stderr = out, out
+	cmd.Env = zhCNEnv()
 	// A child that inherits the pipes must not keep Wait from returning.
 	cmd.WaitDelay = 2 * time.Second
 	if err := cmd.Start(); err != nil {
@@ -339,6 +428,19 @@ func (p *HarmonyProvider) Start(ctx context.Context, id string) error {
 			}
 		}
 	}
+}
+
+// zhCNEnv keeps the environment but replaces LANG and LC_ALL with the
+// locale the DevEco tools need. No system setting is touched.
+func zhCNEnv() []string {
+	env := make([]string, 0, len(os.Environ())+2)
+	for _, e := range os.Environ() {
+		if name, _, ok := strings.Cut(e, "="); ok && (name == "LANG" || name == "LC_ALL") {
+			continue
+		}
+		env = append(env, e)
+	}
+	return append(env, "LANG=zh_CN.UTF-8", "LC_ALL=zh_CN.UTF-8")
 }
 
 // bootTimeout names the stalled step. It wraps cause, so callers can still
@@ -517,14 +619,15 @@ func (p *HarmonyProvider) VerifyRestoreBarrier(ctx context.Context, id string) (
 	}
 	r.ChannelOK = true
 	// DevEco is read-only here. Repeat borderline failures within one second of the limit.
-	const retryLimit = maxClockSkewMS + 1000
-	err = checkClockSkew(r.ClockSkewMS)
+	limit := int64(p.cfg.MaxClockSkewMS)
+	retryLimit := skewLimitMS(limit) + 1000
+	err = checkDevEcoClockSkew(r.ClockSkewMS, limit)
 	if err != nil && r.ClockSkewMS >= -retryLimit && r.ClockSkewMS <= retryLimit {
 		r.ClockSkewMS, _, _, err = measureGuestClockSkew(ctx, h)
 		if err != nil {
 			return r, err
 		}
-		err = checkClockSkew(r.ClockSkewMS)
+		err = checkDevEcoClockSkew(r.ClockSkewMS, limit)
 	}
 	if err != nil {
 		return r, err

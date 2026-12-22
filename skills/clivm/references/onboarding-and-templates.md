@@ -90,11 +90,12 @@ window or replace an endpoint CLIVM manages are rejected.
 
 | Target | Variables |
 | --- | --- |
-| Android | `CLIVM_ANDROID_GPU` sets the emulator `-gpu` mode (default `swiftshader_indirect`). `CLIVM_ANDROID_EMULATOR_ARGS` adds emulator options, such as `-memory 4096`. |
-| Windows | `CLIVM_QEMU_DISPLAY`, `CLIVM_QEMU_RESOLUTION`, `CLIVM_QEMU_DISK_BUS` and `CLIVM_QEMU_EXTRA_ARGS`. |
+| Android | `CLIVM_ANDROID_GPU` sets the emulator `-gpu` mode (default `host` on macOS, and `swiftshader_indirect` elsewhere and with a snapshot). `CLIVM_ANDROID_EMULATOR_ARGS` adds emulator options, such as `-memory 4096`. |
+| Windows | `CLIVM_QEMU_DISPLAY`, `CLIVM_QEMU_RESOLUTION`, `CLIVM_QEMU_DISK_BUS`, `CLIVM_QEMU_EXTRA_ARGS` and `CLIVM_QEMU_BOOT_TIMEOUT` (default 3m; a busy host needs longer). |
 | macOS, apple-vz | `CLIVM_VZ_CPUS` (default 4), `CLIVM_VZ_MEMORY_MIB` (default 8192, at least 4096) and `CLIVM_VZ_DISPLAY` (default `1440x900@80`; at 150 PPI or more the guest uses a 2x backing scale, and UI bounds, screenshots and coordinate taps stay in frame pixels). `CLIVM_VZ_RUNNER` names a runner binary. |
 | macOS, UniXNU | `CLIVM_UNIXNU_GPU` (`virtio-gpu`, `ramfb`, or `droidvm-gpu` with crosvm), `CLIVM_UNIXNU_RESOLUTION` and, with QEMU, `CLIVM_UNIXNU_EXTRA_ARGS`. |
 | OpenHarmony | `CLIVM_OPENHARMONY_RESOLUTION` (default 360x720), `CLIVM_OPENHARMONY_CPUS` (at least 2), `CLIVM_OPENHARMONY_MEMORY_MIB` (default 4096) and `CLIVM_OPENHARMONY_BOOT_TIMEOUT` (default 3m; TCG emulation may need 10m). |
+| HarmonyOS (DevEco) | `CLIVM_HARMONY_EMULATOR` names the DevEco device. `CLIVM_HARMONY_MAX_CLOCK_SKEW_MS` (1000 to 600000, default 1000) accepts a guest clock that is off by more. That clock cannot be set, so do not run time-sensitive checks above 1000. |
 
 Extra-argument variables are split like a shell command line, with quotes
 and backslashes but no expansion. clivmd starts macOS guests with apple-vz

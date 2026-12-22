@@ -139,7 +139,7 @@ func assertFile(t *testing.T, path, want string) {
 }
 
 func TestInstallAndRefresh(t *testing.T) {
-	names := []string{"clivm", "clivmd", "clivm-relay", "clivm-macos-helper", "clivm-vz-runner", "clivm-vz.entitlements"}
+	names := []string{"clivm", "clivmd", "clivm-relay", "clivm-macos-helper", "clivm-vz-runner", "clivm-macos-encoder", "clivm-vz.entitlements"}
 	var entries []string
 	for _, name := range names {
 		entries = append(entries, "./"+name)

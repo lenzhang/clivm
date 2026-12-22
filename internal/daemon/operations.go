@@ -1,9 +1,11 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"clivm/internal/adapters"
+	harmony "clivm/internal/adapters/harmony"
 	"clivm/internal/hotdeploy"
 	p "clivm/internal/protocol"
 )
@@ -38,6 +41,15 @@ func (s *session) deploy(ctx context.Context, req p.DeployRequest) (p.DeployResp
 	if req.Mode == "" {
 		req.Mode = p.DeployUpgrade
 	}
+	// A HAP declares its own bundle name. A caller-given id that contradicts
+	// it must fail before the install, naming both, not diverge silently after.
+	if s.info.Target == p.TargetHarmonyOS {
+		if bundle := harmony.HapBundleName(req.ArtifactPath); bundle != "" {
+			if id := cmp.Or(req.AppID, s.info.AppID); id != "" && id != bundle {
+				return p.DeployResponse{}, invalid(fmt.Sprintf("app id %q does not match the HAP bundle %q", id, bundle))
+			}
+		}
+	}
 	report, err := s.device.DeployApp(ctx, req.ArtifactPath, req.Mode)
 	if err != nil {
 		return p.DeployResponse{}, err
@@ -55,7 +67,13 @@ func (s *session) deploy(ctx context.Context, req p.DeployRequest) (p.DeployResp
 		s.info.ArtifactSource = filepath.Clean(req.ArtifactPath)
 	}
 	if err := s.launchAndVerify(ctx, req); err != nil {
-		return p.DeployResponse{}, err
+		// The install already happened; report it and the launch failure as
+		// separate facts instead of dropping the install result.
+		return p.DeployResponse{
+			Session: s.info, AppID: s.info.AppID, BuildID: report.BuildID, PID: s.info.AppPID,
+			Replaced: report.Replaced, DurationMS: report.DurationMS,
+			AppStatus: s.info.AppStatus, AppCheck: s.info.AppCheck,
+		}, fmt.Errorf("install succeeded; launch failed: %w", err)
 	}
 	return p.DeployResponse{
 		Session: s.info, AppID: s.info.AppID, BuildID: report.BuildID, PID: s.info.AppPID,

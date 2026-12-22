@@ -27,6 +27,9 @@ type WindowsAdapter struct {
 	hash            [32]byte
 	// Never reissue an old handle after a window, tree or epoch change.
 	refBase, refEnd uint64
+	// Live is set before use when the hypervisor shows the guest's display.
+	// Without it a share asks the helper for each picture.
+	Live func(context.Context) (adapters.LiveSession, error)
 }
 
 var _ adapters.DeviceAdapter = (*WindowsAdapter)(nil)
@@ -284,6 +287,15 @@ func (a *WindowsAdapter) PerformAction(ctx context.Context, epoch uint64, r prot
 
 func (a *WindowsAdapter) InjectRemoteInput(ctx context.Context, e protocol.RemoteInputEvent) error {
 	return a.client.Call(ctx, "input", map[string]any{"remote": e}, nil)
+}
+
+// OpenLive carries the screen and the mouse. Text, keys and the wheel still go
+// through the helper.
+func (a *WindowsAdapter) OpenLive(ctx context.Context) (adapters.LiveSession, error) {
+	if a.Live == nil {
+		return nil, adapters.ErrNoLiveScreen
+	}
+	return a.Live(ctx)
 }
 
 func (a *WindowsAdapter) CaptureFrame(ctx context.Context, epoch uint64) (*protocol.FramePacket, error) {

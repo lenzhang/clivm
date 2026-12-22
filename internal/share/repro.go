@@ -71,15 +71,34 @@ func (m *Manager) ExportReproYAML(sessionID string) ([]byte, error) {
 	return exportYAML(m.RecordedSteps(sessionID))
 }
 
-func (s *session) targetAt(ctx context.Context, point *p.Rect) p.Selector {
+// targetAt names the control at a point, or the focused one for a nil point.
+// wait reads the UI tree now. Otherwise only a tree that was read before the
+// input and still matches the screen counts: a guest can take a second to
+// dump its UI, and a touch must not wait for that.
+func (s *session) targetAt(ctx context.Context, point *p.Rect, wait bool) p.Selector {
+	if !wait {
+		ui, unchanged := s.hints.current()
+		return findTarget(ui, point, unchanged)
+	}
 	budget := 350 * time.Millisecond
 	if point == nil {
 		budget = 60 * time.Millisecond
 	}
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	ui, err := s.device.InspectUI(ctx, s.epoch, p.UIQuery{Scope: "focused", Interactive: true})
+	ui, err := s.device.InspectUI(ctx, s.epoch, hintQuery)
 	if err != nil || ui == nil || (ui.Epoch != 0 && ui.Epoch != s.epoch) {
+		return p.Selector{}
+	}
+	return findTarget(ui, point, func(p.Rect) bool { return true })
+}
+
+var hintQuery = p.UIQuery{Scope: "focused", Interactive: true}
+
+// findTarget returns the smallest enabled control at point whose area passes
+// valid.
+func findTarget(ui *p.UISnapshot, point *p.Rect, valid func(p.Rect) bool) p.Selector {
+	if ui == nil {
 		return p.Selector{}
 	}
 	nodes := ui.Nodes
@@ -87,6 +106,7 @@ func (s *session) targetAt(ctx context.Context, point *p.Rect) p.Selector {
 		nodes = modal.Actions
 	}
 	var target p.Selector
+	var bounds p.Rect
 	var smallest int64
 	var visit func([]p.UINode)
 	visit = func(nodes []p.UINode) {
@@ -107,24 +127,27 @@ func (s *session) targetAt(ctx context.Context, point *p.Rect) p.Selector {
 			sel := p.Selector{Role: n.Role, Name: n.Name, TestID: n.TestID}
 			area := int64(b.W) * int64(b.H)
 			if sel != (p.Selector{}) && (smallest == 0 || area < smallest) {
-				target, smallest = sel, area
+				target, bounds, smallest = sel, b, area
 			}
 		}
 	}
 	visit(nodes)
+	if smallest == 0 || !valid(bounds) {
+		return p.Selector{}
+	}
 	return target
 }
 
 // Under writer, resolve the pre-input UI. Never commit a failed injection.
-func (s *session) prepareInput(ctx context.Context, ev p.RemoteInputEvent) *p.ActionRequest {
+func (s *session) prepareInput(ctx context.Context, ev p.RemoteInputEvent, wait bool) *p.ActionRequest {
 	switch ev.Kind {
 	case "pointer_move":
 		return nil
 	case "text":
-		return &p.ActionRequest{Kind: p.ActionType, Text: ev.Text, Target: s.targetAt(ctx, nil)}
+		return &p.ActionRequest{Kind: p.ActionType, Text: ev.Text, Target: s.targetAt(ctx, nil, wait)}
 	case "key":
 		if utf8.RuneCountInString(ev.Key) == 1 {
-			return &p.ActionRequest{Kind: p.ActionType, Text: ev.Key, Target: s.targetAt(ctx, nil)}
+			return &p.ActionRequest{Kind: p.ActionType, Text: ev.Key, Target: s.targetAt(ctx, nil, wait)}
 		}
 		return &p.ActionRequest{Kind: p.ActionKey, Key: ev.Key}
 	}
@@ -149,7 +172,7 @@ func (s *session) prepareInput(ctx context.Context, ev p.RemoteInputEvent) *p.Ac
 			return a
 		}
 	}
-	a.Target = s.targetAt(ctx, from)
+	a.Target = s.targetAt(ctx, from, wait)
 	if ev.Kind == "wheel" {
 		a.Kind = p.ActionSwipe
 		a.To = point(ev.X-ev.DeltaX, ev.Y-ev.DeltaY)

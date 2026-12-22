@@ -57,6 +57,7 @@ type Adapter struct {
 	AutoInject                 bool
 	bridgeMu                   sync.Mutex
 	bridgePort                 string
+	grpcPort                   atomic.Int64
 }
 
 var _ adapters.DeviceAdapter = (*Adapter)(nil)

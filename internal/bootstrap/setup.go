@@ -92,6 +92,7 @@ func Setup(ctx context.Context, o SetupOptions) (SetupReport, error) {
 		selected = []protocol.TargetOS{o.Target}
 		o.Download = true
 	}
+	r.buildShareEncoder(ctx)
 	var failures []error
 	for _, target := range selected {
 		if ctx.Err() != nil {
@@ -161,7 +162,7 @@ func (r *SetupReport) setupTarget(ctx context.Context, o SetupOptions, cfg *Host
 	case protocol.TargetMacOS:
 		effective.MacOSTemplate = first(o.Dir, effective.MacOSTemplate)
 		if runtime.GOOS == "darwin" {
-			if err := r.buildMacHelpers(ctx); err != nil {
+			if err := r.buildMacTools(ctx, guestTools...); err != nil {
 				return err
 			}
 		}

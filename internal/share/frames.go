@@ -5,12 +5,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
 	_ "image/png"
 	"time"
 
+	"clivm/internal/adapters"
 	"clivm/internal/protocol"
 )
 
@@ -38,11 +40,102 @@ type frameCache struct {
 	tried                bool
 }
 
+// liveRetry is how long to poll a guest whose live channel failed before
+// trying it again.
+const liveRetry = 5 * time.Second
+
+// capture feeds s.screen while someone watches, from the guest's own live
+// channel if it has one and by polling CaptureFrame otherwise.
 func (s *session) capture(ctx context.Context) {
 	s.encoding.Add(1)
 	defer s.encoding.Add(-1)
 	var cache frameCache
+	for ctx.Err() == nil && !s.expired() {
+		open, cancel := context.WithTimeout(ctx, liveRetry)
+		live, err := adapters.OpenLive(open, s.device)
+		cancel()
+		if err == nil {
+			s.stats.setSource("live")
+			s.follow(ctx, live)
+			continue
+		}
+		s.stats.setSource("polling")
+		poll, cancel := ctx, func() {}
+		if !errors.Is(err, errors.ErrUnsupported) {
+			poll, cancel = context.WithTimeout(ctx, liveRetry)
+		}
+		s.poll(poll, &cache)
+		cancel()
+	}
+}
+
+// follow publishes pictures from a live channel until it fails.
+func (s *session) follow(ctx context.Context, live adapters.LiveSession) {
+	s.setChannel(live)
+	ctx, cancel := context.WithCancel(ctx)
+	whole := make(chan struct{})
+	go func() {
+		defer close(whole)
+		s.wholePictures(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-whole
+		s.setChannel(nil)
+		live.Close()
+	}()
+	for {
+		f, err := live.NextFrame(ctx)
+		if err != nil || ctx.Err() != nil || s.expired() {
+			if ctx.Err() == nil {
+				// Do not spin on a guest that drops every connection.
+				select {
+				case <-ctx.Done():
+				case <-time.After(time.Second / 2):
+				}
+			}
+			return
+		}
+		// Viewers pace themselves. Another limit here would beat against
+		// theirs and lose pictures.
+		s.publish(f)
+	}
+}
+
+// wholePictures serves event stream and video viewers of a live channel,
+// including one who joins while the screen is still.
+func (s *session) wholePictures(ctx context.Context) {
+	var cache frameCache
+	var done uint64
+	for {
+		seq, next := s.screen.wait()
+		if seq != done {
+			cache = frameCache{}
+		}
+		if seq > 0 {
+			s.fanOut(func() *protocol.FramePacket { return s.screen.packet(s.epoch, s.lease.SessionID) }, seq != done, &cache)
+		}
+		done = seq
+		select {
+		case <-ctx.Done():
+			return
+		case <-next:
+		case <-s.wake:
+		}
+	}
+}
+
+// publish makes f the screen that viewers see.
+func (s *session) publish(f *adapters.LiveFrame) {
+	s.mu.Lock()
+	s.scale = f.Scale
+	s.mu.Unlock()
+	s.screen.publish(f, s.injected.Load())
+}
+
+func (s *session) poll(ctx context.Context, cache *frameCache) {
 	var repeats int
+	var last *image.RGBA
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	for {
@@ -69,40 +162,90 @@ func (s *session) capture(ctx context.Context) {
 		repeats++
 		if err == nil && f != nil && len(f.Data) > 0 && (f.Epoch == 0 || f.Epoch == s.epoch) &&
 			(f.SessionID == "" || f.SessionID == s.lease.SessionID) {
+			s.stats.capture.add(time.Since(start))
 			key := frameKey{sha256.Sum256(f.Data), f.Width, f.Height, f.Scale, f.Format}
 			changed := key != cache.key
 			if changed {
 				repeats = 0
-				cache = frameCache{key: key}
+				*cache = frameCache{key: key}
+				last = s.publishPacket(f, last)
 			}
-			s.mu.Lock()
-			s.scale = f.Scale
-			var pending []*viewer
-			for _, v := range s.viewers {
-				if changed || !v.sent {
-					pending = append(pending, v)
-				}
-			}
-			s.mu.Unlock()
-			for _, v := range pending {
-				if ctx.Err() != nil || v.ctx.Err() != nil {
-					continue
-				}
-				msg := cache.message(f, v.format)
-				// Replace stale frames so a slow reader sees the final change.
-				select {
-				case <-v.frame:
-				default:
-				}
-				v.frame <- msg
-				v.sent = true
-			}
+			s.fanOut(func() *protocol.FramePacket { return f }, changed, cache)
 		}
 		delay := s.interval
 		if repeats >= 3 {
 			delay = max(delay, time.Second/4)
 		}
 		timer.Reset(delay - time.Since(start))
+	}
+}
+
+// publishPacket decodes a polled PNG, so that viewers get only the part that
+// changed. JPEG goes to them as it is, since coding it again costs detail.
+func (s *session) publishPacket(f *protocol.FramePacket, last *image.RGBA) *image.RGBA {
+	out := &adapters.LiveFrame{Width: f.Width, Height: f.Height, Scale: f.Scale, Captured: f.Captured}
+	if out.Captured.IsZero() {
+		out.Captured = time.Now()
+	}
+	if f.Format == "png" && s.liveViewers() {
+		if src, _, err := image.Decode(bytes.NewReader(f.Data)); err == nil {
+			b := src.Bounds()
+			img, ok := src.(*image.RGBA)
+			if !ok || b.Min != (image.Point{}) {
+				img = image.NewRGBA(image.Rectangle{Max: b.Size()})
+				scaleNearest(img, src, b, b.Dx(), b.Dy())
+			}
+			out.Image, out.Dirty = img, adapters.ChangedArea(last, img)
+			s.publish(out)
+			return img
+		}
+	}
+	out.Data, out.Format = f.Data, f.Format
+	s.publish(out)
+	return nil
+}
+
+func (s *session) liveViewers() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, v := range s.viewers {
+		if v.format == "live" {
+			return true
+		}
+	}
+	return false
+}
+
+// fanOut gives event stream and video viewers a whole picture. Live viewers
+// read s.screen themselves.
+func (s *session) fanOut(packet func() *protocol.FramePacket, changed bool, cache *frameCache) {
+	s.mu.Lock()
+	var pending []*viewer
+	for _, v := range s.viewers {
+		if v.format != "live" && (changed || !v.sent) {
+			pending = append(pending, v)
+		}
+	}
+	s.mu.Unlock()
+	if len(pending) == 0 {
+		return
+	}
+	f := packet()
+	if f == nil {
+		return
+	}
+	for _, v := range pending {
+		if v.ctx.Err() != nil {
+			continue
+		}
+		msg := cache.message(f, v.format)
+		// Replace stale frames so a slow reader sees the final change.
+		select {
+		case <-v.frame:
+		default:
+		}
+		v.frame <- msg
+		v.sent = true
 	}
 }
 

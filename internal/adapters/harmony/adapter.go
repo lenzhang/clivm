@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"image/png"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -29,7 +30,11 @@ type HarmonyAdapter struct {
 	// gesture pairs a share viewer's press and release.
 	gesture adapters.Gesture
 	// FallbackFrame is set before use when the runtime exposes a framebuffer.
-	FallbackFrame   func(context.Context) ([]byte, error)
+	FallbackFrame func(context.Context) ([]byte, error)
+	// Live is set before use when the runtime has a display and touch panel
+	// of its own. Without it a share reads the screen from one hdc shell.
+	Live            func(context.Context) (adapters.LiveSession, error)
+	stream          func(...string) (io.ReadCloser, error)
 	run             func(context.Context, ...string) ([]byte, error)
 	recipe          protocol.EnvironmentRecipe
 	mu              sync.Mutex
@@ -45,6 +50,10 @@ type HarmonyAdapter struct {
 	seen      map[[32]byte]bool
 	seenOrder [][32]byte
 	nextSeq   uint64
+	// lastInstallErr is the parsed outcome of the newest DeployApp, so later
+	// probes can say why a session that failed to install holds no app.
+	// Only DeployApp writes it and only the daemon's serialized RPCs read.
+	lastInstallErr error
 }
 
 var _ adapters.DeviceAdapter = (*HarmonyAdapter)(nil)
@@ -59,7 +68,7 @@ func NewHarmonyAdapter(h provider.HDC, r protocol.EnvironmentRecipe) (*HarmonyAd
 	if !identifier.MatchString(r.AppID) {
 		return nil, errors.New("invalid bundle name")
 	}
-	return &HarmonyAdapter{run: h.Run, recipe: r, seen: make(map[[32]byte]bool)}, nil
+	return &HarmonyAdapter{run: h.Run, stream: h.Stream, recipe: r, seen: make(map[[32]byte]bool)}, nil
 }
 
 func (*HarmonyAdapter) Name() string { return "hdc-uitest" }
@@ -122,6 +131,13 @@ func (a *HarmonyAdapter) CaptureFrame(ctx context.Context, epoch uint64) (*proto
 		return nil, err
 	}
 	return &protocol.FramePacket{Epoch: epoch, FrameID: a.frame.Add(1), Format: "png", Width: cfg.Width, Height: cfg.Height, Scale: 1, Data: b, Captured: time.Now()}, nil
+}
+
+func (a *HarmonyAdapter) OpenLive(ctx context.Context) (adapters.LiveSession, error) {
+	if a.Live != nil {
+		return a.Live(ctx)
+	}
+	return openShellScreen(ctx, a.stream)
 }
 
 func (a *HarmonyAdapter) inspect(ctx context.Context, epoch uint64) (*protocol.UISnapshot, error) {
@@ -282,6 +298,9 @@ func (a *HarmonyAdapter) InjectRemoteInput(ctx context.Context, e protocol.Remot
 
 func (a *HarmonyAdapter) DeployApp(ctx context.Context, artifact string, mode protocol.DeployMode) (adapters.DeployReport, error) {
 	start := time.Now()
+	// The HAP names the bundle the session must follow. Read it before the
+	// install so a missing or corrupt manifest simply leaves the caller's id.
+	bundle := HapBundleName(artifact)
 	switch mode {
 	case protocol.DeployUpgrade, protocol.DeployHot, protocol.DeployReinstall:
 	case protocol.DeployClean:
@@ -293,7 +312,15 @@ func (a *HarmonyAdapter) DeployApp(ctx context.Context, artifact string, mode pr
 	}
 	out, err := a.run(ctx, "install", "-r", artifact)
 	err = parseInstallResult(out, err)
-	return adapters.DeployReport{AppID: a.recipe.AppID, Replaced: err == nil, DurationMS: time.Since(start).Milliseconds()}, err
+	a.lastInstallErr = err
+	rep := adapters.DeployReport{AppID: a.recipe.AppID, Replaced: err == nil, DurationMS: time.Since(start).Milliseconds()}
+	// A successful deploy hands the session the bundle the artifact declares,
+	// so launch, proc and stop agree with what was installed.
+	if err == nil && bundle != "" {
+		a.recipe.AppID = bundle
+		rep.AppID = bundle
+	}
+	return rep, err
 }
 
 func (a *HarmonyAdapter) LaunchApp(ctx context.Context, id string) (int, error) {
@@ -370,6 +397,15 @@ func (a *HarmonyAdapter) StopApp(ctx context.Context, id string) error {
 
 func (a *HarmonyAdapter) ProcessGroup(ctx context.Context, id string) (*protocol.ProcessGroupStatus, error) {
 	if id != a.recipe.AppID {
+		// An empty session asks about "" and deserves the real reason: nothing
+		// is installed, and the last install error says why.
+		if id == "" {
+			msg := "no app is deployed in this session"
+			if a.lastInstallErr != nil {
+				msg += "; last install: " + a.lastInstallErr.Error()
+			}
+			return nil, errors.New(msg)
+		}
 		return nil, errors.New("unexpected bundle")
 	}
 	b, err := a.run(ctx, "shell", "pidof", id)

@@ -48,8 +48,9 @@ type RelayServer struct {
 func NewRelayServer() *RelayServer { return &RelayServer{} }
 
 type tunnel struct {
-	ready chan struct{}
-	proxy *httputil.ReverseProxy
+	ready     chan struct{}
+	proxy     *httputil.ReverseProxy
+	transport *http.Transport
 }
 
 func (relay *RelayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -57,7 +58,7 @@ func (relay *RelayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		relay.register(w, r)
 		return
 	}
-	id, _ := route(r)
+	id, action := route(r)
 	relay.mu.Lock()
 	t := relay.routes[id]
 	relay.mu.Unlock()
@@ -74,7 +75,72 @@ func (relay *RelayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "share unavailable", http.StatusBadGateway)
 		return
 	}
+	if action == "live" {
+		t.live(w, r)
+		return
+	}
 	t.proxy.ServeHTTP(w, r)
+}
+
+// live joins a viewer's WebSocket to a two-way HTTP/2 stream in the tunnel,
+// because HTTP/2 has no Upgrade. It forwards bytes and reads none of them.
+func (t *tunnel) live(w http.ResponseWriter, r *http.Request) {
+	key, err := wsKey(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	in, out := io.Pipe()
+	defer in.Close()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://guest"+r.URL.RequestURI(), in)
+	if err != nil {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+	// The browser waits for this answer. Give up with it.
+	stop := context.AfterFunc(r.Context(), cancel)
+	res, err := t.transport.RoundTrip(req)
+	stop()
+	if err != nil {
+		http.Error(w, "share unavailable", http.StatusBadGateway)
+		return
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		http.Error(w, "share unavailable", res.StatusCode)
+		return
+	}
+	conn, rw, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		http.Error(w, "upgrade unavailable", http.StatusBadRequest)
+		return
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Time{})
+	if wsReply(conn, key) != nil {
+		return
+	}
+	go func() {
+		// Either side ending the connection ends both.
+		defer cancel()
+		_, err := io.Copy(out, rw.Reader)
+		out.CloseWithError(err)
+	}()
+	buf := make([]byte, 64<<10)
+	for {
+		n, err := res.Body.Read(buf)
+		if n > 0 {
+			conn.SetWriteDeadline(time.Now().Add(2 * writeTimeout))
+			if _, werr := conn.Write(buf[:n]); werr != nil {
+				return
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
 }
 
 func (relay *RelayServer) register(w http.ResponseWriter, r *http.Request) {
@@ -151,6 +217,7 @@ func (relay *RelayServer) register(w http.ResponseWriter, r *http.Request) {
 	}
 	res.Body.Close()
 	conn.SetDeadline(time.Time{})
+	t.transport = tr
 	t.proxy = &httputil.ReverseProxy{
 		Transport: tr,
 		Rewrite: func(pr *httputil.ProxyRequest) {

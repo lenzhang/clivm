@@ -24,8 +24,10 @@ type ControlCallback func(target protocol.ControlOwner) error
 
 // Manager's zero value is ready to use. Set configuration before first use.
 type Manager struct {
-	LANBaseURL  string        // Public daemon origin, default http://127.0.0.1:7331
-	FPS         int           // Default 20, capped at 60
+	LANBaseURL string // Public daemon origin, default http://127.0.0.1:7331
+	// FPS limits pictures per second, at most 60. The default is 30, and 60
+	// for viewers of hardware-encoded H.264.
+	FPS         int
 	IdleTimeout time.Duration // Controller inactivity, default two minutes
 
 	mu       sync.Mutex
@@ -50,6 +52,7 @@ type session struct {
 	device         adapters.DeviceAdapter
 	control        ControlCallback
 	interval, idle time.Duration
+	fixedRate      bool // interval was set by the owner
 	ctx            context.Context
 	cancel         context.CancelFunc
 	done           chan struct{}
@@ -62,21 +65,35 @@ type session struct {
 	encoding    *atomic.Int64
 	wake        chan struct{}
 	scale       float64
-	videos      sync.WaitGroup
+	encoders    sync.WaitGroup // viewers with an encoder process
+	screen      *screen
+	stats       statistics
+
+	// channel carries input while the guest has a live screen. Its lock is
+	// held during one injection, so closing the channel waits for it.
+	channelMu sync.Mutex
+	channel   adapters.LiveSession
+	injected  atomic.Uint64 // number of the last input that reached the guest
+	lastInput atomic.Int64  // its time, in Unix nanoseconds
+	uiRest    atomic.Int64  // see uiHints.rest, kept between controllers
 
 	// Serialize daemon transitions and guest writes independently of capture.
 	writer sync.Mutex
 	holder string
 	timer  *time.Timer
 	repro  recorder
+	hints  *uiHints // while someone has control
+	// status is what viewers see of holder and repro, readable without
+	// waiting for an injection that holds writer.
+	status atomic.Pointer[viewerStatus]
 }
 
 type viewer struct {
 	ctx    context.Context
 	frame  chan []byte
 	state  chan struct{}
-	format string
-	sent   bool // owned by the capture loop
+	format string // "live", "video", or the format an event stream asked for
+	sent   bool   // owned by the capture loop
 }
 
 func secret() string {
@@ -143,7 +160,7 @@ func (m *Manager) StartShare(ctx context.Context, sess protocol.SessionInfo, ada
 	}
 	fps := m.FPS
 	if fps <= 0 {
-		fps = 20
+		fps = 30
 	}
 	idle := m.IdleTimeout
 	if idle <= 0 {
@@ -152,10 +169,12 @@ func (m *Manager) StartShare(ctx context.Context, sess protocol.SessionInfo, ada
 	life, cancel := context.WithDeadline(context.Background(), expires)
 	s := &session{
 		lease: lease, epoch: sess.Identity.Epoch, device: adapter, control: onControl,
-		interval: time.Second / time.Duration(min(fps, 60)), idle: idle,
+		interval: time.Second / time.Duration(min(fps, 60)), fixedRate: m.FPS > 0, idle: idle,
 		ctx: life, cancel: cancel, done: make(chan struct{}),
 		wake: make(chan struct{}, 1), viewers: make(map[string]*viewer), encoding: &m.encoding,
+		screen: newScreen(),
 	}
+	s.status.Store(&viewerStatus{})
 	m.mu.Lock()
 	if m.shares == nil {
 		m.shares = make(map[string]*session)
@@ -179,7 +198,7 @@ func (m *Manager) StartShare(ctx context.Context, sess protocol.SessionInfo, ada
 		if done != nil {
 			<-done
 		}
-		s.videos.Wait()
+		s.encoders.Wait()
 		m.mu.Lock()
 		delete(m.shares, sid)
 		close(s.done)
@@ -215,10 +234,10 @@ func (s *session) subscribe(v *viewer, id string) bool {
 	if len(s.viewers) >= s.lease.MaxViewers || s.expired() || v.ctx.Err() != nil {
 		return false
 	}
-	// Shutdown takes mu after cancellation, so every video is registered
-	// before it begins waiting for the encoders to exit.
-	if v.format == "video" {
-		s.videos.Add(1)
+	// Shutdown takes mu after cancellation, so every such viewer is
+	// registered before it begins waiting for the encoders to exit.
+	if v.format == "video" || v.format == "live" {
+		s.encoders.Add(1)
 	}
 	s.viewers[id] = v
 	if len(s.viewers) > 1 {
