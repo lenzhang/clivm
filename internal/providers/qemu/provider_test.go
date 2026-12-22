@@ -272,7 +272,8 @@ func TestDeviceOptions(t *testing.T) {
 	}
 	_, vm := p.commands(i, "none")
 	line := strings.Join(vm, " ")
-	for _, want := range []string{"-device virtio-gpu-pci,xres=1920,yres=1080", "-device nvme,drive=os,serial=clivm-os,bootindex=0", "-device usb-storage,drive=iso"} {
+	for _, want := range []string{"-device virtio-gpu-pci,xres=1920,yres=1080", "-device nvme,drive=os,serial=clivm-os,bootindex=0", "-device usb-storage,drive=iso",
+		"-device usb-kbd,msos-desc=off", "-device usb-tablet,msos-desc=off"} {
 		if !strings.Contains(line, want) {
 			t.Errorf("missing %q in %s", want, line)
 		}

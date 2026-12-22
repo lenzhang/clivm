@@ -320,6 +320,13 @@ func (i *instance) cleanup() error {
 
 func escapeOption(path string) string { return strings.ReplaceAll(path, ",", ",,") }
 
+// usbAwake takes away the Microsoft descriptor with which QEMU's input devices
+// ask Windows to suspend them after a few idle seconds. While Windows wakes
+// the tablet, QEMU merges the press with the movement that follows it. The
+// first drag after a pause then began about 60 ms along its way, beside the
+// title bar that the person had pressed.
+const usbAwake = "msos-desc=off"
+
 func (p *WindowsHVFProvider) commands(i *instance, display string) (chip, vm []string) {
 	c := p.cfg
 	vm = []string{"-machine", "virt,gic-version=3", "-accel", "hvf", "-cpu", "host", "-smp", strconv.Itoa(c.CPUs), "-m", strconv.Itoa(c.MemoryMiB),
@@ -338,7 +345,7 @@ func (p *WindowsHVFProvider) commands(i *instance, display string) (chip, vm []s
 			"-drive", "if=pflash,unit=1,format=raw,file="+nvram)
 	}
 	vm = append(vm, "-drive", "if=none,id=os,format=qcow2,backing.read-only=on,backing.file.locking=off,file="+disk,
-		"-device", c.diskDevice(), "-device", "qemu-xhci", "-device", "usb-kbd", "-device", "usb-tablet")
+		"-device", c.diskDevice(), "-device", "qemu-xhci", "-device", "usb-kbd,"+usbAwake, "-device", "usb-tablet,"+usbAwake)
 	if !c.DisableTPM {
 		// The Physical Presence Interface maps a sub-page RAM region at an x86
 		// address. HVF rejects it with HV_BAD_ARGUMENT and QEMU aborts. AArch64
