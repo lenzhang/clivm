@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -338,6 +339,43 @@ exit 3`, `exit 1`)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatal("emulator log outlived Destroy", err)
+	}
+}
+
+func TestDevEcoEmulatorLocale(t *testing.T) {
+	for _, tc := range []struct{ name, inherited string }{
+		{"replaces another locale", "en_US.UTF-8"},
+		{"replaces C", "C"},
+		{"replaces an empty locale", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logPath := filepath.Join(t.TempDir(), "emu-env")
+			t.Setenv("EMU_ENV_LOG", logPath)
+			t.Setenv("LANG", tc.inherited)
+			t.Setenv("LC_ALL", tc.inherited)
+			t.Setenv("CLIVM_LOCALE_KEEP", "kept")
+			p, _ := fakeDevEco(t, `env | grep -E '^(LANG|LC_ALL|CLIVM_LOCALE_KEEP)=' >> "$EMU_ENV_LOG"
+exec sleep 30`, `echo true`)
+			defer p.Destroy(context.Background(), "dev")
+			if err := p.Start(t.Context(), "dev"); err != nil {
+				t.Fatal(err)
+			}
+			b, err := os.ReadFile(logPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The shim shell may move LANG within its own environ, so
+			// compare the set: the locale is replaced, other variables stay.
+			got := strings.Split(strings.TrimSpace(string(b)), "\n")
+			slices.Sort(got)
+			want := []string{"CLIVM_LOCALE_KEEP=kept", "LANG=zh_CN.UTF-8", "LC_ALL=zh_CN.UTF-8"}
+			if !slices.Equal(got, want) {
+				t.Fatalf("emulator env %q, want %q", got, want)
+			}
+			if os.Getenv("LANG") != tc.inherited || os.Getenv("LC_ALL") != tc.inherited {
+				t.Fatal("parent environment changed")
+			}
+		})
 	}
 }
 

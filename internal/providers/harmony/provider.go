@@ -341,6 +341,7 @@ func (p *HarmonyProvider) Start(ctx context.Context, id string) error {
 	}
 	cmd := exec.Command(i.emulator, p.args(i)...)
 	cmd.Stdout, cmd.Stderr = out, out
+	cmd.Env = zhCNEnv()
 	// A child that inherits the pipes must not keep Wait from returning.
 	cmd.WaitDelay = 2 * time.Second
 	if err := cmd.Start(); err != nil {
@@ -381,6 +382,19 @@ func (p *HarmonyProvider) Start(ctx context.Context, id string) error {
 			}
 		}
 	}
+}
+
+// zhCNEnv keeps the environment but replaces LANG and LC_ALL with the
+// locale the DevEco tools need. No system setting is touched.
+func zhCNEnv() []string {
+	env := make([]string, 0, len(os.Environ())+2)
+	for _, e := range os.Environ() {
+		if name, _, ok := strings.Cut(e, "="); ok && (name == "LANG" || name == "LC_ALL") {
+			continue
+		}
+		env = append(env, e)
+	}
+	return append(env, "LANG=zh_CN.UTF-8", "LC_ALL=zh_CN.UTF-8")
 }
 
 // bootTimeout names the stalled step. It wraps cause, so callers can still
