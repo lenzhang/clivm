@@ -293,6 +293,8 @@ type WarmSnapshotResponse struct {
 type SnapshotSaveRequest struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
+	// DiskOnly saves space, but the guest then boots on every restore.
+	DiskOnly bool `json:"disk_only,omitempty"`
 }
 
 type SnapshotCloneRequest struct {

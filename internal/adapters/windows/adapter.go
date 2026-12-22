@@ -57,11 +57,22 @@ func ProbeGuest(ctx context.Context, address string) (int64, bool, error) {
 	return (&WindowsAdapter{client: &Client{Address: address}}).Probe(ctx, address)
 }
 
+// ReachGuest returns nil if a helper answers at address, even with an error.
+// It can be assigned to qemu.Config.Reach.
+func ReachGuest(ctx context.Context, address string) error {
+	err := (&Client{Address: address}).Call(ctx, "version", nil, nil)
+	var refused *RPCError
+	if errors.As(err, &refused) {
+		return nil
+	}
+	return err
+}
+
 // SyncGuestClock sends the host time to the helper at address, whose service
-// sets the guest clock by the difference, up to 5 seconds. It corrects the
-// up to one second that Windows loses when it reads the hardware clock at
-// boot, and returns the offset applied. It can be assigned to
-// qemu.Config.SyncClock.
+// sets the guest clock by the difference: back by up to 5 seconds, forward by
+// up to ten years. It corrects the up to one second that Windows loses when
+// it reads the hardware clock at boot, and the time since a memory snapshot.
+// It returns the offset applied and can be assigned to qemu.Config.SyncClock.
 func SyncGuestClock(ctx context.Context, address string) (int64, error) {
 	var reply struct {
 		OffsetMS int64 `json:"offset_ms"`

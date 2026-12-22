@@ -329,6 +329,17 @@ func (s *session) newEpoch() {
 	s.exec = engine.NewExecutor(&s.info, s.device, s.app)
 }
 
+func (s *session) endApp(ctx context.Context) error {
+	group, err := s.device.ProcessGroup(ctx, s.info.AppID)
+	if err != nil {
+		return err
+	}
+	if group == nil || !slices.ContainsFunc(group.Members, func(m p.ProcessMember) bool { return m.Running }) {
+		return nil
+	}
+	return s.device.StopApp(ctx, s.info.AppID)
+}
+
 const maxClockSkewMS = 1000
 
 func (s *session) restoreBarrier(ctx context.Context, startup p.DeployRequest) error {
@@ -363,6 +374,12 @@ func (s *session) restoreBarrier(ctx context.Context, startup p.DeployRequest) e
 		return errors.New("empty or stale graphics canary")
 	}
 	s.info.Phase = p.PhaseGraphicsCanaryOK
+	if r.Continued && s.info.AppID != "" {
+		// The app starts anew from its saved data, as after a boot.
+		if err := s.endApp(ctx); err != nil {
+			return fmt.Errorf("end the app that ran in the snapshot: %w", err)
+		}
+	}
 	switch {
 	case startup.ArtifactPath != "":
 		_, err = s.deploy(ctx, startup)

@@ -21,6 +21,7 @@ import (
 
 	p "clivm/internal/protocol"
 	"clivm/internal/providers"
+	"clivm/internal/providers/qemu"
 	"clivm/internal/storage"
 )
 
@@ -265,6 +266,10 @@ func walk(dir string, visit func(string, string, fs.DirEntry) error) error {
 		if !local(rel) || !d.IsDir() && !d.Type().IsRegular() {
 			return fmt.Errorf("%w: unsafe entry %q", ErrInvalid, rel)
 		}
+		if rel == qemu.MemoryDir && d.IsDir() {
+			// Only for this machine, and the guest starts without it too.
+			return filepath.SkipDir
+		}
 		return visit(path, rel, d)
 	})
 }
@@ -475,14 +480,15 @@ func (s *Store) Create(ctx context.Context, info p.SnapshotInfo, templateDir str
 	return result, nil
 }
 
-func copyTree(ctx context.Context, src, dst string) error {
+// copyTree leaves out the memory state unless the copy stays in this store.
+func copyTree(ctx context.Context, src, dst string, memory bool) error {
 	entries, err := os.ReadDir(src)
 	if err != nil {
 		return err
 	}
 	driver := storage.NewDriver()
 	for _, e := range entries {
-		if e.Name() == manifest {
+		if e.Name() == manifest || e.Name() == qemu.MemoryDir && !memory {
 			continue
 		}
 		clone := driver.CloneFile
@@ -521,7 +527,7 @@ func (s *Store) Clone(ctx context.Context, src, dst, description string) (p.Snap
 		if description != "" {
 			info.Description = description
 		}
-		return info, copyTree(ctx, filepath.Join(s.root, src), dir)
+		return info, copyTree(ctx, filepath.Join(s.root, src), dir, true)
 	})
 	if err != nil {
 		return p.SnapshotInfo{}, err

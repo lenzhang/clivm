@@ -45,7 +45,7 @@ Session precedence is explicit ID or --session, CLIVM_SESSION, .clivm/current_se
   template prepare --target macos --name NAME [--out DIR]
       (--ipsw FILE | --download | --source BUNDLE) [--helper PATH] [--disk-size 64G]
   template warm [SESSION] --name SNAP [--template-dir DIR]
-  snapshot save [SESSION] NAME [--description TEXT]
+  snapshot save [SESSION] NAME [--description TEXT] [--disk-only]
   snapshot list [--target OS] | snapshot inspect NAME | snapshot delete NAME
   snapshot clone SRC DST [--description TEXT]
   snapshot export NAME OUT.TAR.GZ|DIR [--standalone] | snapshot import SRC [--name NAME]

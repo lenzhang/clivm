@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"os/exec"
@@ -23,6 +24,11 @@ import (
 // windows.WindowsAdapter.Probe implements this contract.
 type GuestProbe func(ctx context.Context, address string) (guestUnixMS int64, graphicsOK bool, err error)
 
+// GuestReach returns nil once anything answers at address. It is a smaller
+// request than GuestProbe and may run several times at once.
+// windows.ReachGuest implements it.
+type GuestReach func(ctx context.Context, address string) error
+
 // ClockSync sets the guest clock to the host's and returns the offset the
 // guest applied. windows.SyncGuestClock implements it.
 type ClockSync func(ctx context.Context, address string) (offsetMS int64, err error)
@@ -37,6 +43,8 @@ type Config struct {
 	CPUs, MemoryMiB                int
 	ControlPort, VNCPort           int // TCP ports, zero selects free loopback ports
 	Probe                          GuestProbe
+	// Reach, if set, finds the moment the guest answers sooner than Probe.
+	Reach GuestReach
 	// SyncClock, if set, corrects a guest clock that the probe finds more
 	// than 100 ms off. Helpers without it keep the skew they report.
 	SyncClock                            ClockSync
@@ -72,15 +80,23 @@ type WindowsHVFProvider struct {
 	graphicsWait time.Duration
 	// How long the barrier waits for the helper to answer at all.
 	barrierWait time.Duration
+	// How long a guest that continues from saved memory has to answer
+	// before it boots instead.
+	continuedWait time.Duration
 }
 
 type instance struct {
 	mu                       sync.Mutex
 	dir, endpoint, socketDir string
 	template                 string
+	base, format             string // of the disk below the instance's overlay
 	vnc                      int
 	vm, chip                 *process
 	destroyed                bool
+	// memory is the snapshot whose memory state the first start continues.
+	// continued tells that it did, until the barrier has passed.
+	memory    string
+	continued bool
 }
 
 var _ providers.RuntimeProvider = (*WindowsHVFProvider)(nil)
@@ -121,7 +137,7 @@ func NewWindowsHVFProvider(cfg Config) *WindowsHVFProvider {
 			}
 		}
 	}
-	return &WindowsHVFProvider{cfg: cfg, instances: map[string]*instance{}, graphicsWait: 15 * time.Second, barrierWait: cfg.BootTimeout}
+	return &WindowsHVFProvider{cfg: cfg, instances: map[string]*instance{}, graphicsWait: 15 * time.Second, barrierWait: cfg.BootTimeout, continuedWait: 30 * time.Second}
 }
 
 func (p *WindowsHVFProvider) Name() string {
@@ -227,7 +243,7 @@ func (p *WindowsHVFProvider) Create(ctx context.Context, s providers.InstanceSpe
 	if err != nil {
 		return nil, err
 	}
-	i := &instance{dir: dir, template: src}
+	i := &instance{dir: dir, template: src, memory: s.CheckpointPath}
 	keep := false
 	defer func() {
 		if !keep {
@@ -264,6 +280,7 @@ func (p *WindowsHVFProvider) Create(ctx context.Context, s providers.InstanceSpe
 	if err = p.copyPlatform(src, dir); err != nil {
 		return nil, err
 	}
+	i.base, i.format = base, format
 	if _, err = storage.CreateQCOW2Overlay(ctx, p.cfg.QEMUImg, base, format, filepath.Join(dir, disk)); err != nil {
 		return nil, err
 	}
@@ -330,7 +347,7 @@ const usbAwake = "msos-desc=off"
 func (p *WindowsHVFProvider) commands(i *instance, display string) (chip, vm []string) {
 	c := p.cfg
 	vm = []string{"-machine", "virt,gic-version=3", "-accel", "hvf", "-cpu", "host", "-smp", strconv.Itoa(c.CPUs), "-m", strconv.Itoa(c.MemoryMiB),
-		"-display", display, "-vnc", fmt.Sprintf("127.0.0.1:%d", i.vnc-5900), "-device", c.displayDevice(i.dir)}
+		"-display", display, "-vnc", vncOption(i.vnc), "-device", c.displayDevice(i.dir)}
 	if c.KernelPath != "" {
 		vm = append(vm, "-kernel", c.KernelPath)
 		if c.InitrdPath != "" {
@@ -438,39 +455,99 @@ func (p *WindowsHVFProvider) Start(ctx context.Context, id string) error {
 		if i.vm != nil {
 			return errors.New("instance already started")
 		}
-		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-		chip, vm := p.commands(i, DisplayOption(ctx, p.cfg.QEMU))
-		var err error
-		defer func() {
-			if err != nil {
-				i.stop()
-			}
-		}()
-		if !p.cfg.DisableTPM {
-			i.chip, err = spawn(i.dir, p.cfg.SWTPM, chip)
+		display := DisplayOption(ctx, p.cfg.QEMU)
+		saved := i.memory
+		i.memory, i.continued = "", false // later starts boot from the instance's own disk
+		if key, err := p.memoryKey(ctx, i, display); err == nil && HasMemory(saved, key) {
+			err := p.launch(ctx, i, display, saved)
 			if err == nil {
-				err = i.chip.waitReady(ctx, func() bool {
-					info, e := os.Stat(filepath.Join(i.dir, "tpm.sock"))
-					return e == nil && info.Mode()&os.ModeSocket != 0
-				})
+				i.continued = true
+				return nil
 			}
-			if err != nil {
-				err = p.startupError(i, fmt.Errorf("start swtpm: %w", err))
+			if ctx.Err() != nil {
 				return err
 			}
+			log.Printf("Booting a snapshot, as its saved memory did not load: %v", err)
+			return p.bootAgain(ctx, i, display)
 		}
-		i.vm, err = spawn(i.dir, p.cfg.QEMU, vm)
+		return p.launch(ctx, i, display, "")
+	})
+}
+
+// bootAgain boots a guest that could not continue from its saved memory. It
+// starts from the snapshot's disk, as what the guest wrote since then belongs
+// to the memory state.
+func (p *WindowsHVFProvider) bootAgain(ctx context.Context, i *instance, display string) error {
+	i.stop()
+	i.continued = false
+	for _, name := range []string{disk, nvram, tpm, PreparedFile} {
+		if err := os.RemoveAll(filepath.Join(i.dir, name)); err != nil {
+			return err
+		}
+	}
+	if err := p.copyPlatform(i.template, i.dir); err != nil {
+		return err
+	}
+	if _, err := storage.CreateQCOW2Overlay(ctx, p.cfg.QEMUImg, i.base, i.format, filepath.Join(i.dir, disk)); err != nil {
+		return err
+	}
+	return p.launch(ctx, i, display, "")
+}
+
+// memoryKey identifies this machine for a saved memory state.
+func (p *WindowsHVFProvider) memoryKey(ctx context.Context, i *instance, display string) (string, error) {
+	_, vm := p.commands(i, display)
+	files := []string{p.cfg.Firmware}
+	if p.cfg.KernelPath != "" {
+		files = []string{p.cfg.KernelPath}
+		if p.cfg.InitrdPath != "" {
+			files = append(files, p.cfg.InitrdPath)
+		}
+	}
+	return MemoryKey(ctx, p.cfg.QEMU, vm, []string{i.socket(), i.dir, i.endpoint, vncOption(i.vnc)}, files)
+}
+
+func vncOption(port int) string { return fmt.Sprintf("127.0.0.1:%d", port-5900) }
+
+// launch starts swtpm and QEMU. The guest continues from the memory state of
+// the snapshot in saved, or boots if saved is empty.
+func (p *WindowsHVFProvider) launch(ctx context.Context, i *instance, display, saved string) (err error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	chip, vm := p.commands(i, display)
+	defer func() {
+		if err != nil {
+			i.stop()
+		}
+	}()
+	if !p.cfg.DisableTPM {
+		i.chip, err = spawn(i.dir, p.cfg.SWTPM, chip)
 		if err == nil {
-			err = i.vm.waitReady(ctx, func() bool {
-				return i.command(ctx, func(c *QMPClient) error { _, e := c.QueryStatus(ctx); return e }) == nil
+			err = i.chip.waitReady(ctx, func() bool {
+				info, e := os.Stat(filepath.Join(i.dir, "tpm.sock"))
+				return e == nil && info.Mode()&os.ModeSocket != 0
 			})
 		}
 		if err != nil {
-			err = p.startupError(i, fmt.Errorf("start QEMU: %w", err))
+			return p.startupError(i, fmt.Errorf("start swtpm: %w", err))
 		}
-		return err
-	})
+	}
+	if saved != "" {
+		vm = append(vm, IncomingArgs...)
+	}
+	i.vm, err = spawn(i.dir, p.cfg.QEMU, vm)
+	if err == nil {
+		err = i.vm.waitReady(ctx, func() bool {
+			return i.command(ctx, func(c *QMPClient) error { _, e := c.QueryStatus(ctx); return e }) == nil
+		})
+	}
+	if err == nil && saved != "" {
+		err = i.command(ctx, func(c *QMPClient) error { return c.LoadMemory(ctx, saved) })
+	}
+	if err != nil {
+		return p.startupError(i, fmt.Errorf("start QEMU: %w", err))
+	}
+	return nil
 }
 
 func (i *instance) command(ctx context.Context, fn func(*QMPClient) error) error {
@@ -541,93 +618,172 @@ func (*WindowsHVFProvider) FocusNativeWindow(context.Context, string) error {
 }
 
 func (p *WindowsHVFProvider) VerifyRestoreBarrier(ctx context.Context, id string) (r providers.BarrierReport, err error) {
-	err = p.withInstance(id, func(i *instance) error {
+	err = p.withInstance(id, func(i *instance) (err error) {
 		if p.cfg.Probe == nil {
 			return errors.New("guest verification probe required")
 		}
-		err := i.command(ctx, func(c *QMPClient) error {
-			status, err := c.QueryStatus(ctx)
-			if err != nil {
-				return err
-			}
-			if !status.Running {
-				return fmt.Errorf("guest is %s", status.Status)
-			}
-			link := func(ctx context.Context, up bool) error {
-				return c.Execute(ctx, "set_link", map[string]any{"name": "nic0", "up": up}, nil)
-			}
-			if err = link(ctx, false); err != nil {
-				return err
-			}
-			restore, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer cancel()
-			return link(restore, true)
-		})
-		if err != nil {
+		wait := p.barrierWait
+		if i.continued {
+			wait = min(wait, p.continuedWait)
+		}
+		r, err = p.verify(ctx, i, wait)
+		if err == nil {
+			// From now on the session's own work is on the disk, and a later
+			// reset boots the guest like any other.
+			i.continued = false
+			return nil
+		}
+		if !i.continued || ctx.Err() != nil {
 			return err
 		}
-		r.NetworkResetOK = true
-		// QMP becomes available well before logon. Retry only the read-only
-		// probe while the guest gets its DHCP lease and user desktop back.
-		start := time.Now()
-		ctx, cancel := context.WithTimeout(ctx, p.barrierWait)
-		defer cancel()
-		var guest int64
-		var state probeState
-		var graphicsUntil time.Time
-	probe:
-		for {
-			state.attempts++
-			unixMS, ok, err := p.cfg.Probe(ctx, i.endpoint)
-			if err == nil {
-				state.replies++
-				guest, state.graphics = unixMS, ok
-				if graphicsUntil.IsZero() {
-					graphicsUntil = time.Now().Add(p.graphicsWait)
-				}
-				if ok || !time.Now().Before(graphicsUntil) {
-					break
-				}
-			} else {
-				state.lastErr = err
-			}
-			select {
-			case <-ctx.Done():
-				if state.replies > 0 {
-					break probe
-				}
-				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-					return p.barrierFailure(i, ctx.Err(), state, time.Since(start))
-				}
-				return errors.Join(ctx.Err(), err)
-			case <-i.vm.done:
-				return p.startupError(i, errors.New("QEMU exited while reconnecting"))
-			case <-time.After(500 * time.Millisecond):
-			}
+		// For example a helper from before memory snapshots, which refuses
+		// to set the clock forward by more than a few seconds.
+		log.Printf("Booting a snapshot, as the guest did not continue from its saved memory: %v", err)
+		if err = p.bootAgain(ctx, i, DisplayOption(ctx, p.cfg.QEMU)); err != nil {
+			return err
 		}
-		r.ChannelOK = true
-		r.ClockSkewMS = guest - time.Now().UnixMilli()
-		if r.ClockSkewMS < -5000 || r.ClockSkewMS > 5000 {
-			return clockSkewError(r.ClockSkewMS)
-		}
-		if p.cfg.SyncClock != nil && (r.ClockSkewMS < -syncClockMS || r.ClockSkewMS > syncClockMS) {
-			if _, err := p.cfg.SyncClock(ctx, i.endpoint); err == nil {
-				if guest, ok, err := p.cfg.Probe(ctx, i.endpoint); err == nil {
-					r.ClockSkewMS = guest - time.Now().UnixMilli()
-					state.graphics = state.graphics || ok
-				}
-			}
-		}
-		if !state.graphics {
-			return p.barrierFailure(i, errors.New("graphics canary failed"), state, time.Since(start))
-		}
-		r.GraphicsCanaryOK = true
-		return nil
+		r, err = p.verify(ctx, i, p.barrierWait)
+		return err
 	})
 	if err != nil {
 		r.FailureReason = err.Error()
 	}
 	return
+}
+
+// verify waits up to wait for the guest's helper and checks what it reports.
+func (p *WindowsHVFProvider) verify(ctx context.Context, i *instance, wait time.Duration) (r providers.BarrierReport, err error) {
+	err = i.command(ctx, func(c *QMPClient) error {
+		status, err := c.QueryStatus(ctx)
+		if err != nil {
+			return err
+		}
+		if !status.Running {
+			return fmt.Errorf("guest is %s", status.Status)
+		}
+		link := func(ctx context.Context, up bool) error {
+			return c.Execute(ctx, "set_link", map[string]any{"name": "nic0", "up": up}, nil)
+		}
+		if err = link(ctx, false); err != nil {
+			return err
+		}
+		restore, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		return link(restore, true)
+	})
+	if err != nil {
+		return r, err
+	}
+	r.NetworkResetOK = true
+	// QMP becomes available well before logon. Retry only the read-only
+	// probe while the guest gets its DHCP lease and user desktop back.
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	var guest int64
+	var state probeState
+	var graphicsUntil time.Time
+	if p.cfg.Reach != nil {
+		p.reach(ctx, i, &state)
+	}
+probe:
+	for {
+		state.attempts++
+		unixMS, ok, err := p.cfg.Probe(ctx, i.endpoint)
+		if err == nil {
+			state.replies++
+			guest, state.graphics = unixMS, ok
+			if graphicsUntil.IsZero() {
+				graphicsUntil = time.Now().Add(p.graphicsWait)
+			}
+			if ok || !time.Now().Before(graphicsUntil) {
+				break
+			}
+		} else if ctx.Err() == nil || state.lastErr == nil {
+			state.lastErr = err
+		}
+		select {
+		case <-ctx.Done():
+			if state.replies > 0 {
+				break probe
+			}
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return r, p.barrierFailure(i, ctx.Err(), state, time.Since(start))
+			}
+			return r, errors.Join(ctx.Err(), err)
+		case <-i.vm.done:
+			return r, p.startupError(i, errors.New("QEMU exited while reconnecting"))
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	r.ChannelOK = true
+	r.ClockSkewMS = guest - time.Now().UnixMilli()
+	tooFar := func() bool { return r.ClockSkewMS < -5000 || r.ClockSkewMS > 5000 }
+	// The clock of a guest that continues from saved memory stood still
+	// since then, which says nothing about its settings.
+	if tooFar() && !i.continued {
+		return r, clockSkewError(r.ClockSkewMS)
+	}
+	if p.cfg.SyncClock != nil && (r.ClockSkewMS < -syncClockMS || r.ClockSkewMS > syncClockMS) {
+		if _, err := p.cfg.SyncClock(ctx, i.endpoint); err == nil {
+			if guest, ok, err := p.cfg.Probe(ctx, i.endpoint); err == nil {
+				r.ClockSkewMS = guest - time.Now().UnixMilli()
+				state.graphics = state.graphics || ok
+			}
+		}
+	}
+	if tooFar() {
+		return r, clockSkewError(r.ClockSkewMS)
+	}
+	if !state.graphics {
+		return r, p.barrierFailure(i, errors.New("graphics canary failed"), state, time.Since(start))
+	}
+	r.GraphicsCanaryOK, r.Continued = true, i.continued
+	return r, nil
+}
+
+const (
+	reachEvery = 250 * time.Millisecond
+	reachFor   = 10 * time.Second
+)
+
+// reach returns when the guest answers, or QEMU or ctx ends. QEMU's user
+// network takes a connection at once and passes it on to the guest. A guest
+// whose network is not up yet misses that, and QEMU repeats it only 6 seconds
+// later. So a new attempt starts every reachEvery and the first answer wins.
+func (p *WindowsHVFProvider) reach(ctx context.Context, i *instance, state *probeState) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	results := make(chan error)
+	tick := time.NewTicker(reachEvery)
+	defer tick.Stop()
+	for {
+		state.attempts++
+		go func() {
+			ctx, cancel := context.WithTimeout(ctx, reachFor)
+			defer cancel()
+			err := p.cfg.Reach(ctx, i.endpoint)
+			select {
+			case results <- err:
+			case <-ctx.Done():
+			}
+		}()
+		for next := false; !next; {
+			select {
+			case err := <-results:
+				if err == nil {
+					return
+				}
+				state.lastErr = err
+			case <-tick.C:
+				next = true
+			case <-i.vm.done:
+				return
+			case <-ctx.Done():
+				return
+			}
+		}
+	}
 }
 
 func (p *WindowsHVFProvider) Destroy(ctx context.Context, id string) error {

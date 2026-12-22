@@ -174,6 +174,16 @@ or start the second session from the template and deploy the app. The first
 restore after clivmd starts checks the snapshot's SHA-256 digests, about 40
 seconds for a 64 GB disk; later restores reuse them while the files stay
 unchanged.
+
+Windows (`qemu-hvf-win`) and OpenHarmony (`openharmony-qemu`) snapshots also
+hold the memory of the running guest. On the host that saved it, a restore
+continues the guest within about 3 seconds and starts the app anew. After an
+update of QEMU, the host's system or the guest's settings, the same snapshot
+boots from its disk. The memory can hold secrets that the guest had in use. It
+stays in the snapshot directory and out of exports. `--disk-only` leaves it
+out, for a smaller snapshot. An older Windows helper cannot set the clock of
+such a guest, so its snapshots boot too: prepare the template again.
+
 After the Restore Barrier completes, check `clivm capabilities` and `clivm proc`,
 then read fresh UI refs. Use explicit session IDs when switching between runs.
 

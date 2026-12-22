@@ -89,7 +89,7 @@ unknown. Do not replay an action automatically.
 | input | window and action, or remote | true after SendInput. Coordinates are physical guest pixels. Action kinds include tap, type, swipe and key. Remote accepts pointer_down, pointer_move, pointer_up, wheel, tap, text and key |
 | dxgi | null | PNG bytes from D3D11 staging readback |
 | probe | null | unix_ms and graphics_ok from two nonactivating, guest-only markers in fixed magenta and cyan sampled through DXGI, each within 8 per channel. On failure graphics_detail gives the expected and captured color |
-| clock | `{"unix_ms": HOST_MS}` | offset_ms that the LocalSystem service added to the guest clock to match the host time. Windows reads the hardware clock in whole seconds at boot and runs up to a second behind. Offsets beyond 5000 ms are refused. The QEMU provider sends it during the restore barrier when the probe finds more than 100 ms of skew |
+| clock | `{"unix_ms": HOST_MS}` | offset_ms that the LocalSystem service added to the guest clock to match the host time. Windows reads the hardware clock in whole seconds at boot and runs up to a second behind. A guest that continues from saved memory is behind by the age of the snapshot, so up to ten years forward are accepted, but more than 5000 ms back are refused. Helpers before this rule refused more than 5000 ms in either direction; the provider then boots the guest instead of continuing it. The QEMU provider sends it during the restore barrier when the probe finds more than 100 ms of skew |
 | root | path | Expanded interactive-user directory |
 | read | path and relative | File bytes up to 16 MiB |
 | launch | app_id | pid |

@@ -93,7 +93,7 @@ func (d *Daemon) snapshotRoutes(mux *http.ServeMux) {
 		}
 		info := p.SnapshotInfo{Arch: s.arch, Name: q.Name, Description: q.Description, Target: s.info.Target, Provider: s.info.Provider, AppID: s.info.AppID, AppBuildID: s.info.AppBuildID}
 		v, err := d.snapshots.Create(ctx, info, template, func(dir string) (providers.SnapshotArtifact, error) {
-			return saver.SaveSnapshot(ctx, s.info.Identity.InstanceID, dir, providers.SnapshotSaveOptions{Name: q.Name, Description: q.Description})
+			return saver.SaveSnapshot(ctx, s.info.Identity.InstanceID, dir, providers.SnapshotSaveOptions{Name: q.Name, Description: q.Description, DiskOnly: q.DiskOnly})
 		})
 		return v, snapshotError(err)
 	})

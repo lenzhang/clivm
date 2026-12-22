@@ -71,5 +71,7 @@ the next action shows it.
 Provide Config.VerifyGuest to reset guest-specific network connections and
 verify a graphics canary. clivmd accepts one fresh screenshot that is not a
 single flat colour, so a static home screen passes. Without that callback
-the restore barrier reports a failure. Pause, resume and memory checkpoints
-are unsupported.
+the restore barrier reports a failure. For DevEco's emulator, pause, resume
+and memory snapshots are unsupported. A snapshot of the OpenHarmony QEMU
+provider holds the guest's memory, as described for
+[Windows](../qemu/README.md).

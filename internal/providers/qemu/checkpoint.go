@@ -255,7 +255,8 @@ func WriteCheckpointManifest(dir string) error {
 	return os.WriteFile(filepath.Join(dir, manifest), b, 0600)
 }
 
-func (p *WindowsHVFProvider) SaveSnapshot(ctx context.Context, id, dir string, _ providers.SnapshotSaveOptions) (providers.SnapshotArtifact, error) {
+func (p *WindowsHVFProvider) SaveSnapshot(ctx context.Context, id, dir string, opts providers.SnapshotSaveOptions) (providers.SnapshotArtifact, error) {
+	var metadata map[string]string
 	err := p.withInstance(id, func(i *instance) error {
 		capture := func() error {
 			if err := p.copyPlatform(i.dir, dir); err != nil {
@@ -281,11 +282,19 @@ func (p *WindowsHVFProvider) SaveSnapshot(ctx context.Context, id, dir string, _
 					err = errors.Join(err, c.Cont(resume))
 				}()
 			}
+			if !opts.DiskOnly {
+				metadata, err = c.TrySaveMemory(ctx, dir, p.cfg.MemoryMiB, func() (string, error) {
+					return p.memoryKey(ctx, i, DisplayOption(ctx, p.cfg.QEMU))
+				})
+				if err != nil {
+					return err
+				}
+			}
 			return capture()
 		})
 	})
 	if err == nil && p.platformCheckpoint() {
 		err = WriteCheckpointManifest(dir)
 	}
-	return providers.SnapshotArtifact{Provider: p.Name(), Target: p.cfg.Target, Portable: true}, err
+	return providers.SnapshotArtifact{Provider: p.Name(), Target: p.cfg.Target, Portable: true, Metadata: metadata}, err
 }

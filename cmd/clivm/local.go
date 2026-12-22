@@ -188,6 +188,7 @@ func (c *command) snapshot() (any, error) {
 	target := c.flags.String("target", "", "filter by guest OS")
 	standalone := c.flags.Bool("standalone", false, "flatten backing disks")
 	name := c.flags.String("name", "", "import as this name")
+	diskOnly := c.flags.Bool("disk-only", false, "save without the memory of the running guest: smaller, but the guest boots on every restore")
 	pos, err := c.parse()
 	if err != nil {
 		return nil, err
@@ -203,7 +204,7 @@ func (c *command) snapshot() (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return d.SaveSnapshot(ctx, sid, p.SnapshotSaveRequest{Name: rest[0], Description: *desc})
+		return d.SaveSnapshot(ctx, sid, p.SnapshotSaveRequest{Name: rest[0], Description: *desc, DiskOnly: *diskOnly})
 	case op == "list" && len(args) == 0:
 		return d.ListSnapshots(ctx, p.TargetOS(*target))
 	case op == "inspect" && len(args) == 1:

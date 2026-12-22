@@ -148,6 +148,8 @@ clivm up --snapshot app-v1.2
 clivm up --snapshot app-v1.2 --artifact build/new.hap
 ```
 
+Windows（`qemu-hvf-win`）和 OpenHarmony（`openharmony-qemu`）的快照还会保存客户机的内存。在保存快照的这台 Mac 上恢复时，客户机直接接着运行，不再重新开机，约 3 秒后应用即可使用；应用本身会重新启动。内存最多让快照多占几 GB。`clivm snapshot save --disk-only` 不保存内存，导出的归档也不含内存。
+
 在项目配置 `clivm.yaml` 中指定 `snapshot`，以后运行 `clivm up` 即可默认从该快照启动。
 
 ```yaml
