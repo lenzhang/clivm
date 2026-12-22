@@ -57,8 +57,10 @@ func windowsDevices() (display, bus string) {
 		device = "virtio-gpu-pci"
 	}
 	switch {
-	case device == "" || device == "ramfb":
-		display = "ramfb: Basic Display Adapter at a fixed 1024x768. After installing viogpudo in the guest, set CLIVM_QEMU_DISPLAY=virtio-gpu-pci and CLIVM_QEMU_RESOLUTION=1920x1080"
+	case device == "":
+		display = "virtio-gpu-pci for templates from clivm template prepare, ramfb at a fixed 1024x768 for others. After installing viogpudo in another guest, set CLIVM_QEMU_DISPLAY=virtio-gpu-pci. CLIVM_QEMU_RESOLUTION=1920x1080 sets the size"
+	case device == "ramfb":
+		display = "ramfb: Basic Display Adapter at a fixed 1024x768, 33 pictures per second at most. After installing viogpudo in the guest, unset CLIVM_QEMU_DISPLAY or set it to virtio-gpu-pci"
 	case resolution != "":
 		if _, _, err := qemu.ParseResolution(resolution); err != nil {
 			display = "invalid CLIVM_QEMU_RESOLUTION: " + err.Error()

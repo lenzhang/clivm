@@ -87,6 +87,20 @@ func (c *QMPClient) greet(ctx context.Context, socket string) error {
 func (c *QMPClient) Close() error { return c.conn.Close() }
 
 func (c *QMPClient) Execute(ctx context.Context, command string, args map[string]any, out any) error {
+	return c.execute(ctx, command, args, out, nil)
+}
+
+// AddDisplayClient hands f to a QEMU that runs with -display dbus,p2p=yes.
+func (c *QMPClient) AddDisplayClient(ctx context.Context, f *os.File) error {
+	const name = "clivm-display"
+	if err := c.execute(ctx, "getfd", map[string]any{"fdname": name}, nil, f); err != nil {
+		return err
+	}
+	return c.Execute(ctx, "add_client", map[string]any{"protocol": "@dbus-display", "fdname": name}, nil)
+}
+
+// execute passes file along with the command if it is not nil.
+func (c *QMPClient) execute(ctx context.Context, command string, args map[string]any, out any, file *os.File) error {
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
@@ -122,7 +136,16 @@ func (c *QMPClient) Execute(ctx context.Context, command string, args map[string
 	if args != nil {
 		req["arguments"] = args
 	}
-	if err := json.NewEncoder(c.conn).Encode(req); err != nil {
+	msg, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	if msg = append(msg, '\n'); file != nil {
+		err = sendFile(c.conn, msg, file)
+	} else {
+		_, err = c.conn.Write(msg)
+	}
+	if err != nil {
 		return fail(err)
 	}
 	for {

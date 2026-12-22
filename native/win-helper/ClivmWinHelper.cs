@@ -66,12 +66,33 @@ sealed class ClivmWinHelper : ServiceBase
     bool stopped;
     protected override void OnStart(string[] args)
     {
+        KeepFineClock();
         using var key = Registry.LocalMachine.CreateSubKey(
             @"SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\" + Image);
         key.SetValue("DumpFolder", @"%LOCALAPPDATA%\CrashDumps", RegistryValueKind.ExpandString);
         key.SetValue("DumpType", 1, RegistryValueKind.DWord);
         timer = new Timer(_ => Supervise(), null, 0, 2000);
         new Thread(ServeClock) { IsBackground = true }.Start();
+    }
+
+    // The virtual display has no vertical blank, so Windows paces the desktop
+    // with a timer. On its default 15.6 ms clock that timer comes late and a
+    // dragged window moves 45 times per second; on a 1 ms clock 58 times. The
+    // request lasts as long as the service and counts for the desktop because
+    // setup.ps1 sets GlobalTimerResolutionRequests.
+    [StructLayout(LayoutKind.Sequential)]
+    struct PowerThrottling { public uint version, control, state; }
+    [DllImport("kernel32", SetLastError=true)]
+    static extern bool SetProcessInformation(IntPtr process, int kind, ref PowerThrottling info, int size);
+    [DllImport("winmm")] static extern uint timeBeginPeriod(uint ms);
+
+    static void KeepFineClock()
+    {
+        // ProcessPowerThrottling with IGNORE_TIMER_RESOLUTION switched off:
+        // Windows may otherwise drop the request of a process without windows.
+        var honour = new PowerThrottling { version = 1, control = 4 };
+        SetProcessInformation(GetCurrentProcess(), 4, ref honour, Marshal.SizeOf<PowerThrottling>());
+        timeBeginPeriod(1);
     }
 
     // Windows sets its clock from the hardware clock in whole seconds at boot,

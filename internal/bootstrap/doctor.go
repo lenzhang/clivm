@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 
@@ -42,6 +43,9 @@ type DoctorReport struct {
 	// is empty where the daemon compresses them itself.
 	ShareEncoder string `json:"share_encoder"`
 	Hypervisor   string `json:"hypervisor"`
+	// Priority is "low" where macOS limits programs started from this
+	// terminal, and so the guests of a clivmd started from it.
+	Priority string `json:"priority,omitempty"`
 }
 
 func (r DoctorReport) String() string {
@@ -83,6 +87,10 @@ func (r DoctorReport) String() string {
 		sharing = "hardware"
 	}
 	fmt.Fprintf(&b, "Host   ffmpeg %s   acceleration %s   share encoding %s\n", first(r.FFmpeg, "missing (MP4 unavailable)"), r.Hypervisor, sharing)
+	if r.Priority == "low" {
+		b.WriteString("Host   warning  macOS runs programs started from this terminal at low priority. Guests draw about half as many pictures per second.\n" +
+			"       A launchd agent without ProcessType Interactive probably started it. Set that in the agent and restart it, or run clivm setup --interactive-daemon.\n")
+	}
 	b.WriteString("Doctor checks host device tools. It does not check whether an app is installed or running.")
 	return b.String()
 }
@@ -388,6 +396,24 @@ func inspectDevEco(r *TargetReport, cfg HostConfig, img harmony.OpenHarmonyImage
 	r.Optional["ready means"] = "the device tools are usable, not that an app is installed"
 }
 
+// inheritedPriority reads the priority of a new process that has not used the
+// processor yet, since macOS lowers the shown value with use. An ordinary
+// program gets 31. One that launchd limits gets 20 or less.
+func inheritedPriority(ctx context.Context) string {
+	out, err := exec.CommandContext(ctx, "/bin/sh", "-c", `sleep 2 & ps -o pri= -p $!; kill $!`).Output()
+	if err != nil {
+		return ""
+	}
+	pri, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	switch {
+	case err != nil:
+		return ""
+	case pri <= 20:
+		return "low"
+	}
+	return "normal"
+}
+
 func Doctor(ctx context.Context, target protocol.TargetOS) (DoctorReport, error) {
 	var r DoctorReport
 	cfg, err := LoadHostConfig()
@@ -408,6 +434,9 @@ func Doctor(ctx context.Context, target protocol.TargetOS) (DoctorReport, error)
 	r.FFmpeg = executable("ffmpeg")
 	if runtime.GOOS == "darwin" {
 		r.ShareEncoder = macHelper(shareEncoder.name)
+		if !cfg.InteractiveDaemon {
+			r.Priority = inheritedPriority(ctx)
+		}
 	}
 	r.Hypervisor = harmony.HostAcceleration(ctx)
 	return r, ctx.Err()

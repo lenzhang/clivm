@@ -229,6 +229,10 @@ func PrepareWindows(ctx context.Context, cfg Config, spec PrepareSpec) (*Prepare
 
 	report := &PrepareReport{Template: out, Notes: TemplateNotes(out)}
 	report.DiskBytes, _ = diskSize(filepath.Join(out, disk))
+	// The record selects the display device, so write it before the check too.
+	if err = writePrepared(spec.Seed, out, report); err != nil {
+		return nil, err
+	}
 	say("Checking the new template as clivmd starts it")
 	report.ClockSkewMS, err = verifyTemplate(ctx, cfg, out, work)
 	report.Verified = err == nil

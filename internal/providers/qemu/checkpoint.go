@@ -148,6 +148,10 @@ func (p *WindowsHVFProvider) copyPlatform(src, dst string) error {
 			return err
 		}
 	}
+	// The record tells which display driver the guest has.
+	if err := copyFile(filepath.Join(src, PreparedFile), filepath.Join(dst, PreparedFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	if p.cfg.DisableTPM {
 		return nil
 	}

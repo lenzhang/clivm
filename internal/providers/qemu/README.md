@@ -41,7 +41,7 @@ clivmd reads these variables at startup. Restart clivmd after changing them.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `CLIVM_QEMU_DISPLAY` | `ramfb` | QEMU display device. Windows drives ramfb with the Basic Display Adapter at a fixed 1024x768. `virtio-gpu-pci` needs the virtio-win viogpudo driver in the guest |
+| `CLIVM_QEMU_DISPLAY` | `virtio-gpu-pci` for a template from `clivm template prepare`, else `ramfb` | QEMU display device. `virtio-gpu-pci` needs the virtio-win viogpudo driver in the guest and starts at 1280x800. Windows drives ramfb with the Basic Display Adapter at a fixed 1024x768, and QEMU reads ramfb at most 33 times per second |
 | `CLIVM_QEMU_RESOLUTION` | unset | `WIDTHxHEIGHT` for virtio-gpu, for example `1920x1080`. Selects `virtio-gpu-pci` when `CLIVM_QEMU_DISPLAY` is unset |
 | `CLIVM_QEMU_DISK_BUS` | `virtio` | `virtio` needs the viostor driver in the guest, otherwise Windows stops at INACCESSIBLE_BOOT_DEVICE. `nvme` uses the driver built into Windows |
 | `CLIVM_QEMU_EXTRA_ARGS` | unset | Extra QEMU arguments, split like a shell without expansion. Options that open a window or replace the managed VNC and QMP endpoints are rejected |
@@ -114,9 +114,24 @@ barrier. The report gives the disk size and the measured clock skew.
   `CLIVM_QEMU_DISPLAY`, `CLIVM_QEMU_RESOLUTION` and `CLIVM_QEMU_DISK_BUS`.
 
 Point clivmd at the result with `CLIVM_QEMU_TEMPLATE_DIR` or the
-`windows_template_dir` host setting. After viogpudo is installed,
-`CLIVM_QEMU_DISPLAY=virtio-gpu-pci` with a `CLIVM_QEMU_RESOLUTION` gives a
-larger screen than ramfb's 1024x768.
+`windows_template_dir` host setting. `clivm-prepared.json` in the template
+records that viogpudo is installed, so sessions get `virtio-gpu-pci`.
+`CLIVM_QEMU_RESOLUTION` sets another size than 1280x800.
+
+### 60 pictures per second
+
+viogpudo has no vertical blank, so Windows paces the desktop with a timer. It
+keeps 60 pictures per second only while the system clock runs at 1 ms. Two
+parts of the template see to that:
+
+- `setup.ps1` sets `GlobalTimerResolutionRequests` to 1 under
+  `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel`. Without it, a
+  request counts only for the program that made it.
+- The helper's service requests 1 ms for as long as it runs. An idle guest
+  then takes a few percent more of one host core.
+
+A template prepared by an older CLIVM lacks both and moves windows at 20 to 45
+pictures per second. Prepare it again to get them.
 
 ### By hand
 

@@ -386,14 +386,21 @@ func TestFrameScaleProbe(t *testing.T) {
 		closed.Close()
 		var shots atomic.Int32
 		s := Simulator{UDID: "sim", WDA: &WDAClient{BaseURL: closed.URL}, Run: screenshots(&shots)}
-		start := time.Now()
+		// Capturing itself takes a while on a busy host, so look at the
+		// quickest frame: none may wait for a probe that failed at once.
+		quickest := time.Hour
 		for range 3 {
+			start := time.Now()
 			if frame, err := s.CaptureFrame(t.Context(), 1); err != nil || frame.Scale != 1 {
 				t.Fatal(frame, err)
 			}
+			quickest = min(quickest, time.Since(start))
 		}
-		if elapsed := time.Since(start); elapsed > scaleProbeWait {
-			t.Fatal("three frames took", elapsed)
+		s.scaleMu.Lock()
+		backoff := s.scaleBackoff
+		s.scaleMu.Unlock()
+		if quickest >= scaleProbeWait || backoff == 0 {
+			t.Fatal("quickest frame took", quickest, "backoff", backoff)
 		}
 	})
 	t.Run("hung", func(t *testing.T) {

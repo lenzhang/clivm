@@ -180,6 +180,41 @@ var details = [...]detail{{80, 8e6, false}, {60, 3e6, false}, {50, 1e6, true}}
 
 const refinedQuality = 92
 
+// moving returns the detail for a picture among many. Three bits per pixel and
+// second look the same as more: 47.6 dB instead of 49 for a dragged window. Below
+// two, the media engine starts to leave out pictures. The repeats after the
+// last picture use the full rate.
+func (d detail) moving(size image.Point) detail {
+	d.bitrate = min(d.bitrate, max(2e6, uint32(size.X*size.Y*3)))
+	return d
+}
+
+// flow notices small changes that follow each other for so long that H.264
+// would take less than a JPEG region for each. A caret or typed text does not
+// get there, and stays sharp.
+type flow struct {
+	start, last time.Time
+	spent       int // bytes of JPEG since start
+	heavy       bool
+}
+
+const flowPause = 250 * time.Millisecond
+
+func (f *flow) next(now time.Time) (heavy bool) {
+	if now.Sub(f.last) > flowPause {
+		*f = flow{start: now}
+	}
+	f.last = now
+	return f.heavy
+}
+
+func (f *flow) add(bytes int, bitrate uint32) {
+	f.spent += bytes
+	if budget := (f.last.Sub(f.start) + flowPause).Seconds() * float64(bitrate) / 8; float64(f.spent) > budget {
+		f.heavy = true
+	}
+}
+
 // coder compresses pictures for one viewer. Small changes are JPEG regions,
 // which cost little and stay sharp. When much of the screen moves, H.264 is
 // many times smaller, as it describes where the old pixels went.
@@ -189,6 +224,7 @@ type coder struct {
 	// scratch holds the pixels being compressed. A screen takes megabytes, up
 	// to 60 times per second.
 	scratch []byte
+	flow    flow
 
 	mu      sync.Mutex
 	hw      *hardware
@@ -289,12 +325,12 @@ func (h *hardware) broken() bool {
 
 // codecFor picks the media engine codec for a change, or 0 for the Go
 // encoder, which is quicker for small regions.
-func (e *coder) codecFor(area, bounds image.Rectangle, d detail) uint8 {
+func (e *coder) codecFor(area, bounds image.Rectangle, d detail, heavy bool) uint8 {
 	changed, all := area.Dx()*area.Dy(), bounds.Dx()*bounds.Dy()
 	switch {
-	case all == 0:
+	case all == 0 || changed == 0:
 		return 0
-	case e.video.Load() && changed*8 >= all:
+	case e.video.Load() && (heavy || changed*8 >= all):
 		return codecH264
 	case !e.video.Load() && changed*2 >= all && !d.half:
 		return codecJPEG
@@ -306,7 +342,9 @@ func (e *coder) codecFor(area, bounds image.Rectangle, d detail) uint8 {
 // picture has to wait for the bit rate; nil means that nothing changed.
 func (e *coder) next(c *screen, seq uint64, d detail) (p *picture, ok bool) {
 	area, bounds := c.changed(seq)
-	if codec := e.codecFor(area, bounds, d); codec != 0 {
+	d = d.moving(bounds.Size())
+	heavy := e.flow.next(time.Now())
+	if codec := e.codecFor(area, bounds, d, heavy); codec != 0 {
 		if hw := e.ready(codec, bounds.Size()); hw != nil {
 			if p, ok, err := e.whole(hw, codec, c, seq, d); err == nil {
 				return p, ok
@@ -314,7 +352,10 @@ func (e *coder) next(c *screen, seq uint64, d detail) (p *picture, ok bool) {
 		}
 	}
 	p, pixels := c.grab(seq, image.Rectangle{}, &e.scratch)
-	return still(p, pixels, d.quality, d.half), true
+	if p = still(p, pixels, d.quality, d.half); p != nil {
+		e.flow.add(len(p.data), d.bitrate)
+	}
+	return p, true
 }
 
 // again repeats the current picture as H.264, or returns nil if it cannot.

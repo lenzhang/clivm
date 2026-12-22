@@ -137,7 +137,7 @@ func (a *HarmonyAdapter) OpenLive(ctx context.Context) (adapters.LiveSession, er
 	if a.Live != nil {
 		return a.Live(ctx)
 	}
-	return openShellScreen(ctx, a.stream)
+	return openShellScreen(ctx, a.stream, a.run)
 }
 
 func (a *HarmonyAdapter) inspect(ctx context.Context, epoch uint64) (*protocol.UISnapshot, error) {

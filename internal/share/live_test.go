@@ -384,6 +384,37 @@ func TestSlowViewerSkipsPictures(t *testing.T) {
 	}
 }
 
+func TestHiddenViewerGetsNoPictures(t *testing.T) {
+	d := newLiveDevice()
+	_, l := startLive(t, d, protocol.ShareConfig{})
+	v, _ := dialLive(t, l.LANURL, nil)
+	d.paint(image.Rect(0, 0, 50, 50), color.Black)
+	first, _ := v.picture(func(*pictureHeader) bool { return true })
+	v.send(map[string]any{"t": "ack", "seq": first.Seq})
+	v.send(map[string]any{"t": "hide", "on": true})
+	time.Sleep(600 * time.Millisecond) // past the sharper repeat of the first
+	for i := range 10 {
+		d.paint(image.Rect(100+i*10, 100, 110+i*10, 120), color.Gray{uint8(i * 20)})
+		time.Sleep(20 * time.Millisecond)
+	}
+	v.send(map[string]any{"t": "hide", "on": false})
+	seen := 0
+	for {
+		p, _ := v.picture(func(*pictureHeader) bool { return true })
+		v.send(map[string]any{"t": "ack", "seq": p.Seq})
+		if p.Seq >= first.Seq+10 {
+			if seen > 2 { // the first one and its repeat may be under way
+				t.Fatal("got", seen, "pictures while hidden")
+			}
+			if p.X > 100 || p.X+p.W < 200 {
+				t.Fatalf("the picture lacks changes made while hidden: %+v", p)
+			}
+			return
+		}
+		seen++
+	}
+}
+
 func TestBrokenLiveChannelFallsBackToPolling(t *testing.T) {
 	d := newLiveDevice()
 	d.broken = errors.New("refused")
@@ -428,6 +459,41 @@ func TestPointerMovesCollapse(t *testing.T) {
 	if len(got) > 4 || got[len(got)-2] != "pointer_move49" {
 		t.Fatal(got)
 	}
+}
+
+func TestNextPicture(t *testing.T) {
+	const interval = time.Second / 60
+	start := time.Now()
+	count := func(gaps ...time.Duration) (sent int) {
+		var due time.Time
+		now := start
+		for i := range 600 {
+			now = now.Add(gaps[i%len(gaps)])
+			// A picture that is early waits until it is due.
+			now = later(now, due)
+			due = nextPicture(due, now, interval)
+			sent++
+		}
+		return int(float64(sent) / now.Sub(start).Seconds())
+	}
+	// Uneven pictures at 60 per second all pass, and faster ones do not.
+	if n := count(13*time.Millisecond, 20*time.Millisecond, 17*time.Millisecond); n < 59 || n > 60 {
+		t.Error("uneven guest gets", n)
+	}
+	if n := count(4 * time.Millisecond); n < 59 || n > 61 {
+		t.Error("fast guest gets", n)
+	}
+	// A still screen saves up no more than half a picture.
+	if due := nextPicture(start, start.Add(time.Minute), interval); due.Sub(start.Add(time.Minute)) != interval-interval/2 {
+		t.Error("after a pause", due.Sub(start.Add(time.Minute)))
+	}
+}
+
+func later(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return b
+	}
+	return a
 }
 
 func TestPace(t *testing.T) {

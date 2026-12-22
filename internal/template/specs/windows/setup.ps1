@@ -10,6 +10,7 @@ PowerShell inside the template guest, then shut the guest down.
   prompt, and limits TCP 7733 to the QEMU user-network gateway.
 - Writes the Windows Boot Manager entry to the UEFI variable store.
 - Turns off sleep, the monitor timeout and the lock screen.
+- Keeps the desktop at 60 pictures per second on a virtual display.
 - Optionally extends C: after the disk image was resized on the host.
 - Calls the helper's version method to check that it answers.
 
@@ -129,6 +130,17 @@ Run sc.exe @('start', $name)
 # At boot Windows gives a service 45 seconds to connect and never tries again.
 # On a busy host the helper takes longer and the guest stays unreachable.
 Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control' -Name ServicesPipeTimeout -Value 900000 -Type DWord
+
+Step 'Keeping the desktop at 60 pictures per second'
+# viogpudo has no vertical blank, so Windows makes one with a timer. Once any
+# program asks for a finer clock, as every Chromium app does, Windows 11 lets
+# that timer miss 3 of 10 ticks and the whole desktop drops to 45 pictures per
+# second. This makes such a request count for all timers, as in Windows 10, and
+# the helper's service holds one all the time.
+Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel' -Name GlobalTimerResolutionRequests -Value 1 -Type DWord
+# Every clone starts from this disk, so work that Windows leaves for an idle
+# moment would run again after each start.
+Get-ScheduledTask -TaskPath '\Microsoft\Windows\.NET Framework\' -ErrorAction SilentlyContinue | Disable-ScheduledTask -ErrorAction SilentlyContinue | Out-Null
 
 Step 'Writing the Windows Boot Manager entry to UEFI NVRAM'
 & bcdedit.exe /set '{fwbootmgr}' displayorder '{bootmgr}' /addfirst | Out-Host

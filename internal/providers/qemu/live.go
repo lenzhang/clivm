@@ -3,32 +3,72 @@ package qemu
 import (
 	"context"
 	"errors"
+	"image"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"clivm/internal/adapters"
 	"clivm/internal/protocol"
+	"clivm/internal/qemudisplay"
 	"clivm/internal/rfb"
 )
 
 // LiveDisplay is the screen and absolute pointer of a QEMU guest, over QEMU's
-// own VNC server. It needs nothing in the guest, so it also shows the lock
+// own display server. It needs nothing in the guest, so it also shows the lock
 // screen and UAC prompts. Windows sees a mouse. The OpenHarmony image turns
 // QEMU's tablet into its touch panel.
 type LiveDisplay struct {
-	screen *rfb.Client
+	screen guestScreen
 
 	mu   sync.Mutex
 	x, y int
 	held byte // buttons that are down
 }
 
-// OpenLiveDisplay connects to a guest's VNC server, on a Unix socket or a
-// loopback address.
-func OpenLiveDisplay(ctx context.Context, network, address string) (*LiveDisplay, error) {
+// guestScreen is a connection to QEMU's D-Bus display or to its VNC server.
+type guestScreen interface {
+	Next(context.Context) (*image.RGBA, image.Rectangle, error)
+	Pointer(x, y int, buttons byte) error
+	Close() error
+}
+
+// DisplayOption returns the value for QEMU's -display option. That is the
+// D-Bus display if bin has it, without a window or a bus.
+func DisplayOption(ctx context.Context, bin string) string {
+	out, _ := exec.CommandContext(ctx, bin, "-display", "help").Output()
+	if slices.Contains(strings.Fields(string(out)), "dbus") {
+		return dbusDisplay
+	}
+	return "none"
+}
+
+const dbusDisplay = "dbus,p2p=yes"
+
+// OpenLiveDisplay connects to a guest's screen. handOver passes a socket to
+// QEMU with AddDisplayClient. If the guest runs without the D-Bus display, it
+// is nil or fails, and the VNC server at the given Unix socket or loopback
+// address serves the screen, with fewer pictures per second.
+func OpenLiveDisplay(ctx context.Context, handOver func(context.Context, *os.File) error, network, address string) (*LiveDisplay, error) {
+	var refused error
+	if handOver != nil {
+		dctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		screen, err := qemudisplay.Dial(dctx, handOver)
+		if err == nil {
+			return &LiveDisplay{screen: screen}, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		refused = err
+	}
 	screen, err := rfb.Dial(ctx, network, address)
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(refused, err)
 	}
 	return &LiveDisplay{screen: screen}, nil
 }

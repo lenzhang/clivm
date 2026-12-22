@@ -20,7 +20,7 @@ import (
 // One connection keeps input in order without waiting for a reply to each
 // event, which costs a round trip per pointer move on a relay.
 type viewerMessage struct {
-	Type string `json:"t"` // "input", "control", "ack", "seen" or "video"
+	Type string `json:"t"` // "input", "control", "ack", "seen", "video" or "hide"
 	// N numbers inputs from 1.
 	N     uint64                     `json:"n,omitempty"`
 	Input *protocol.RemoteInputEvent `json:"input,omitempty"`
@@ -30,6 +30,7 @@ type viewerMessage struct {
 	MS float64 `json:"ms,omitempty"`
 	// On asks for H.264, starting with a key picture. A viewer repeats it
 	// after its decoder failed, and clears it to go back to JPEG.
+	// With "hide" it says that the page is in the background.
 	On bool `json:"on,omitempty"`
 }
 
@@ -66,6 +67,7 @@ type pace struct {
 	base     time.Duration // shortest round trip seen, the link without a queue
 	level    int
 	calm     int
+	hidden   bool
 	ready    chan struct{}
 }
 
@@ -110,11 +112,28 @@ func (p *pace) acked(seq uint32) (rtt time.Duration, ok bool) {
 			p.calm = 0
 		}
 	}
+	p.wake()
+	return rtt, ok
+}
+
+func (p *pace) wake() {
 	select {
 	case p.ready <- struct{}{}:
 	default:
 	}
-	return rtt, ok
+}
+
+func (p *pace) hide(on bool) {
+	p.mu.Lock()
+	p.hidden = on
+	p.mu.Unlock()
+	p.wake()
+}
+
+func (p *pace) unwatched() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.hidden
 }
 
 // open reports whether another picture may go out, and the detail level. A
@@ -133,9 +152,20 @@ func (p *pace) open(interval time.Duration) (bool, int) {
 // full quality.
 const idleRefine = 350 * time.Millisecond
 
-// videoInterval is the picture rate for H.264, which costs a few kilobytes
-// and milliseconds per picture.
-const videoInterval = time.Second / 60
+// liveInterval is the picture rate for live viewers. Only pictures that differ
+// are sent, and pace lowers the rate for a link or viewer that cannot follow.
+const liveInterval = time.Second / 60
+
+// nextPicture returns when another picture may go out after one at now. due is the
+// value it returned last. A guest that draws at the same rate is never quite
+// even, so a picture may be early by half an interval if the ones before it
+// were late.
+func nextPicture(due, now time.Time, interval time.Duration) time.Time {
+	if early := now.Add(-interval / 2); due.Before(early) {
+		due = early
+	}
+	return due.Add(interval)
+}
 
 // A still picture repeated as H.264 costs a few hundred bytes, unless the bit
 // rate left it blurred. Then the encoder spends them on what is missing.
@@ -245,6 +275,8 @@ func (s *session) listen(sock *socket, queue *inputQueue, gate *pace, enc *coder
 		case "video":
 			enc.key.Store(true)
 			enc.video.Store(m.On)
+		case "hide":
+			gate.hide(m.On)
 		case "input", "control":
 			queue.push(m)
 		default:
@@ -266,7 +298,7 @@ func (s *session) pictures(ctx context.Context, v *viewer, id string, sock *sock
 	var shown uint64
 	var rough image.Rectangle // drawn below full quality
 	var repeats int           // H.264 pictures still to send for a sharper result
-	var roughAt, last time.Time
+	var roughAt, due time.Time
 	send := func(pic *picture, start time.Time) bool {
 		s.stats.encode.add(time.Since(start))
 		gate.sent(uint32(pic.seq))
@@ -283,9 +315,9 @@ func (s *session) pictures(ctx context.Context, v *viewer, id string, sock *sock
 	defer timer.Stop()
 	for ctx.Err() == nil {
 		seq, next := s.screen.wait()
-		interval := s.interval
-		if enc.video.Load() && !s.fixedRate {
-			interval = videoInterval
+		interval := liveInterval
+		if s.fixedRate {
+			interval = s.interval
 		}
 		open, level := gate.open(interval)
 		var wake <-chan time.Time
@@ -294,21 +326,26 @@ func (s *session) pictures(ctx context.Context, v *viewer, id string, sock *sock
 			wake = timer.C
 		}
 		switch {
+		case gate.unwatched():
+			// Send nothing to a background tab. The first picture after
+			// that has all that changed since.
+			next = nil
 		case !open:
 			// An ack reopens the window. Drop a viewer that stopped
 			// reading, or it keeps its place and possibly control.
 			next = nil
 			after(writeTimeout * 2)
 		case seq != shown:
-			if d := interval - time.Since(last); d > 0 {
+			if d := time.Until(due); d > 0 {
 				next = nil
 				after(d)
 				break
 			}
 			start := time.Now()
+			// Count from the start, so that coding time does not lower the rate.
+			due = nextPicture(due, start, interval)
 			pic, ok := enc.next(s.screen, shown, details[level])
 			if !ok {
-				last = start
 				continue
 			}
 			if pic == nil {
@@ -318,8 +355,7 @@ func (s *session) pictures(ctx context.Context, v *viewer, id string, sock *sock
 			if !send(pic, start) {
 				return
 			}
-			// Count from the start, so that coding time does not lower the rate.
-			last, roughAt = start, time.Now()
+			roughAt = time.Now()
 			switch pic.format {
 			case "jpeg":
 				rough = rough.Union(pic.rect)
@@ -357,7 +393,7 @@ func (s *session) pictures(ctx context.Context, v *viewer, id string, sock *sock
 		case <-next:
 		case <-gate.ready:
 		case <-wake:
-			if !open {
+			if !open && !gate.unwatched() {
 				return
 			}
 		case <-v.state:

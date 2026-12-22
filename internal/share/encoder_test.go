@@ -105,7 +105,7 @@ func TestCoderPicksCodec(t *testing.T) {
 	shown = c.seq
 	paint(full)
 	p, _ := e.next(c, shown, details[0])
-	if p.format != "h264-key" || string(p.data) != "codec 1 key 1 320x640 rate 8000000" {
+	if p.format != "h264-key" || string(p.data) != "codec 1 key 1 320x640 rate 2000000" {
 		t.Fatalf("%s %s", p.format, p.data)
 	}
 	shown = c.seq
@@ -120,15 +120,57 @@ func TestCoderPicksCodec(t *testing.T) {
 	if p, _ = e.next(c, shown, details[0]); p.format != "jpeg" || p.hardware || p.rect != image.Rect(96, 96, 128, 128) {
 		t.Fatalf("%s %v", p.format, p.rect)
 	}
+	e.flow = flow{heavy: true, last: time.Now()}
 	if p, _ = e.next(c, c.seq, details[0]); p != nil {
 		t.Fatal("nothing changed", p)
 	}
-	if p = e.again(c, c.seq, details[0]); p == nil || p.format != "h264" {
+	shown = c.seq
+	paint(image.Rect(100, 100, 120, 120))
+	if p, _ = e.next(c, shown, details[0]); p.format != "h264" {
+		t.Fatal("a busy small area must be H.264, got", p.format)
+	}
+	if p = e.again(c, c.seq, details[0]); p == nil || p.format != "h264" || string(p.data) != "codec 1 key 0 320x640 rate 8000000" {
 		t.Fatalf("%+v", p)
 	}
 	e.key.Store(true) // the viewer's decoder failed
 	if p = e.again(c, c.seq, details[0]); p == nil || p.format != "h264-key" {
 		t.Fatalf("%+v", p)
+	}
+}
+
+func TestFlow(t *testing.T) {
+	const rate = 3e6 // 375 kB per second
+	run := func(gap time.Duration, bytes, n int) (heavyAfter int) {
+		var f flow
+		now := time.Now()
+		for i := range n {
+			if now = now.Add(gap); f.next(now) {
+				return i
+			}
+			f.add(bytes, rate)
+		}
+		return -1
+	}
+	if n := run(time.Second/60, 38<<10, 60); n < 2 || n > 6 {
+		t.Error("a small animation turned to H.264 after", n)
+	}
+	if n := run(time.Second/60, 2<<10, 600); n != -1 {
+		t.Error("cheap regions turned to H.264 after", n)
+	}
+	if n := run(300*time.Millisecond, 60<<10, 60); n != -1 {
+		t.Error("separate changes turned to H.264 after", n)
+	}
+	f := flow{heavy: true, last: time.Now()}
+	if !f.next(f.last.Add(flowPause/2)) || f.next(f.last.Add(flowPause*2)) {
+		t.Error("only a pause must end H.264")
+	}
+	for size, want := range map[image.Point]uint32{{X: 360, Y: 720}: 2e6, {X: 1280, Y: 800}: 3072000, {X: 3840, Y: 2160}: 8e6} {
+		if got := details[0].moving(size).bitrate; got != want {
+			t.Error(size, got)
+		}
+	}
+	if got := details[2].moving(image.Pt(1280, 800)).bitrate; got != details[2].bitrate {
+		t.Error("a congested link got", got)
 	}
 }
 
