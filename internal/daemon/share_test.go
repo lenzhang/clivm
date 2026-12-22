@@ -2,10 +2,12 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"clivm/internal/adapters"
+	"clivm/internal/engine"
 	p "clivm/internal/protocol"
 )
 
@@ -107,4 +109,31 @@ func TestTakingControlBackLiftsPointer(t *testing.T) {
 	}
 	live.Close()
 	<-dev.closed
+}
+
+type goneDev struct {
+	*liveStub
+	looking chan struct{}
+}
+
+func (dev *goneDev) InspectUI(ctx context.Context, _ uint64, _ p.UIQuery) (*p.UISnapshot, error) {
+	close(dev.looking)
+	<-ctx.Done()
+	return nil, errors.New("hdc: signal: killed")
+}
+
+// clivm down right after the last viewer left cuts the agent's look at the
+// UI short, which must not make it fail.
+func TestSessionEndsDuringHandback(t *testing.T) {
+	s, v, stub, live := liveView(t)
+	defer live.Close()
+	dev := &goneDev{stub, make(chan struct{})}
+	ctx, end := context.WithCancel(t.Context())
+	s.ctx, s.device = ctx, dev
+	s.info.ControlOwner = p.OwnerHumanControl
+	s.exec = engine.NewExecutor(&s.info, dev, nil)
+	go func() { <-dev.looking; end() }()
+	if err := v.control(p.OwnerAgentControl); err != nil {
+		t.Fatal(err)
+	}
 }

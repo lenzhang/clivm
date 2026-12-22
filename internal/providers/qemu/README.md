@@ -19,7 +19,9 @@ Start waits for QMP negotiation. Construct the adapter using
 `windows.NewWindowsAdapter(&windows.Client{Address: h.ControlEndpoint}, recipe)`.
 VerifyRestoreBarrier resets the NIC and waits for the guest helper to check
 time and display health. Verify application readiness before handing out a
-lease.
+lease. Set Config.Reach as well as Config.Probe: QEMU's user network repeats a
+connection that the guest missed only after 6 seconds, so the barrier asks
+again every 250 ms until the guest answers.
 
 clivmd takes screenshots and recordings from QEMU's display, which needs no
 guest helper and also shows the UAC prompt and the lock screen. Reset
@@ -34,6 +36,17 @@ explicitly. To restore, pass that directory as InstanceSpec.CheckpointPath.
 Keep backing directories immutable for the lifetime of dependent overlays.
 The checkpoint is disk-based and excludes RAM. QMP SaveVM and LoadVM are
 separate, image-dependent monitor operations.
+
+SaveSnapshot pauses the guest for a few seconds and also saves its memory and
+device state in the snapshot's `memory` directory, unless
+SnapshotSaveOptions.DiskOnly is set or the disk is short of space. Create with
+that CheckpointPath and Start then continue the guest. The state only fits the
+same QEMU version, arguments, firmware and host, which its key records. If the
+key differs, the state does not load, or the guest does not pass the barrier,
+the guest boots from the snapshot's disk. BarrierReport.Continued tells which
+of the two happened. Guests that continue from one snapshot begin with the same
+random state, as with any memory snapshot, so do not derive long-lived keys in
+several of them.
 
 ## Display, disk bus and extra arguments
 

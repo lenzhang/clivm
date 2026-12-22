@@ -105,6 +105,11 @@ func (v *sharedDevice) control(owner p.ControlOwner) error {
 		return errors.New("share control unavailable")
 	}
 	_, err := s.control(s.ctx, owner)
+	if s.ctx.Err() != nil && owner != p.OwnerHumanControl {
+		// The session ended while the agent was looking at the UI again.
+		// Nobody needs that any more, so it is no failure of the end.
+		return nil
+	}
 	return err
 }
 

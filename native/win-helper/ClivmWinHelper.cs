@@ -98,10 +98,15 @@ sealed class ClivmWinHelper : ServiceBase
     // Windows sets its clock from the hardware clock in whole seconds at boot,
     // so a guest runs up to a second behind the host. The host sends its time
     // to the worker, which lacks the privilege to set the clock and forwards
-    // the difference here. Only small corrections pass, so the pipe cannot
-    // move the clock far.
+    // the difference here. A guest that continues from saved memory is behind
+    // by the age of the snapshot, so the clock may move forward by any amount
+    // up to MaxClockForwardMS, but back only by MaxClockOffsetMS.
     const string ClockPipe = "clivm-clock";
     const long MaxClockOffsetMS = 5000;
+    const long MaxClockForwardMS = 10L * 366 * 24 * 3600 * 1000;
+    static string? RefuseOffset(long offsetMS) =>
+        offsetMS < -MaxClockOffsetMS ? $"offset {offsetMS} ms is more than {MaxClockOffsetMS} ms back" :
+        offsetMS > MaxClockForwardMS ? $"offset {offsetMS} ms is more than {MaxClockForwardMS} ms forward" : null;
     [StructLayout(LayoutKind.Sequential)]
     struct Luid { public uint low; public int high; }
     [StructLayout(LayoutKind.Sequential)]
@@ -143,7 +148,7 @@ sealed class ClivmWinHelper : ServiceBase
 
     static string? ShiftClock(long offsetMS)
     {
-        if (Math.Abs(offsetMS) > MaxClockOffsetMS) return $"offset {offsetMS} ms exceeds {MaxClockOffsetMS} ms";
+        if (RefuseOffset(offsetMS) is string refused) return refused;
         if (!OpenProcessToken(GetCurrentProcess(), 0x28, out var token)) return new Win32Exception().Message;
         try {
             var privilege = new TokenPrivilege { count = 1, attributes = 2 };
@@ -163,8 +168,7 @@ sealed class ClivmWinHelper : ServiceBase
     static object SyncClock(long hostMS)
     {
         long offset = hostMS - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        if (Math.Abs(offset) > MaxClockOffsetMS)
-            throw new InvalidDataException($"guest clock differs from the host by {offset} ms, more than {MaxClockOffsetMS} ms");
+        if (RefuseOffset(offset) is string refused) throw new InvalidDataException("set clock: " + refused);
         if (offset != 0) {
             using var pipe = new NamedPipeClientStream(".", ClockPipe, PipeDirection.InOut);
             pipe.Connect(2000);

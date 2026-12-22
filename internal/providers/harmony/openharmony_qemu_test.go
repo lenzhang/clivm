@@ -105,11 +105,13 @@ func TestQMPHelper(t *testing.T) {
 		var msg struct {
 			ID        int
 			Execute   string
-			Arguments map[string]string
+			Arguments json.RawMessage
 		}
 		if err := dec.Decode(&msg); err != nil {
 			t.Fatal(err)
 		}
+		var args struct{ Filename string }
+		_ = json.Unmarshal(msg.Arguments, &args)
 		log.WriteString(msg.Execute + "\n")
 		result := map[string]any{}
 		switch msg.Execute {
@@ -119,11 +121,13 @@ func TestQMPHelper(t *testing.T) {
 			if data, err := os.ReadFile(os.Getenv("OHOS_FRAME")); err == nil {
 				frame = data
 			}
-			if err := os.WriteFile(msg.Arguments["filename"], frame, 0600); err != nil {
+			if err := os.WriteFile(args.Filename, frame, 0600); err != nil {
 				t.Fatal(err)
 			}
 		case "query-status":
 			result = map[string]any{"status": "running", "running": true}
+		case "query-migrate":
+			result = map[string]any{"status": "completed"}
 		}
 		enc.Encode(map[string]any{"id": msg.ID, "return": result})
 		if msg.Execute == "quit" {
@@ -211,6 +215,7 @@ func ohosFixture(t *testing.T, kernel string) (OpenHarmonyQEMUConfig, providers.
 echo "$7" > "$8"
 `)
 	write(filepath.Join(dir, "qemu-system-aarch64"), `#!/bin/sh
+[ "$1" = --version ] && { echo "QEMU emulator version 11.1.4"; exit; }
 [ "$1 $2" = "-display help" ] && { printf 'Available display backend types:\nnone\ndbus\n'; exit; }
 echo "$@" > args
 if [ -n "$OHOS_QEMU_FAIL" ]; then
@@ -594,7 +599,7 @@ func TestOpenHarmonySnapshotFork(t *testing.T) {
 		t.Fatal(info)
 	}
 	log, err := os.ReadFile(os.Getenv("OHOS_QMP_LOG"))
-	if err != nil || !strings.Contains(string(log), "stop\ncont") {
+	if err != nil || !strings.HasSuffix(string(log), "stop\nmigrate-set-capabilities\nmigrate-set-parameters\nmigrate\nquery-migrate\ncont\n") {
 		t.Fatal(string(log), err)
 	}
 	args, err := os.ReadFile(filepath.Join(h.WorkDir, "args"))
@@ -723,7 +728,7 @@ echo "$*" >> "$0.log"
 state=$(dirname "$0")
 case "$*" in
 "power-shell timeout -o 2147483647") touch "$state/override" ;;
-"uitest uiInput swipe 180 648 180 144 1000") touch "$state/unlocked" ;;
+"uitest uiInput swipe 180 648 180 144 2500") touch "$state/unlocked" ;;
 "hidumper -s 3704 -a -all") [ -e "$state/unlocked" ] && echo " * screenLocked  		false" || echo " * screenLocked  		true" ;;
 "hidumper -s 3301 -a -a") [ -e "$state/override" ] && echo "OverrideTimeout=2147483647ms" || echo "OverrideTimeout=10000ms" ;;
 esac
@@ -732,13 +737,13 @@ esac
 		t.Fatal(err)
 	}
 	p := NewOpenHarmonyQEMUProvider(OpenHarmonyQEMUConfig{})
-	p.keepAwake(t.Context(), h)
+	keepAwake(t.Context(), h, p.cfg.Width, p.cfg.Height)
 	log, err := os.ReadFile(h.Path + ".log")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "power-shell timeout -o 2147483647\npower-shell wakeup\nhidumper -s 3704 -a -all\nuitest uiInput swipe 180 648 180 144 1000\nhidumper -s 3301 -a -a\n" +
-		"power-shell timeout -o 2147483647\npower-shell wakeup\nhidumper -s 3704 -a -all\nhidumper -s 3301 -a -a\n"
+	want := "power-shell timeout -o 2147483647\npower-shell wakeup\nhidumper -s 3704 -a -all\nuitest uiInput swipe 180 648 180 144 2500\nhidumper -s 3704 -a -all\n" +
+		"power-shell timeout -o 2147483647\npower-shell wakeup\nhidumper -s 3301 -a -a\n"
 	if string(log) != want {
 		t.Fatalf("%s", log)
 	}

@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	adapter "clivm/internal/adapters/harmony"
 	"clivm/internal/protocol"
 	"clivm/internal/providers/harmony"
 )
@@ -29,7 +30,9 @@ type SetupOptions struct {
 	Target                                                    protocol.TargetOS
 	Dir, EmulatorURL, SDKURL, FromEmulatorZip, FromSDKArchive string
 	AVD                                                       string
-	DryRun, Force, Download                                   bool
+	// DevEco names an emulator device of DevEco Studio. Dir then has it.
+	DevEco                  string
+	DryRun, Force, Download bool
 	// InteractiveDaemon changes who starts clivmd. With target all, Setup
 	// then does only that.
 	InteractiveDaemon *bool
@@ -84,6 +87,9 @@ func Setup(ctx context.Context, o SetupOptions) (SetupReport, error) {
 	}
 	if o.AVD != "" && (o.Target != protocol.TargetAndroid && o.Target != "all" || !validAVD(o.AVD)) {
 		return r, errors.New("--avd requires a valid Android AVD name and target android or all")
+	}
+	if o.DevEco != "" && (o.Target != protocol.TargetHarmonyOS || o.EmulatorURL != "" || o.SDKURL != "" || o.FromEmulatorZip != "" || o.FromSDKArchive != "") {
+		return r, errors.New("--deveco requires --target harmonyos and takes only --dir, --force and --dry-run")
 	}
 	cfg, err := LoadHostConfig()
 	if err != nil {
@@ -153,10 +159,57 @@ func Setup(ctx context.Context, o SetupOptions) (SetupReport, error) {
 	return r, setupErr
 }
 
+// setupDevEco has clivmd offer a copy of a device of DevEco Studio's emulator
+// beside OpenHarmony. The device itself stays as it is.
+func (r *SetupReport) setupDevEco(ctx context.Context, o SetupOptions, cfg *HostConfig) error {
+	dir := o.Dir
+	if dir != "" {
+		var err error
+		if dir, err = filepath.Abs(dir); err != nil {
+			return err
+		}
+	}
+	device, err := harmony.FindDevice(o.DevEco, first(dir, harmony.DeviceDir()))
+	if err != nil {
+		return fmt.Errorf("%w. Create it in DevEco Studio's Device Manager or with Emulator -create, or pass --dir", err)
+	}
+	tools, err := harmony.DiscoverTools(harmony.Tools{})
+	if err != nil {
+		return err
+	}
+	r.Steps = append(r.Steps, "DevEco emulator "+tools.Emulator, "Device "+device)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	// Sessions start from a copy, which the user's work in DevEco does not
+	// change and which can hold a state that is known to be good.
+	prepared := filepath.Join(home, ".clivm", "deveco", o.DevEco)
+	switch {
+	case o.DryRun:
+		r.Steps = append(r.Steps, "Would prepare "+prepared)
+	case harmony.HasSavedMemory(prepared) && !o.Force:
+		r.Steps = append(r.Steps, "Prepared before at "+prepared+". --force prepares it again, as after an update of the device")
+	default:
+		err := harmony.PrepareDevice(ctx, harmony.Config{Tools: tools, Name: o.DevEco, ImageRoot: os.Getenv("CLIVM_HARMONY_IMAGE_ROOT"),
+			MaxClockSkewMS: 600000, VerifyGuest: adapter.VerifyDevEcoGuest}, device, prepared, func(step string) { r.Steps = append(r.Steps, step) })
+		if err != nil {
+			return err
+		}
+		r.Steps = append(r.Steps, "Prepared "+prepared)
+	}
+	cfg.DevEcoDevice, cfg.DevEcoDir = o.DevEco, prepared
+	r.Steps = append(r.Steps, "Start it with clivm up --target harmonyos --provider deveco-emu")
+	return nil
+}
+
 func (r *SetupReport) setupTarget(ctx context.Context, o SetupOptions, cfg *HostConfig) error {
 	effective := cfg.Effective()
 	switch o.Target {
 	case protocol.TargetHarmonyOS:
+		if o.DevEco != "" {
+			return r.setupDevEco(ctx, o, cfg)
+		}
 		root := first(o.Dir, effective.OpenHarmonyDir)
 		if root == "" {
 			return errors.New("provide --dir for OpenHarmony")

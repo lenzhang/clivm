@@ -32,6 +32,8 @@ Session precedence is explicit ID or --session, CLIVM_SESSION, .clivm/current_se
   doctor [--target OS] [--json]
   setup [--target all|OS] [--download] [--avd NAME] [--dir PATH] [--dry-run] [--force]
       [--emulator-url URL --sdk-url URL | --from-emulator-zip PATH --from-sdk-archive PATH]
+  setup --target harmonyos --deveco DEVICE [--dir PATH] [--force]  (DevEco Studio's emulator)
+  setup --target windows|harmonyos --fast-start[=false]  (clivm up continues a booted guest)
   setup --interactive-daemon[=false]  (macOS: launchd starts clivmd, at normal priority)
   init [--dir PATH --overwrite]
   skill list | skill install (--all | --agent NAME) [--project | --global]
@@ -44,11 +46,11 @@ Session precedence is explicit ID or --session, CLIVM_SESSION, .clivm/current_se
   template prepare --target macos --name NAME [--out DIR]
       (--ipsw FILE | --download | --source BUNDLE) [--helper PATH] [--disk-size 64G]
   template warm [SESSION] --name SNAP [--template-dir DIR]
-  snapshot save [SESSION] NAME [--description TEXT]
+  snapshot save [SESSION] NAME [--description TEXT] [--disk-only]
   snapshot list [--target OS] | snapshot inspect NAME | snapshot delete NAME
   snapshot clone SRC DST [--description TEXT]
   snapshot export NAME OUT.TAR.GZ|DIR [--standalone] | snapshot import SRC [--name NAME]
-  up [recipe] [--target OS --provider NAME --snapshot NAME --app-id ID --artifact PATH]
+  up [recipe] [--target OS --provider NAME --snapshot NAME | --cold --app-id ID --artifact PATH]
   ps [--all] | capabilities | proc | down
   ui [--interactive --find TEXT --within REF --since N --budget N]
   act [SESSION] tap REF|X,Y | type REF TEXT | key KEY | back | launch [APP]
@@ -220,10 +222,12 @@ func (c *command) execute(name string) (any, error) {
 	case "doctor", "setup":
 		target := f.String("target", "all", "all, harmonyos, android, ios, macos or windows")
 		var opts bootstrap.SetupOptions
+		var fastStart *bool
 		if name == "setup" {
 			f.BoolVar(&opts.Download, "download", false, "allow large downloads with --target all (default uses local files and cache only). Explicit --target harmonyos or --target android downloads missing runtimes automatically")
 			f.StringVar(&opts.AVD, "avd", "", "use this Android AVD instead of discovering or creating one")
 			f.StringVar(&opts.Dir, "dir", "", "OpenHarmony install root or desktop template directory")
+			f.StringVar(&opts.DevEco, "deveco", "", "harmonyos: also offer a copy of this device of DevEco Studio's emulator. Stop the device first. --dir names its directory if DevEco keeps it elsewhere")
 			f.StringVar(&opts.EmulatorURL, "emulator-url", "", "Oniro emulator ZIP URL")
 			f.StringVar(&opts.SDKURL, "sdk-url", "", "OpenHarmony SDK tar.gz URL")
 			f.StringVar(&opts.FromEmulatorZip, "from-emulator-zip", "", "local emulator ZIP")
@@ -233,6 +237,11 @@ func (c *command) execute(name string) (any, error) {
 			f.BoolFunc("interactive-daemon", "macOS: let launchd start clivmd, without the low priority of this terminal. macOS may ask again for access to external disks and the local network. =false starts it directly again", func(v string) error {
 				on, err := strconv.ParseBool(v)
 				opts.InteractiveDaemon = &on
+				return err
+			})
+			f.BoolFunc("fast-start", "windows or harmonyos: boot the template once and have clivm up continue that guest from its saved memory, within seconds. Run it again after a change of the template or an update of QEMU or macOS. =false boots every time again", func(v string) error {
+				on, err := strconv.ParseBool(v)
+				fastStart = &on
 				return err
 			})
 		}
@@ -247,6 +256,12 @@ func (c *command) execute(name string) (any, error) {
 			return bootstrap.Doctor(ctx, p.TargetOS(*target))
 		}
 		opts.Target = p.TargetOS(*target)
+		if fastStart != nil {
+			if (bootstrap.SetupOptions{Target: opts.Target, DryRun: opts.DryRun}) != opts {
+				return nil, errors.New("--fast-start takes only --target and --dry-run")
+			}
+			return c.fastStart(opts.Target, *fastStart, opts.DryRun)
+		}
 		report, err := bootstrap.Setup(ctx, opts)
 		if report.Saved {
 			// clivmd reads the host configuration when it starts.
@@ -490,6 +505,7 @@ func (c *command) up() (any, error) {
 	req.Headless = f.Bool("headless", true, "start in background")
 	f.StringVar(&req.Name, "name", "", "environment name")
 	f.StringVar(&req.Snapshot, "snapshot", "", "boot from saved snapshot")
+	f.BoolVar(&req.Cold, "cold", false, "boot the template even if clivm setup --fast-start is on")
 	f.StringVar(&req.Provider, "provider", "", "runtime provider")
 	f.StringVar(&req.AppID, "app-id", "", "app identifier")
 	f.StringVar(&req.ArtifactPath, "artifact", "", "artifact path")

@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -307,6 +308,7 @@ func TestDoctorHarmonyDevEco(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := host(t)
 			t.Setenv("CLIVM_HARMONY_EMULATOR", tc.emulatorName)
+			write(t, ".Huawei/Emulator/deployed/Phone/config.ini", nil)
 			t.Setenv("DEVECO_HOME", filepath.Join(root, "deveco"))
 			if tc.deveco {
 				script(t, "deveco/tools/emulator/Emulator", `echo ran > "$HOME/emu-ran"; exit 1`)
@@ -326,11 +328,11 @@ func TestDoctorHarmonyDevEco(t *testing.T) {
 			if h.Optional["deveco-emu"] != emulator {
 				t.Fatal(h.Optional)
 			}
+			want := "none (choose one with clivm setup"
 			if tc.emulatorName != "" {
-				if h.Optional["emulator name"] != tc.emulatorName+" (CLIVM_HARMONY_EMULATOR)" {
-					t.Fatal(h.Optional)
-				}
-			} else if !strings.Contains(h.Optional["emulator name"], "missing") {
+				want = "Phone (boots each time"
+			}
+			if !strings.HasPrefix(h.Optional["emulator name"], want) {
 				t.Fatal(h.Optional)
 			}
 			wantImages := "no OpenHarmony QEMU images in " + filepath.Join(root, ".clivm/openharmony")
@@ -461,5 +463,59 @@ func TestDoctorDesktopTasks(t *testing.T) {
 	}
 	if win.Optional["guest helper"] != "installed by clivm template prepare on 2026-12-20 for com.demo" || strings.Contains(win.Setup, "template prepare") {
 		t.Fatal(win.Optional, win.Setup)
+	}
+}
+
+func TestSetupDevEco(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires executable scripts")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLIVM_HOST_CONFIG", filepath.Join(home, "host.json"))
+	t.Setenv("DEVECO_HOME", filepath.Join(home, "deveco"))
+	t.Setenv("DEVECO_SDK_HOME", "")
+	t.Setenv("CLIVM_HARMONY_EMULATOR", "")
+	write := func(path string) string {
+		path = filepath.Join(home, path)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0700), os.WriteFile(path, []byte("#!/bin/sh\nexit 1\n"), 0700)); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	write("deveco/tools/emulator/Emulator")
+	write("deveco/sdk/default/openharmony/toolchains/hdc")
+	setup := func(o SetupOptions) (SetupReport, error) {
+		o.Target, o.DevEco = protocol.TargetHarmonyOS, "My Phone"
+		return Setup(t.Context(), o)
+	}
+	if _, err := setup(SetupOptions{DryRun: true}); err == nil || !strings.Contains(err.Error(), "Device Manager") {
+		t.Fatal(err)
+	}
+	write(".Huawei/Emulator/deployed/My Phone/config.ini")
+	r, err := setup(SetupOptions{DryRun: true})
+	prepared := filepath.Join(home, ".clivm", "deveco", "My Phone")
+	if err != nil || !strings.Contains(r.String(), "Would prepare "+prepared) || r.Saved {
+		t.Fatal(r, err)
+	}
+	if _, err := setup(SetupOptions{SDKURL: "https://example.com"}); err == nil {
+		t.Fatal("took options of OpenHarmony")
+	}
+
+	// Prepared before.
+	memory := write(".clivm/deveco/My Phone/ram.bin")
+	if err := os.Truncate(memory, 1<<30); err != nil {
+		t.Fatal(err)
+	}
+	if r, err = setup(SetupOptions{}); err != nil || !r.Saved {
+		t.Fatal(r, err)
+	}
+	cfg, err := LoadHostConfig()
+	if err != nil || cfg.DevEcoDevice != "My Phone" || cfg.DevEcoDir != prepared || cfg.OpenHarmonyDir != "" {
+		t.Fatalf("%+v, %v", cfg, err)
+	}
+	t.Setenv("CLIVM_HARMONY_EMULATOR", "Tablet")
+	if cfg = cfg.Effective(); cfg.DevEcoDevice != "Tablet" || cfg.DevEcoDir != "" {
+		t.Fatalf("another device with the directory of the first: %+v", cfg)
 	}
 }

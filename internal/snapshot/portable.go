@@ -115,6 +115,12 @@ func unpack(ctx context.Context, src, dir string) error {
 // both references, including the provider's private restore metadata.
 func portable(dir string, info *p.SnapshotInfo) error {
 	delete(info.Metadata, "snapshot_udid")
+	delete(info.Metadata, "memory")
+	// An exported snapshot has no memory state, and QEMU must not load one
+	// from elsewhere.
+	if err := os.RemoveAll(filepath.Join(dir, qemu.MemoryDir)); err != nil {
+		return err
+	}
 	info.Portable = true
 	if info.Provider != "apple-simctl" {
 		return nil
@@ -164,7 +170,7 @@ func (s *Store) Import(ctx context.Context, src, name string) (p.SnapshotInfo, e
 				err = verify(ctx, &s.hashes, src, info)
 			}
 			if err == nil {
-				err = copyTree(ctx, src, dir)
+				err = copyTree(ctx, src, dir, false)
 			}
 		case st.Mode().IsRegular() && archive(src):
 			if err = unpack(ctx, src, dir); err == nil {
@@ -251,7 +257,7 @@ func (s *Store) Export(ctx context.Context, name, output string, standalone bool
 		return result, err
 	}
 	defer os.RemoveAll(dir)
-	if err = copyTree(ctx, src, dir); err != nil {
+	if err = copyTree(ctx, src, dir, false); err != nil {
 		return result, err
 	}
 	if err = portable(dir, &info); err != nil {

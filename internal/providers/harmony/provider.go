@@ -6,13 +6,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
 	"image/png"
 	"io"
+	"log"
 	"math/rand"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -135,6 +139,31 @@ func (s *hdcStream) Close() error {
 	return nil
 }
 
+var renderResolution = regexp.MustCompile(`render resolution=(\d+)x(\d+)`)
+
+// ScreenSize asks the guest for the size of its screen in pixels.
+func (h HDC) ScreenSize(ctx context.Context) (image.Point, error) {
+	return ScreenSize(ctx, h.Run)
+}
+
+// ScreenSize is HDC.ScreenSize for another way to run hdc.
+func ScreenSize(ctx context.Context, run func(context.Context, ...string) ([]byte, error)) (image.Point, error) {
+	out, err := run(ctx, "shell", "hidumper", "-s", "RenderService", "-a", "screen")
+	if err != nil {
+		return image.Point{}, err
+	}
+	m := renderResolution.FindSubmatch(out)
+	if m == nil {
+		return image.Point{}, fmt.Errorf("no screen resolution in %.200q", out)
+	}
+	w, _ := strconv.Atoi(string(m[1]))
+	ht, _ := strconv.Atoi(string(m[2]))
+	if w < 1 || ht < 1 || w > maxFrameSide || ht > maxFrameSide {
+		return image.Point{}, fmt.Errorf("screen resolution of %dx%d", w, ht)
+	}
+	return image.Pt(w, ht), nil
+}
+
 type Tools struct{ Emulator, HDC string }
 
 func DiscoverTools(t Tools) (Tools, error) {
@@ -216,8 +245,21 @@ type instance struct {
 	dir      string
 	hdc      HDC
 	emulator string
+	private  bool // the emulator is too old to share its screen
+	boot     bool // boot even if the device has a Quick Boot state
 	cmd      *exec.Cmd
 	done     chan struct{}
+}
+
+// streamOutput has the emulator share its screen, see SharedFrames. Emulators
+// before 26.0.1 do not know it.
+const streamOutput = "-streamOutput"
+
+// removeFrames removes what a killed emulator at this port left.
+func (i *instance) removeFrames() {
+	if name, err := SharedFramesName(i.hdc.Target); err == nil {
+		_ = removeShared(name)
+	}
 }
 
 var _ providers.RuntimeProvider = (*HarmonyProvider)(nil)
@@ -316,12 +358,8 @@ func (p *HarmonyProvider) Create(ctx context.Context, s providers.InstanceSpec) 
 	if err != nil {
 		return nil, err
 	}
-	st, err := os.Lstat(template)
-	if err != nil {
+	if template, err = FindDevice(p.cfg.Name, template); err != nil {
 		return nil, err
-	}
-	if !st.IsDir() {
-		return nil, errors.New("expected a template directory")
 	}
 	work, err := filepath.Abs(s.WorkDir)
 	if err != nil {
@@ -337,10 +375,15 @@ func (p *HarmonyProvider) Create(ctx context.Context, s providers.InstanceSpec) 
 	if err != nil {
 		return nil, err
 	}
+	// -instancePath names the directory that holds the device's directory.
 	instancePath := filepath.Join(dir, "instance")
+	if err = os.Mkdir(instancePath, 0700); err != nil {
+		os.RemoveAll(dir)
+		return nil, err
+	}
 	// Darwin cp -c uses clonefile on APFS. Preserve links instead of following
 	// them into the shared SDK images.
-	out, err := exec.CommandContext(ctx, "/bin/cp", "-cR", template, instancePath).CombinedOutput()
+	out, err := exec.CommandContext(ctx, "/bin/cp", "-cR", template, filepath.Join(instancePath, p.cfg.Name)).CombinedOutput()
 	if err != nil {
 		os.RemoveAll(dir)
 		return nil, fmt.Errorf("clone instancePath: %w: %s", err, out)
@@ -357,16 +400,84 @@ func (p *HarmonyProvider) Create(ctx context.Context, s providers.InstanceSpec) 
 	}, nil
 }
 
+// deviceConfig is the file that makes a directory a DevEco device.
+const deviceConfig = "config.ini"
+
+// savedMemory holds the memory of a device that was stopped with Quick Boot
+// on. The next start continues from it within a few seconds.
+const savedMemory = "ram.bin"
+
+// FindDevice returns the directory of the DevEco device name. Each of dirs is
+// either that directory or, like DevEco's own, one with a directory per
+// device.
+func FindDevice(name string, dirs ...string) (string, error) {
+	if name == "" || name != filepath.Base(name) || name == "." || name == ".." {
+		return "", fmt.Errorf("invalid DevEco device name %q", name)
+	}
+	dirs = slices.DeleteFunc(slices.Clone(dirs), func(dir string) bool { return dir == "" })
+	for _, dir := range dirs {
+		for _, dir := range []string{dir, filepath.Join(dir, name)} {
+			if st, err := os.Stat(filepath.Join(dir, deviceConfig)); err == nil && st.Mode().IsRegular() {
+				return dir, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("no DevEco device %q in %s", name, strings.Join(dirs, " or "))
+}
+
+// HasSavedMemory reports whether the device in dir continues from a state that
+// Quick Boot saved. The file of a device that only booted is nearly empty.
+func HasSavedMemory(dir string) bool {
+	st, err := os.Stat(filepath.Join(dir, savedMemory))
+	return err == nil && st.Size() > 64<<20
+}
+
+// DeviceDir is where DevEco keeps its devices by default.
+func DeviceDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".Huawei", "Emulator", "deployed")
+}
+
 func (p *HarmonyProvider) args(i *instance) []string {
 	port, _ := targetPort(i.hdc.Target)
-	args := []string{"-start", p.cfg.Name, "-instancePath", filepath.Join(i.dir, "instance"), "-hdcport", port, "-noWindow"}
+	args := []string{"-start", p.cfg.Name, "-instancePath", filepath.Join(i.dir, "instance"), "-hdcPort", port, "-noWindow"}
+	if !i.private {
+		args = append(args, streamOutput)
+	}
+	if i.boot {
+		args = append(args, "-bootMode", "coldboot")
+	}
 	if p.cfg.ImageRoot != "" {
 		args = append(args, "-imageRoot", p.cfg.ImageRoot)
 	}
 	return args
 }
 
+// errEmulatorExited reports an emulator that ended before its guest answered.
+var errEmulatorExited = errors.New("emulator exited")
+
 func (p *HarmonyProvider) Start(ctx context.Context, id string) error {
+	err := p.start(ctx, id)
+	if !errors.Is(err, errEmulatorExited) || !strings.Contains(err.Error(), "Unknown option") {
+		return err
+	}
+	p.mu.Lock()
+	i := p.instances[id]
+	retry := i != nil && !i.private
+	if retry {
+		i.private = true
+	}
+	p.mu.Unlock()
+	if !retry {
+		return err
+	}
+	return p.start(ctx, id)
+}
+
+func (p *HarmonyProvider) start(ctx context.Context, id string) error {
 	p.mu.Lock()
 	i := p.instances[id]
 	if i != nil && i.cmd != nil {
@@ -385,6 +496,7 @@ func (p *HarmonyProvider) Start(ctx context.Context, id string) error {
 		p.mu.Unlock()
 		return err
 	}
+	i.removeFrames()
 	cmd := exec.Command(i.emulator, p.args(i)...)
 	cmd.Stdout, cmd.Stderr = out, out
 	cmd.Env = zhCNEnv()
@@ -561,8 +673,13 @@ func (p *HarmonyProvider) exitError(i *instance, cmd *exec.Cmd) error {
 	fmt.Fprintf(&b, "DevEco Emulator %q exited before boot completed: %s", p.cfg.Name, status)
 	appendLog(&b, i)
 	b.WriteString("\nhint: CLIVM_HARMONY_EMULATOR must name a device from DevEco Studio Device Manager whose system image is installed (see CLIVM_HARMONY_IMAGE_ROOT)")
-	return errors.New(b.String())
+	return &exitedError{b.String()}
 }
+
+type exitedError struct{ text string }
+
+func (e *exitedError) Error() string { return e.text }
+func (e *exitedError) Unwrap() error { return errEmulatorExited }
 
 func (*HarmonyProvider) Pause(context.Context, string) error  { return errors.ErrUnsupported }
 func (*HarmonyProvider) Resume(context.Context, string) error { return errors.ErrUnsupported }
@@ -603,7 +720,31 @@ func (p *HarmonyProvider) Reset(ctx context.Context, id string, scope protocol.R
 	return err
 }
 
-func (p *HarmonyProvider) VerifyRestoreBarrier(ctx context.Context, id string) (r providers.BarrierReport, err error) {
+func (p *HarmonyProvider) VerifyRestoreBarrier(ctx context.Context, id string) (providers.BarrierReport, error) {
+	r, err := p.verify(ctx, id)
+	if err == nil || ctx.Err() != nil {
+		return r, err
+	}
+	p.mu.Lock()
+	i := p.instances[id]
+	// Every start from a saved state has its faults, see PrepareDevice.
+	saved := i != nil && !i.boot && i.cmd != nil && HasSavedMemory(filepath.Join(i.dir, "instance", p.cfg.Name))
+	p.mu.Unlock()
+	if !saved {
+		return r, err
+	}
+	log.Printf("Booting DevEco device %q, as the guest from its Quick Boot state failed: %v. clivm setup --target harmonyos --deveco %q --force makes a new state", p.cfg.Name, err, p.cfg.Name)
+	p.mu.Lock()
+	i.boot = true
+	i.stop()
+	p.mu.Unlock()
+	if err := p.Start(ctx, id); err != nil {
+		return r, err
+	}
+	return p.verify(ctx, id)
+}
+
+func (p *HarmonyProvider) verify(ctx context.Context, id string) (r providers.BarrierReport, err error) {
 	defer func() {
 		if err != nil {
 			r.FailureReason = err.Error()
@@ -635,11 +776,25 @@ func (p *HarmonyProvider) VerifyRestoreBarrier(ctx context.Context, id string) (
 	if p.cfg.VerifyGuest == nil {
 		return r, errors.New("network and graphics probes required")
 	}
+	if size, err := h.ScreenSize(ctx); err == nil {
+		keepAwake(ctx, h, size.X, size.Y)
+	}
 	r.NetworkResetOK, r.GraphicsCanaryOK, err = p.cfg.VerifyGuest(ctx, h)
 	if err == nil && (!r.NetworkResetOK || !r.GraphicsCanaryOK) {
 		err = errors.New("HarmonyOS guest verification failed")
 	}
 	return
+}
+
+// stop kills the emulator. When asked to end, it would first save its memory,
+// which takes about seven seconds and is of no use.
+func (i *instance) stop() {
+	if i.cmd == nil {
+		return
+	}
+	i.cmd.Process.Kill()
+	<-i.done
+	i.removeFrames()
 }
 
 func (p *HarmonyProvider) Destroy(ctx context.Context, id string) error {
@@ -649,17 +804,7 @@ func (p *HarmonyProvider) Destroy(ctx context.Context, id string) error {
 	if i == nil {
 		return errors.New("unknown emulator")
 	}
-	if i.cmd != nil {
-		_ = i.cmd.Process.Signal(os.Interrupt)
-		select {
-		case <-i.done:
-		case <-time.After(5 * time.Second):
-			i.cmd.Process.Kill()
-			<-i.done
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
+	i.stop()
 	if err := os.RemoveAll(i.dir); err != nil {
 		return err
 	}
@@ -681,6 +826,14 @@ func (p *HarmonyProvider) SaveSnapshot(ctx context.Context, id, dir string, _ pr
 		return providers.SnapshotArtifact{}, errors.New("unknown HarmonyOS instance")
 	}
 	i.hdc.syncGuest(ctx)
-	_, err := storage.NewDriver().CloneDir(ctx, filepath.Join(i.dir, "instance"), filepath.Join(dir, "instance"))
+	saved := filepath.Join(dir, "instance")
+	_, err := storage.NewDriver().CloneDir(ctx, filepath.Join(i.dir, "instance"), saved)
+	if err == nil {
+		// A running emulator uses this file, which does not fit the copy of
+		// the disks. Without it the device boots.
+		if err = os.Remove(filepath.Join(saved, p.cfg.Name, savedMemory)); errors.Is(err, os.ErrNotExist) {
+			err = nil
+		}
+	}
 	return providers.SnapshotArtifact{Provider: p.Name(), Target: protocol.TargetHarmonyOS, Portable: true}, err
 }

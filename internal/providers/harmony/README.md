@@ -1,9 +1,38 @@
 # DevEco Emulator
 
-Use a DevEco build supporting `-instancePath` and `-noWindow`. Configure the
-SDK and accept the emulator license when preparing the host. Supply the
-emulator name in Config.Name and the stopped instance directory as
-InstanceSpec.TemplateDir. Choose a separate APFS work directory.
+Use a DevEco build supporting `-instancePath` and `-noWindow`. Install a system
+image, accept the emulator license and create a device, in DevEco Studio's
+Device Manager or with `Emulator -install`, `-license accept` and `-create`.
+Stop the device, then run
+
+```sh
+clivm setup --target harmonyos --deveco "DEVICE"
+clivm up --target harmonyos --provider deveco-emu --app-id com.example.app
+```
+
+Setup copies the device to `~/.clivm/deveco/DEVICE`, boots the copy once
+without a window and lets the emulator save its memory (Quick Boot). Sessions
+clone that copy and continue from the saved memory, which takes about 6 seconds
+instead of 25. The device in DevEco stays as it is. Repeat setup with `--force`
+after changing it. The copy adds about 4 GB. Setup does not use the Quick Boot
+state of the device itself: hdc does not transfer files after some of them,
+depending on what hdc did when the device was stopped. If a restored guest
+fails the restore barrier, the provider boots the device instead and clivmd
+logs it.
+
+In code, supply the device name in Config.Name and its directory, or one with a
+directory per device like DevEco's `~/.Huawei/Emulator/deployed`, as
+InstanceSpec.TemplateDir. Choose a separate APFS work directory. A snapshot
+keeps the disks but not the memory, so a session from it boots. Destroy kills
+the emulator, which would otherwise save its memory first.
+
+Emulators from 26.0.1 share their screen in memory (`-streamOutput`), and a
+shared session shows those pictures, up to 60 per second. SharedFrames
+documents the format. The emulator scales a large screen down for this, so
+screenshots, which still come from uitest, have more pixels. Older emulators
+are read with `snapshot_display`. In both cases a small library that uitest
+loads, `native/harmony-touch`, presses, moves and lifts the finger. The guest's
+own `uinput -T -m` lifts the finger after every movement.
 
 DiscoverTools accepts explicit binary paths, otherwise searches the DevEco
 Studio bundle and PATH. DEVECO_HOME and DEVECO_SDK_HOME can override the
@@ -42,5 +71,7 @@ the next action shows it.
 Provide Config.VerifyGuest to reset guest-specific network connections and
 verify a graphics canary. clivmd accepts one fresh screenshot that is not a
 single flat colour, so a static home screen passes. Without that callback
-the restore barrier reports a failure. Pause, resume and memory checkpoints
-are unsupported.
+the restore barrier reports a failure. For DevEco's emulator, pause, resume
+and memory snapshots are unsupported. A snapshot of the OpenHarmony QEMU
+provider holds the guest's memory, as described for
+[Windows](../qemu/README.md).

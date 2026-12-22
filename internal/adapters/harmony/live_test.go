@@ -139,11 +139,16 @@ func TestShellScreenLoops(t *testing.T) {
 }
 
 func TestShellTouch(t *testing.T) {
-	a, show, dir := guestShell(t, `cp "$SCREEN" "$4"`)
-	log := filepath.Join(dir, "touch.log")
-	// The real tool also stays for a while after its event.
-	if err := os.WriteFile(filepath.Join(dir, "uinput"), []byte("#!/bin/sh\necho \"$*\" >>"+log+"\nsleep 0.3\n"), 0700); err != nil {
-		t.Fatal(err)
+	a, show, _ := guestShell(t, `cp "$SCREEN" "$4"`)
+	g, shell := &fakeGuest{t: t}, a.run
+	woken := make(chan struct{}, 10)
+	a.run = func(ctx context.Context, args ...string) ([]byte, error) {
+		if len(args) == 2 && strings.Contains(args[1], "echo $$ >") {
+			out, err := shell(ctx, args...)
+			woken <- struct{}{}
+			return out, err
+		}
+		return g.run(ctx, args...)
 	}
 	show(color.White)
 	s, err := a.OpenLive(t.Context())
@@ -151,44 +156,26 @@ func TestShellTouch(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	var want strings.Builder
-	for _, e := range []struct {
-		kind string
-		x, y int
-		args string
-	}{
-		{"pointer_move", 1, 1, ""}, // a mouse passing by
-		{"pointer_down", 10, 20, "-T -d 10 20\n"},
-		{"pointer_move", 10, 20, ""},
-		{"pointer_move", 12, 40, "-T -m 10 20 12 40 20\n"},
-		{"pointer_move", -3, 60, "-T -m 12 40 0 60 20\n"},
-		{"pointer_up", 0, 60, "-T -u 0 60\n"},
-		{"tap", 5, 6, "-T -c 5 6\n"},
-		{"pointer_down", 7, 8, "-T -d 7 8\n"},
-	} {
-		if err := s.Input(t.Context(), protocol.RemoteInputEvent{Kind: e.kind, X: e.x, Y: e.y}); err != nil {
-			t.Fatal(e, err)
+	for _, kind := range []string{"pointer_move", "pointer_down"} {
+		if n := len(woken); n != 0 {
+			t.Fatalf("a passing mouse woke the loops %d times", n)
 		}
-		want.WriteString(e.args)
-		for end := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-			if got, _ := os.ReadFile(log); string(got) == want.String() {
-				break
-			} else if time.Now().After(end) {
-				t.Fatalf("got %q, want %q", got, want.String())
-			}
+		if err := s.Input(t.Context(), protocol.RemoteInputEvent{Kind: kind, X: 10, Y: 20}); err != nil {
+			t.Fatal(kind, err)
 		}
+	}
+	select {
+	case <-woken:
+	case <-time.After(10 * time.Second):
+		t.Fatal("a touch did not wake the loops")
 	}
 	if err := s.Input(t.Context(), protocol.RemoteInputEvent{Kind: "text"}); !errors.Is(err, errors.ErrUnsupported) {
 		t.Fatal(err)
 	}
 	s.Close()
-	want.WriteString("-T -u 7 8\n") // a viewer left during a press
-	for end := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		if got, _ := os.ReadFile(log); string(got) == want.String() {
-			break
-		} else if time.Now().After(end) {
-			t.Fatalf("got %q, want %q", got, want.String())
-		}
+	<-g.ended // which lifts the finger
+	if len(g.touches) != 1 || g.touches[0] != "d 10 20" {
+		t.Fatal(g.touches)
 	}
 }
 

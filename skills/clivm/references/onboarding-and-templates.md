@@ -96,7 +96,7 @@ window or replace an endpoint CLIVM manages are rejected.
 | macOS, apple-vz | `CLIVM_VZ_CPUS` (default 4), `CLIVM_VZ_MEMORY_MIB` (default 8192, at least 4096) and `CLIVM_VZ_DISPLAY` (default `1440x900@80`; at 150 PPI or more the guest uses a 2x backing scale, and UI bounds, screenshots and coordinate taps stay in frame pixels). `CLIVM_VZ_RUNNER` names a runner binary. |
 | macOS, UniXNU | `CLIVM_UNIXNU_GPU` (`virtio-gpu`, `ramfb`, or `droidvm-gpu` with crosvm), `CLIVM_UNIXNU_RESOLUTION` and, with QEMU, `CLIVM_UNIXNU_EXTRA_ARGS`. |
 | OpenHarmony | `CLIVM_OPENHARMONY_RESOLUTION` (default 360x720), `CLIVM_OPENHARMONY_CPUS` (at least 2), `CLIVM_OPENHARMONY_MEMORY_MIB` (default 4096) and `CLIVM_OPENHARMONY_BOOT_TIMEOUT` (default 3m; TCG emulation may need 10m). |
-| HarmonyOS (DevEco) | `CLIVM_HARMONY_EMULATOR` names the DevEco device. `CLIVM_HARMONY_MAX_CLOCK_SKEW_MS` (1000 to 600000, default 1000) accepts a guest clock that is off by more. That clock cannot be set, so do not run time-sensitive checks above 1000. |
+| HarmonyOS (DevEco) | `clivm setup --target harmonyos --deveco DEVICE` chooses the DevEco device and prepares a copy that starts within seconds; use it with `clivm up --target harmonyos --provider deveco-emu`. `CLIVM_HARMONY_EMULATOR` names another device for one clivmd. `CLIVM_HARMONY_MAX_CLOCK_SKEW_MS` (1000 to 600000, default 1000) accepts a guest clock that is off by more. That clock cannot be set, so do not run time-sensitive checks above 1000. |
 
 Extra-argument variables are split like a shell command line, with quotes
 and backslashes but no expansion. clivmd starts macOS guests with apple-vz
@@ -174,6 +174,23 @@ or start the second session from the template and deploy the app. The first
 restore after clivmd starts checks the snapshot's SHA-256 digests, about 40
 seconds for a 64 GB disk; later restores reuse them while the files stay
 unchanged.
+
+Windows (`qemu-hvf-win`) and OpenHarmony (`openharmony-qemu`) snapshots also
+hold the memory of the running guest. On the host that saved it, a restore
+continues the guest within about 3 seconds and starts the app anew. After an
+update of QEMU, the host's system or the guest's settings, the same snapshot
+boots from its disk. The memory can hold secrets that the guest had in use. It
+stays in the snapshot directory and out of exports. `--disk-only` leaves it
+out, for a smaller snapshot. An older Windows helper cannot set the clock of
+such a guest, so its snapshots boot too: prepare the template again.
+
+`clivm setup --target windows --fast-start` (or `harmonyos`) boots the template
+once, saves that guest as the snapshot `fast-start-...` and has plain
+`clivm up` start from it. `clivm ps` and the JSON of `up` name the snapshot.
+Use `clivm up --cold` for a test that needs a real boot, such as one of
+autostart. Repeat the setup after an update of QEMU or the host's system. If
+the template has changed, clivmd logs that and boots it.
+
 After the Restore Barrier completes, check `clivm capabilities` and `clivm proc`,
 then read fresh UI refs. Use explicit session IDs when switching between runs.
 

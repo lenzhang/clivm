@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -21,6 +22,7 @@ import (
 
 	p "clivm/internal/protocol"
 	"clivm/internal/providers"
+	"clivm/internal/providers/qemu"
 	"clivm/internal/storage"
 )
 
@@ -265,6 +267,10 @@ func walk(dir string, visit func(string, string, fs.DirEntry) error) error {
 		if !local(rel) || !d.IsDir() && !d.Type().IsRegular() {
 			return fmt.Errorf("%w: unsafe entry %q", ErrInvalid, rel)
 		}
+		if rel == qemu.MemoryDir && d.IsDir() {
+			// Only for this machine, and the guest starts without it too.
+			return filepath.SkipDir
+		}
 		return visit(path, rel, d)
 	})
 }
@@ -358,6 +364,40 @@ func seal(ctx context.Context, h *hashes, dir, template string, info *p.Snapshot
 		info.SizeBytes += n
 		return nil
 	})
+}
+
+const templateStampKey = "template_stamp"
+
+// templateStamp describes the images in templateDir that the snapshot's disks
+// need. It returns "" if it needs none or they are missing.
+func templateStamp(info p.SnapshotInfo, templateDir string) string {
+	if templateDir == "" {
+		return ""
+	}
+	h := sha256.New()
+	found := false
+	for _, f := range info.Files {
+		if f.BackingRel == "" {
+			continue
+		}
+		st, err := os.Stat(filepath.Join(templateDir, filepath.FromSlash(f.BackingRel)))
+		if err != nil {
+			return ""
+		}
+		fmt.Fprintf(h, "%s\x00%d\x00%d\x00", f.BackingRel, st.Size(), st.ModTime().UnixNano())
+		found = true
+	}
+	if !found {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// FitsTemplate reports whether templateDir still has the images from which
+// the snapshot was made, unchanged.
+func FitsTemplate(info p.SnapshotInfo, templateDir string) bool {
+	stamp := info.Metadata[templateStampKey]
+	return stamp != "" && stamp == templateStamp(info, templateDir)
 }
 
 func write(dir string, info p.SnapshotInfo) error {
@@ -459,8 +499,17 @@ func (s *Store) Create(ctx context.Context, info p.SnapshotInfo, templateDir str
 			info.Arch = a.Arch
 		}
 		info.Metadata, info.Portable = a.Metadata, a.Portable
-		err = seal(ctx, &s.hashes, dir, templateDir, &info)
-		return info, err
+		if err = seal(ctx, &s.hashes, dir, templateDir, &info); err != nil {
+			return info, err
+		}
+		if stamp := templateStamp(info, templateDir); stamp != "" {
+			info.Metadata = maps.Clone(info.Metadata)
+			if info.Metadata == nil {
+				info.Metadata = map[string]string{}
+			}
+			info.Metadata[templateStampKey] = stamp
+		}
+		return info, nil
 	})
 	if err == nil {
 		err = s.publish(tmp, result)
@@ -475,14 +524,15 @@ func (s *Store) Create(ctx context.Context, info p.SnapshotInfo, templateDir str
 	return result, nil
 }
 
-func copyTree(ctx context.Context, src, dst string) error {
+// copyTree leaves out the memory state unless the copy stays in this store.
+func copyTree(ctx context.Context, src, dst string, memory bool) error {
 	entries, err := os.ReadDir(src)
 	if err != nil {
 		return err
 	}
 	driver := storage.NewDriver()
 	for _, e := range entries {
-		if e.Name() == manifest {
+		if e.Name() == manifest || e.Name() == qemu.MemoryDir && !memory {
 			continue
 		}
 		clone := driver.CloneFile
@@ -521,7 +571,7 @@ func (s *Store) Clone(ctx context.Context, src, dst, description string) (p.Snap
 		if description != "" {
 			info.Description = description
 		}
-		return info, copyTree(ctx, filepath.Join(s.root, src), dir)
+		return info, copyTree(ctx, filepath.Join(s.root, src), dir, true)
 	})
 	if err != nil {
 		return p.SnapshotInfo{}, err

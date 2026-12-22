@@ -43,11 +43,14 @@ type InstanceHandle struct {
 
 // BarrierReport captures the verification results of the mandatory Restore Barrier.
 type BarrierReport struct {
-	ChannelOK        bool   `json:"channel_ok"`
-	ClockSkewMS      int64  `json:"clock_skew_ms"`
-	NetworkResetOK   bool   `json:"network_reset_ok"`
-	GraphicsCanaryOK bool   `json:"graphics_canary_ok"`
-	FailureReason    string `json:"failure_reason,omitempty"`
+	ChannelOK        bool  `json:"channel_ok"`
+	ClockSkewMS      int64 `json:"clock_skew_ms"`
+	NetworkResetOK   bool  `json:"network_reset_ok"`
+	GraphicsCanaryOK bool  `json:"graphics_canary_ok"`
+	// Continued tells that the guest did not boot but goes on from the
+	// memory in its snapshot, with the apps that ran then.
+	Continued     bool   `json:"continued,omitempty"`
+	FailureReason string `json:"failure_reason,omitempty"`
 }
 
 // RuntimeProvider manages VM / Simulator / Container lifecycle independently of UI automation.
@@ -111,6 +114,9 @@ type WarmSnapshotSaver interface {
 type SnapshotSaveOptions struct {
 	Name        string
 	Description string
+	// DiskOnly leaves out the memory of a running guest, which a provider
+	// may otherwise save too for a faster start.
+	DiskOnly bool
 }
 
 type SnapshotArtifact struct {

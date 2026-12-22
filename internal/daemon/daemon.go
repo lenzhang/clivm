@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"slices"
 	"strings"
@@ -36,6 +37,9 @@ type Registry struct {
 	entries          []factories
 	Share            ShareProvider
 	ReleaseSimulator func(string) error
+	// FastStart, if set, names the snapshot of a freshly booted guest that
+	// sessions of the target start from when the request names none.
+	FastStart func(p.TargetOS) string
 }
 type factories struct {
 	runtime RuntimeFactory
@@ -214,6 +218,17 @@ func (d *Daemon) Up(parent context.Context, req p.UpRequest) (p.SessionInfo, err
 		if !slices.Contains(targets, recipe.Target) {
 			continue
 		}
+		if recipe.Snapshot == "" && !req.Cold && d.registry.FastStart != nil {
+			if name := d.registry.FastStart(recipe.Target); name != "" {
+				d.snapshotMu.RLock()
+				defer d.snapshotMu.RUnlock() // the loop ends with this provider
+				snap, checkpoint, err = d.fastStart(ctx, name, provider, recipe)
+				if err != nil {
+					log.Printf("Booting %s from its template, not from the fast start snapshot %s: %v", recipe.Target, name, err)
+					snap, checkpoint = p.SnapshotInfo{}, ""
+				}
+			}
+		}
 		spec := providers.InstanceSpec{InstanceID: rand.Text(), CheckpointPath: checkpoint, Recipe: recipe, Headless: req.Headless == nil || *req.Headless}
 		s := &session{arch: recipe.Arch, provider: provider, share: d.registry.Share, done: make(chan struct{})}
 		identity := p.IdentityTuple{SessionID: rand.Text(), InstanceID: spec.InstanceID, EnvironmentID: recipe.Name}
@@ -263,6 +278,32 @@ func (d *Daemon) Up(parent context.Context, req p.UpRequest) (p.SessionInfo, err
 		return p.SessionInfo{}, unsupported(strings.Join(unavailable, "; "))
 	}
 	return p.SessionInfo{}, unsupported("no registered provider for requested target")
+}
+
+// fastStart resolves the snapshot that stands in for a boot of the provider's
+// template. It returns none for another provider's. Hold d.snapshotMu.
+func (d *Daemon) fastStart(ctx context.Context, name string, provider providers.RuntimeProvider, recipe p.EnvironmentRecipe) (p.SnapshotInfo, string, error) {
+	snap, dir, err := d.snapshots.ResolveContext(ctx, name)
+	switch {
+	case err != nil:
+		return snap, "", err
+	case snap.Provider != provider.Name():
+		return p.SnapshotInfo{}, "", nil // the request asks for another one
+	case snap.Target != recipe.Target:
+		return snap, "", fmt.Errorf("it is for %s", snap.Target)
+	case recipe.Arch != "" && snap.Arch != "" && recipe.Arch != snap.Arch:
+		return snap, "", fmt.Errorf("it is for %s", snap.Arch)
+	case !snapshot.FitsTemplate(snap, templateDir(provider)):
+		return snap, "", errors.New("the template has changed since")
+	}
+	return snap, dir, nil
+}
+
+func templateDir(provider providers.RuntimeProvider) string {
+	if t, ok := provider.(interface{ TemplateDir() string }); ok {
+		return t.TemplateDir()
+	}
+	return ""
 }
 
 func (s *session) allocate(ctx context.Context, spec providers.InstanceSpec, f factories, startup p.DeployRequest) error {
@@ -329,6 +370,17 @@ func (s *session) newEpoch() {
 	s.exec = engine.NewExecutor(&s.info, s.device, s.app)
 }
 
+func (s *session) endApp(ctx context.Context) error {
+	group, err := s.device.ProcessGroup(ctx, s.info.AppID)
+	if err != nil {
+		return err
+	}
+	if group == nil || !slices.ContainsFunc(group.Members, func(m p.ProcessMember) bool { return m.Running }) {
+		return nil
+	}
+	return s.device.StopApp(ctx, s.info.AppID)
+}
+
 const maxClockSkewMS = 1000
 
 func (s *session) restoreBarrier(ctx context.Context, startup p.DeployRequest) error {
@@ -363,6 +415,12 @@ func (s *session) restoreBarrier(ctx context.Context, startup p.DeployRequest) e
 		return errors.New("empty or stale graphics canary")
 	}
 	s.info.Phase = p.PhaseGraphicsCanaryOK
+	if r.Continued && s.info.AppID != "" {
+		// The app starts anew from its saved data, as after a boot.
+		if err := s.endApp(ctx); err != nil {
+			return fmt.Errorf("end the app that ran in the snapshot: %w", err)
+		}
+	}
 	switch {
 	case startup.ArtifactPath != "":
 		_, err = s.deploy(ctx, startup)

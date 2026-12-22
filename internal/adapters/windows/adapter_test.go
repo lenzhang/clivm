@@ -2,6 +2,7 @@ package windows
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"image"
 	"image/png"
@@ -216,6 +217,29 @@ func TestSyncGuestClock(t *testing.T) {
 	})
 	if offset, err := SyncGuestClock(t.Context(), c.Address); err != nil || offset != 640 {
 		t.Fatal(offset, err)
+	}
+}
+
+// Any answer shows that the guest is up, also that of a helper without the
+// method.
+func TestReachGuest(t *testing.T) {
+	var refuse *RPCError
+	c := helper(t, func(req rpcRequest) (any, *RPCError) {
+		if req.Method != "version" {
+			t.Error(req.Method)
+		}
+		return map[string]any{}, refuse
+	})
+	for range 2 {
+		if err := ReachGuest(t.Context(), c.Address); err != nil {
+			t.Fatal(err)
+		}
+		refuse = &RPCError{Code: -32601, Message: "Unknown method"}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := ReachGuest(ctx, c.Address); err == nil {
+		t.Fatal("reached a guest after the end")
 	}
 }
 

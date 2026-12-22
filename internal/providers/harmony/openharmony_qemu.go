@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"image/color"
 	"image/png"
+	"log"
+	"maps"
 	"math"
 	"net"
 	"os"
@@ -14,9 +16,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"clivm/internal/adapters"
@@ -56,6 +60,10 @@ type ohosInstance struct {
 	cmd, server        *exec.Cmd
 	done               chan struct{}
 	qmp                *qemu.QMPClient
+	memory             string            // the snapshot whose memory state the first start continues
+	continued          bool              // tells that it did, until the barrier
+	bases              map[string]string // the image below each of writableDisks
+	format             string            // of the bases
 	destroyed          bool
 }
 
@@ -229,7 +237,7 @@ func (p *OpenHarmonyQEMUProvider) Create(ctx context.Context, s providers.Instan
 	if err != nil {
 		return nil, err
 	}
-	i := &ohosInstance{dir: dir, images: images, socket: filepath.Join(dir, "qmp.sock")}
+	i := &ohosInstance{dir: dir, images: images, socket: filepath.Join(dir, "qmp.sock"), memory: s.CheckpointPath}
 	installed := false
 	defer func() {
 		if !installed {
@@ -248,22 +256,19 @@ func (p *OpenHarmonyQEMUProvider) Create(ctx context.Context, s providers.Instan
 		}
 		i.socket = filepath.Join(i.alias, "vm", "qmp.sock")
 	}
-	for _, disk := range []string{"updater", "userdata"} {
+	i.bases, i.format = map[string]string{}, "raw"
+	for _, disk := range writableDisks {
+		i.bases[disk] = filepath.Join(images.Dir, disk+".img")
 		if s.CheckpointPath != "" {
-			src, err := storage.SnapshotBase(ctx, p.cfg.QEMUImg, filepath.Join(s.CheckpointPath, disk+".qcow2"), filepath.Join(images.Dir, disk+".img"), dir)
+			i.format = "qcow2"
+			i.bases[disk], err = storage.SnapshotBase(ctx, p.cfg.QEMUImg, filepath.Join(s.CheckpointPath, disk+".qcow2"), i.bases[disk], dir)
 			if err != nil {
 				return nil, err
 			}
-			if _, err = storage.CreateQCOW2Overlay(ctx, p.cfg.QEMUImg, src, "qcow2", filepath.Join(dir, disk+".qcow2")); err != nil {
-				return nil, err
-			}
-			continue
 		}
-		out, err := exec.CommandContext(ctx, p.cfg.QEMUImg, "create", "-f", "qcow2", "-F", "raw", "-b",
-			filepath.Join(images.Dir, disk+".img"), filepath.Join(dir, disk+".qcow2")).CombinedOutput()
-		if err != nil {
-			return nil, fmt.Errorf("create %s overlay: %w: %.500s", disk, err, out)
-		}
+	}
+	if err = p.createDisks(ctx, i); err != nil {
+		return nil, err
 	}
 	i.reservation, err = net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -282,6 +287,31 @@ func (p *OpenHarmonyQEMUProvider) Create(ctx context.Context, s providers.Instan
 	installed = true
 	return &providers.InstanceHandle{InstanceID: s.InstanceID, ProviderName: p.Name(), Target: s.Recipe.Target, Execution: p.ExecutionKind(),
 		ControlEndpoint: i.hdc.Target, WorkDir: dir, Metadata: map[string]string{"hdc": hdc, "qmp": i.socket, "app_id": s.Recipe.AppID}}, nil
+}
+
+// writableDisks are the images that the guest writes to, each through an
+// overlay in the instance.
+var writableDisks = []string{"updater", "userdata"}
+
+// createDisks gives the instance fresh overlays, in place of any it has.
+func (p *OpenHarmonyQEMUProvider) createDisks(ctx context.Context, i *ohosInstance) error {
+	for _, disk := range writableDisks {
+		dst := filepath.Join(i.dir, disk+".qcow2")
+		if err := os.Remove(dst); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if i.format == "qcow2" {
+			if _, err := storage.CreateQCOW2Overlay(ctx, p.cfg.QEMUImg, i.bases[disk], i.format, dst); err != nil {
+				return err
+			}
+			continue
+		}
+		out, err := exec.CommandContext(ctx, p.cfg.QEMUImg, "create", "-f", "qcow2", "-F", i.format, "-b", i.bases[disk], dst).CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("create %s overlay: %w: %.500s", disk, err, out)
+		}
+	}
+	return nil
 }
 
 // vncSocket serves the live screen. Its name is as long as qmp.sock, so the
@@ -404,6 +434,46 @@ func (p *OpenHarmonyQEMUProvider) Start(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	i.mu.Lock()
+	saved := i.memory
+	i.memory, i.continued = "", false // later starts boot from the instance's own disks
+	i.mu.Unlock()
+	if saved != "" {
+		if key, err := i.memoryKey(ctx, bin, args); err == nil && qemu.HasMemory(saved, key) {
+			err := p.boot(ctx, i, bin, append(slices.Clone(args), qemu.IncomingArgs...), accel, saved)
+			if err == nil {
+				i.mu.Lock()
+				i.continued = true
+				i.mu.Unlock()
+			}
+			if err == nil || ctx.Err() != nil {
+				return err
+			}
+			log.Printf("Booting a snapshot, as the guest did not continue from its saved memory: %v", err)
+			// What the guest wrote since then belongs to the memory state.
+			if err := p.createDisks(ctx, i); err != nil {
+				return err
+			}
+		}
+	}
+	return p.boot(ctx, i, bin, args, accel, "")
+}
+
+// memoryKey identifies this machine for a saved memory state. The system and
+// vendor images are in no snapshot, so their stamps count too.
+func (i *ohosInstance) memoryKey(ctx context.Context, bin string, args []string) (string, error) {
+	var files []string
+	for _, name := range []string{i.images.Kernel, "ramdisk.img", "system.img", "vendor.img"} {
+		files = append(files, filepath.Join(i.images.Dir, name))
+	}
+	return qemu.MemoryKey(ctx, bin, args, []string{i.socket, i.vncSocket(), i.dir, i.hdc.Target}, files)
+}
+
+// boot starts QEMU and waits until the guest is up. The guest continues from
+// the memory state of the snapshot in saved, or boots if saved is empty.
+func (p *OpenHarmonyQEMUProvider) boot(ctx context.Context, i *ohosInstance, bin string, args []string, accel, saved string) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	cmd := exec.Command(bin, args...)
 	cmd.Dir = i.dir
 	i.mu.Lock()
@@ -415,18 +485,18 @@ func (p *OpenHarmonyQEMUProvider) Start(ctx context.Context, id string) error {
 		i.mu.Unlock()
 		return err
 	}
-	log, err := os.Create(filepath.Join(i.dir, "qemu.log"))
+	stderr, err := os.Create(filepath.Join(i.dir, "qemu.log"))
 	if err != nil {
 		i.mu.Unlock()
 		return err
 	}
-	cmd.Stderr = log
+	cmd.Stderr = stderr
 	if i.reservation != nil {
 		i.reservation.Close()
 		i.reservation = nil
 	}
 	err = cmd.Start()
-	log.Close()
+	stderr.Close()
 	if err != nil {
 		i.reserve()
 		i.mu.Unlock()
@@ -441,7 +511,19 @@ func (p *OpenHarmonyQEMUProvider) Start(ctx context.Context, id string) error {
 		close(done)
 		cancel()
 	}()
-	if err := p.waitBoot(ctx, i, done); err != nil {
+	if saved != "" {
+		err = i.continueFrom(ctx, saved, done)
+	}
+	if err == nil {
+		wait := ctx
+		if saved != "" {
+			var stop context.CancelFunc
+			wait, stop = context.WithTimeout(ctx, continueWait)
+			defer stop()
+		}
+		err = p.waitBoot(wait, i, done)
+	}
+	if err != nil {
 		i.mu.Lock()
 		defer i.mu.Unlock()
 		i.stopServer()
@@ -461,6 +543,32 @@ func (p *OpenHarmonyQEMUProvider) Start(ctx context.Context, id string) error {
 		return err
 	}
 	return nil
+}
+
+// continueWait is how long a guest that continues from saved memory has to
+// answer before it boots instead.
+const continueWait = 30 * time.Second
+
+// continueFrom loads the memory state of a snapshot into the waiting QEMU.
+func (i *ohosInstance) continueFrom(ctx context.Context, saved string, done <-chan struct{}) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	for {
+		// QEMU opens its monitor socket shortly after it starts.
+		err := i.withQMP(ctx, func(c *qemu.QMPClient) error { return c.LoadMemory(ctx, saved) })
+		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ECONNREFUSED) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-done:
+			return errors.New("QEMU exited")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }
 
 // release forgets a QEMU process that has exited, so Start can run again
@@ -655,7 +763,7 @@ func (p *OpenHarmonyQEMUProvider) waitBoot(ctx context.Context, i *ohosInstance,
 			return ctx.Err()
 		case <-done:
 			return errors.New("QEMU exited")
-		case <-time.After(300 * time.Millisecond):
+		case <-time.After(100 * time.Millisecond):
 		}
 	}
 }
@@ -955,6 +1063,13 @@ func (p *OpenHarmonyQEMUProvider) VerifyRestoreBarrier(ctx context.Context, id s
 	if err != nil {
 		return r, err
 	}
+	i, err := p.lookup(id)
+	if err != nil {
+		return r, err
+	}
+	i.mu.Lock()
+	r.Continued, i.continued = i.continued, false
+	i.mu.Unlock()
 	r.ClockSkewMS, _, _, err = measureGuestClockSkew(ctx, h)
 	if err != nil {
 		return r, err
@@ -970,7 +1085,7 @@ func (p *OpenHarmonyQEMUProvider) VerifyRestoreBarrier(ctx context.Context, id s
 			return r, errors.Join(err, syncErr)
 		}
 	}
-	p.keepAwake(ctx, h)
+	keepAwake(ctx, h, p.cfg.Width, p.cfg.Height)
 	if p.cfg.VerifyGuest != nil {
 		r.NetworkResetOK, r.GraphicsCanaryOK, err = p.cfg.VerifyGuest(ctx, h)
 	} else {
@@ -983,7 +1098,7 @@ func (p *OpenHarmonyQEMUProvider) VerifyRestoreBarrier(ctx context.Context, id s
 			if err == nil && time.Since(start) > time.Second {
 				// The guest drew its first picture only now, so the swipe
 				// above had no lock screen to land on.
-				p.keepAwake(ctx, h)
+				keepAwake(ctx, h, p.cfg.Width, p.cfg.Height)
 			}
 		}
 	}
@@ -1003,28 +1118,46 @@ var screenLocked = regexp.MustCompile(`screenLocked\s+(true|false)`)
 // replaces it with its own while it shows, so repeat until both hold. Images
 // without power-shell or a PIN lock keep their state, and the graphics canary
 // or the next action shows it.
-func (p *OpenHarmonyQEMUProvider) keepAwake(ctx context.Context, h HDC) {
+func keepAwake(ctx context.Context, h HDC, width, height int) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	forever := strconv.Itoa(math.MaxInt32)
+	lockScreen := func() (locked, known bool) {
+		out, _ := h.Run(ctx, "shell", "hidumper", "-s", "3704", "-a", "-all")
+		m := screenLocked.FindSubmatch(out)
+		return m != nil && string(m[1]) == "true", m != nil
+	}
+	pause := func(d time.Duration) bool {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(d):
+			return true
+		}
+	}
 	for {
 		_, _ = h.Run(ctx, "shell", "power-shell", "timeout", "-o", forever)
 		_, _ = h.Run(ctx, "shell", "power-shell", "wakeup")
-		lock, _ := h.Run(ctx, "shell", "hidumper", "-s", "3704", "-a", "-all")
-		locked := screenLocked.FindSubmatch(lock)
-		if locked != nil && string(locked[1]) == "true" {
+		locked, known := lockScreen()
+		if locked {
 			// Swipe up from the bottom edge, as a person unlocks the device.
-			w, ht := strconv.Itoa(p.cfg.Width/2), p.cfg.Height
-			_, _ = h.Run(ctx, "shell", "uitest", "uiInput", "swipe", w, strconv.Itoa(ht*9/10), w, strconv.Itoa(ht/5), "1000")
+			// Right after boot the lock screen does not react yet, so look
+			// for the effect only briefly before the next swipe.
+			w := strconv.Itoa(width / 2)
+			_, _ = h.Run(ctx, "shell", "uitest", "uiInput", "swipe", w, strconv.Itoa(height*9/10), w, strconv.Itoa(height/5), "2500")
+			for until := time.Now().Add(700 * time.Millisecond); locked && time.Now().Before(until) && pause(50*time.Millisecond); {
+				locked, known = lockScreen()
+			}
+			if locked {
+				continue
+			}
+			// The lock screen has replaced the override with its own.
+			_, _ = h.Run(ctx, "shell", "power-shell", "timeout", "-o", forever)
+			_, _ = h.Run(ctx, "shell", "power-shell", "wakeup")
 		}
 		power, err := h.Run(ctx, "shell", "hidumper", "-s", "3301", "-a", "-a")
-		if err != nil || locked == nil || string(locked[1]) == "false" && bytes.Contains(power, []byte("OverrideTimeout="+forever+"ms")) {
+		if err != nil || !known || !locked && bytes.Contains(power, []byte("OverrideTimeout="+forever+"ms")) || !pause(200*time.Millisecond) {
 			return
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(time.Second):
 		}
 	}
 }
@@ -1115,7 +1248,7 @@ func (p *OpenHarmonyQEMUProvider) Destroy(ctx context.Context, id string) error 
 	return err
 }
 
-func (p *OpenHarmonyQEMUProvider) SaveSnapshot(ctx context.Context, id, dir string, _ providers.SnapshotSaveOptions) (out providers.SnapshotArtifact, err error) {
+func (p *OpenHarmonyQEMUProvider) SaveSnapshot(ctx context.Context, id, dir string, opts providers.SnapshotSaveOptions) (out providers.SnapshotArtifact, err error) {
 	i, err := p.lookup(id)
 	if err != nil {
 		return out, err
@@ -1125,6 +1258,7 @@ func (p *OpenHarmonyQEMUProvider) SaveSnapshot(ctx context.Context, id, dir stri
 	if i.destroyed {
 		return out, errors.New("OpenHarmony VM destroyed")
 	}
+	metadata := map[string]string{}
 	if i.cmd != nil {
 		i.hdc.syncGuest(ctx)
 		if _, err = i.execute(ctx, "stop"); err != nil {
@@ -1136,11 +1270,36 @@ func (p *OpenHarmonyQEMUProvider) SaveSnapshot(ctx context.Context, id, dir stri
 			_, e := i.execute(resume, "cont")
 			err = errors.Join(err, e)
 		}()
+		if !opts.DiskOnly {
+			saved, err := p.saveMemory(ctx, i, dir)
+			if err != nil {
+				return out, err
+			}
+			maps.Copy(metadata, saved)
+		}
 	}
 	for _, name := range []string{"updater.qcow2", "userdata.qcow2"} {
 		if err = storage.CloneSnapshotDisk(ctx, storage.NewDriver(), p.cfg.QEMUImg, filepath.Join(i.dir, name), filepath.Join(dir, name)); err != nil {
 			return out, err
 		}
 	}
-	return providers.SnapshotArtifact{Provider: p.Name(), Target: protocol.TargetHarmonyOS, Portable: true, Metadata: map[string]string{"kernel": i.images.Kernel}}, nil
+	metadata["kernel"] = i.images.Kernel
+	return providers.SnapshotArtifact{Provider: p.Name(), Target: protocol.TargetHarmonyOS, Portable: true, Metadata: metadata}, nil
+}
+
+// saveMemory saves the state of the stopped guest. Call it with i.mu held.
+func (p *OpenHarmonyQEMUProvider) saveMemory(ctx context.Context, i *ohosInstance, dir string) (metadata map[string]string, err error) {
+	bin := p.cfg.QEMU
+	if bin == "" {
+		bin = i.images.QEMU
+	}
+	args, _, err := p.args(ctx, i, qemu.DisplayOption(ctx, bin))
+	if err != nil {
+		return nil, err
+	}
+	err = i.withQMP(ctx, func(c *qemu.QMPClient) error {
+		metadata, err = c.TrySaveMemory(ctx, dir, p.cfg.MemoryMiB, func() (string, error) { return i.memoryKey(ctx, bin, args) })
+		return err
+	})
+	return metadata, err
 }
