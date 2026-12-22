@@ -3,6 +3,8 @@ package daemon
 import (
 	"context"
 	"errors"
+	"log"
+	"sync"
 	"time"
 
 	"clivm/internal/adapters"
@@ -11,6 +13,13 @@ import (
 
 func (s *session) control(ctx context.Context, owner p.ControlOwner) (p.SessionInfo, error) {
 	defer s.publishLocked()
+	switch owner {
+	case p.OwnerAgentControl, p.OwnerHumanViewOnly, p.OwnerResyncUI:
+		// The person's last event ends before the agent looks at the UI.
+		if s.stream != nil {
+			s.stream.allowInput(false)
+		}
+	}
 	switch owner {
 	case p.OwnerAgentControl, p.OwnerHumanViewOnly:
 		if s.info.ControlOwner == p.OwnerHumanControl || s.info.ControlOwner == p.OwnerResyncUI {
@@ -28,45 +37,103 @@ func (s *session) control(ctx context.Context, owner p.ControlOwner) (p.SessionI
 		return s.info, invalid("unknown control owner")
 	}
 	s.info.ControlOwner = owner
+	if owner == p.OwnerHumanControl && s.stream != nil {
+		s.stream.allowInput(true)
+	}
 	return s.info, nil
 }
 
-// Bind frame and remote input calls to this particular share. An old callback
-// cannot reacquire control after stop, reset, or a replacement share.
+// sharedDevice is the screen and pointer of one particular share. Neither
+// takes the session lock: an agent's action or UI dump can hold that for
+// seconds, and a person watching or touching the guest must not wait for it.
+// Ending the share cancels ctx, so an old callback cannot reach the guest
+// after a stop, reset or replacement share.
 type sharedDevice struct {
 	adapters.DeviceAdapter
 	session  *session
 	cfg      p.ShareConfig
+	epoch    uint64
+	ctx      context.Context
+	revoke   context.CancelFunc
 	deadline time.Time
 	timer    *time.Timer
+
+	// input is held during one injection. Whoever takes control away waits
+	// for that event, and no later one passes.
+	input   sync.Mutex
+	allowed bool
+	live    adapters.LiveSession
+	pressed *p.RemoteInputEvent
+
+	liveFailure string // the last one logged, used by OpenLive only
 }
 
 func (v *sharedDevice) valid() bool {
-	s := v.session
-	return s.stream == v && s.ctx.Err() == nil && time.Now().Before(v.deadline)
+	return v.ctx.Err() == nil && time.Now().Before(v.deadline)
 }
+
+// bind ends ctx with the share.
+func (v *sharedDevice) bind(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithDeadline(ctx, v.deadline)
+	stop := context.AfterFunc(v.ctx, cancel)
+	return ctx, func() { stop(); cancel() }
+}
+
+// allowInput opens or closes the guest to the person's input. Closing lifts a
+// pointer that is still down, for example when the viewer left during a drag.
+func (v *sharedDevice) allowInput(allow bool) {
+	v.input.Lock()
+	defer v.input.Unlock()
+	v.allowed = allow
+	if allow || v.pressed == nil {
+		return
+	}
+	up := *v.pressed
+	up.Kind, v.pressed = "pointer_up", nil
+	if v.live != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		v.live.Input(ctx, up)
+	}
+}
+
 func (v *sharedDevice) control(owner p.ControlOwner) error {
 	s := v.session
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !v.valid() || owner == p.OwnerHumanControl && v.cfg.Mode != p.ShareInteractive {
+	if s.stream != v || !v.valid() || owner == p.OwnerHumanControl && v.cfg.Mode != p.ShareInteractive {
 		return errors.New("share control unavailable")
 	}
 	_, err := s.control(s.ctx, owner)
 	return err
 }
-func (v *sharedDevice) InjectRemoteInput(ctx context.Context, ev p.RemoteInputEvent) error {
-	s := v.session
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !v.valid() || v.cfg.Mode != p.ShareInteractive || s.info.ControlOwner != p.OwnerHumanControl {
+
+func (v *sharedDevice) inject(ctx context.Context, ev p.RemoteInputEvent, send func(context.Context, p.RemoteInputEvent) error) error {
+	v.input.Lock()
+	defer v.input.Unlock()
+	if !v.valid() || v.cfg.Mode != p.ShareInteractive || !v.allowed {
 		return errors.New("human control required")
 	}
-	ctx, cancel := context.WithDeadline(ctx, v.deadline)
+	ctx, cancel := v.bind(ctx)
 	defer cancel()
-	stop := context.AfterFunc(s.ctx, cancel)
-	defer stop()
-	return s.device.InjectRemoteInput(ctx, ev)
+	if err := send(ctx, ev); err != nil {
+		return err
+	}
+	switch ev.Kind {
+	case "pointer_down":
+		v.pressed = &ev
+	case "pointer_move":
+		if v.pressed != nil {
+			v.pressed.X, v.pressed.Y = ev.X, ev.Y
+		}
+	case "pointer_up":
+		v.pressed = nil
+	}
+	return nil
+}
+
+func (v *sharedDevice) InjectRemoteInput(ctx context.Context, ev p.RemoteInputEvent) error {
+	return v.inject(ctx, ev, v.DeviceAdapter.InjectRemoteInput)
 }
 
 // The share recorder resolves selectors against the pre-input tree.
@@ -74,24 +141,70 @@ func (v *sharedDevice) InspectUI(ctx context.Context, epoch uint64, q p.UIQuery)
 	s := v.session
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !v.valid() || epoch != s.info.Identity.Epoch {
+	if s.stream != v || !v.valid() || epoch != v.epoch {
 		return nil, errors.New("inactive share")
 	}
+	ctx, cancel := v.bind(ctx)
+	defer cancel()
 	return s.device.InspectUI(ctx, epoch, q)
 }
+
 func (v *sharedDevice) CaptureFrame(ctx context.Context, epoch uint64) (*p.FramePacket, error) {
-	s := v.session
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !v.valid() || epoch != 0 && epoch != s.info.Identity.Epoch {
+	if !v.valid() || epoch != 0 && epoch != v.epoch {
 		return nil, errors.New("inactive share")
 	}
-	ctx, cancel := context.WithDeadline(ctx, v.deadline)
+	ctx, cancel := v.bind(ctx)
 	defer cancel()
-	stop := context.AfterFunc(s.ctx, cancel)
-	defer stop()
-	return s.device.CaptureFrame(ctx, s.info.Identity.Epoch)
+	return v.DeviceAdapter.CaptureFrame(ctx, v.epoch)
 }
+
+func (v *sharedDevice) OpenLive(ctx context.Context) (adapters.LiveSession, error) {
+	if !v.valid() {
+		return nil, errors.New("inactive share")
+	}
+	open, cancel := v.bind(ctx)
+	defer cancel()
+	live, err := adapters.OpenLive(open, v.DeviceAdapter)
+	if err != nil {
+		// The share falls back to polling, which looks like a slow guest.
+		// It tries again every few seconds, so report each reason once.
+		if reason := err.Error(); err != adapters.ErrNoLiveScreen && open.Err() == nil && reason != v.liveFailure {
+			v.liveFailure = reason
+			log.Printf("Polling a shared screen (%s), as its live channel failed: %v", v.DeviceAdapter.Name(), err)
+		}
+		return nil, err
+	}
+	v.input.Lock()
+	v.live = live
+	v.input.Unlock()
+	return &sharedLive{view: v, live: live}, nil
+}
+
+type sharedLive struct {
+	view *sharedDevice
+	live adapters.LiveSession
+}
+
+func (l *sharedLive) NextFrame(ctx context.Context) (*adapters.LiveFrame, error) {
+	ctx, cancel := l.view.bind(ctx)
+	defer cancel()
+	return l.live.NextFrame(ctx)
+}
+
+func (l *sharedLive) Input(ctx context.Context, ev p.RemoteInputEvent) error {
+	return l.view.inject(ctx, ev, l.live.Input)
+}
+
+func (l *sharedLive) Close() error {
+	l.view.input.Lock()
+	if l.view.live == l.live {
+		// Close lifts the pointer.
+		l.view.live, l.view.pressed = nil, nil
+	}
+	l.view.input.Unlock()
+	return l.live.Close()
+}
+
 func (s *session) startShare(ctx context.Context, req p.ShareRequest) (*p.ShareLease, error) {
 	if s.share == nil {
 		return nil, unsupported("sharing unavailable")
@@ -110,7 +223,8 @@ func (s *session) startShare(ctx context.Context, req p.ShareRequest) (*p.ShareL
 		return nil, err
 	}
 	cfg := p.ShareConfig{SessionID: s.info.Identity.SessionID, TTL: min(duration, time.Until(s.info.ExpiresAt)), Mode: req.Mode, MaxViewers: req.MaxViewers, RelayURL: req.RelayURL}
-	view := &sharedDevice{DeviceAdapter: s.device, session: s, cfg: cfg, deadline: time.Now().Add(cfg.TTL)}
+	view := &sharedDevice{DeviceAdapter: s.device, session: s, cfg: cfg, epoch: s.info.Identity.Epoch, deadline: time.Now().Add(cfg.TTL)}
+	view.ctx, view.revoke = context.WithCancel(s.ctx)
 	s.stream = view
 	info := s.info
 	s.mu.Unlock()
@@ -144,6 +258,9 @@ func (s *session) stopShare(ctx context.Context) error {
 	if s.stream.timer != nil {
 		s.stream.timer.Stop()
 	}
+	view := s.stream
+	view.allowInput(false)
+	view.revoke()
 	s.stream = nil
 	s.info.ShareURL = ""
 	id := s.info.Identity.SessionID

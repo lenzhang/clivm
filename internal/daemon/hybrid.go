@@ -26,6 +26,11 @@ func withHybrid(device adapters.DeviceAdapter, recipe p.EnvironmentRecipe) adapt
 	return &hybridDevice{device, cdp, flutter}
 }
 
+// OpenLive passes on the wrapped device's live screen.
+func (d *hybridDevice) OpenLive(ctx context.Context) (adapters.LiveSession, error) {
+	return adapters.OpenLive(ctx, d.DeviceAdapter)
+}
+
 // Number against the full native tree before applying filters. The engine
 // takes an unfiltered snapshot to validate a previously returned handle.
 func (d *hybridDevice) InspectUI(ctx context.Context, epoch uint64, q p.UIQuery) (*p.UISnapshot, error) {
