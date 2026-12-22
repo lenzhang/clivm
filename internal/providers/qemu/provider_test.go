@@ -47,7 +47,7 @@ func TestWindowsLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	i := p.instances["win"]
-	chip, vm := p.commands(i)
+	chip, vm := p.commands(i, "none")
 	if !strings.Contains(strings.Join(chip, " "), "--tpm2 --tpmstate dir=swtpm_state") {
 		t.Fatal(chip)
 	}
@@ -270,7 +270,7 @@ func TestDeviceOptions(t *testing.T) {
 	if err := p.cfg.validate(); err != nil {
 		t.Fatal(err)
 	}
-	_, vm := p.commands(i)
+	_, vm := p.commands(i, "none")
 	line := strings.Join(vm, " ")
 	for _, want := range []string{"-device virtio-gpu-pci,xres=1920,yres=1080", "-device nvme,drive=os,serial=clivm-os,bootindex=0", "-device usb-storage,drive=iso"} {
 		if !strings.Contains(line, want) {
@@ -279,6 +279,32 @@ func TestDeviceOptions(t *testing.T) {
 	}
 	if strings.Contains(line, "virtio-blk") || strings.Contains(line, "ramfb") {
 		t.Error(line)
+	}
+	// A template that CLIVM prepared has the driver for the faster display.
+	p.cfg.DisplayDevice, p.cfg.Resolution, i.dir = "", "", t.TempDir()
+	if err := p.cfg.validate(); err != nil || p.cfg.displayDevice(i.dir) != "ramfb" {
+		t.Error("default display", p.cfg.displayDevice(i.dir), err)
+	}
+	seed := t.TempDir()
+	for _, name := range []string{"guest.json", "ClivmWinHelper.exe"} {
+		if err := os.WriteFile(filepath.Join(seed, name), []byte("{}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writePrepared(seed, i.dir, &PrepareReport{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(i.dir, "uefi_nvram.fd"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	clone := t.TempDir()
+	if err := p.copyPlatform(i.dir, clone); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{i.dir, clone} {
+		if got := p.cfg.displayDevice(dir); got != "virtio-gpu-pci" {
+			t.Error("prepared template got", got)
+		}
 	}
 	for name, cfg := range map[string]Config{
 		"bus":               {DiskBus: "ide"},
@@ -426,7 +452,7 @@ func TestDirectKernel(t *testing.T) {
 			if h.Metadata["backing_format"] != format || len(h.Metadata["qmp"]) >= 104 {
 				t.Fatal(h.Metadata)
 			}
-			chip, vm := p.commands(p.instances[s.InstanceID])
+			chip, vm := p.commands(p.instances[s.InstanceID], "none")
 			args := strings.Join(vm, " ")
 			if chip != nil || strings.Contains(args, "tpm") || strings.Contains(args, "pflash") {
 				t.Fatal(chip, vm)

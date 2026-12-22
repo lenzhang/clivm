@@ -28,7 +28,7 @@ func (c Config) validate() error {
 	default:
 		return fmt.Errorf("unsupported QEMU disk bus %q: use %s or %s", c.DiskBus, DiskBusVirtio, DiskBusNVMe)
 	}
-	if c.DisplayDevice == "" || strings.HasPrefix(c.DisplayDevice, "-") || strings.IndexFunc(c.DisplayDevice, unicode.IsSpace) >= 0 {
+	if strings.HasPrefix(c.DisplayDevice, "-") || strings.IndexFunc(c.DisplayDevice, unicode.IsSpace) >= 0 {
 		return fmt.Errorf("invalid QEMU display device %q", c.DisplayDevice)
 	}
 	if c.Resolution != "" {
@@ -70,8 +70,15 @@ func ParseResolution(s string) (width, height int, err error) {
 	return width, height, nil
 }
 
-func (c Config) displayDevice() string {
-	if c.Resolution == "" {
+// displayDevice returns the device for the instance in dir, which has a copy
+// of its template's record.
+func (c Config) displayDevice(dir string) string {
+	switch {
+	case c.DisplayDevice == "" && ReadPrepared(dir) != nil:
+		return "virtio-gpu-pci"
+	case c.DisplayDevice == "":
+		return "ramfb"
+	case c.Resolution == "":
 		return c.DisplayDevice
 	}
 	w, h, _ := ParseResolution(c.Resolution)

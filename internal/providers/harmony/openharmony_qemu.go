@@ -317,7 +317,7 @@ func HostAcceleration(ctx context.Context) string {
 	return "tcg"
 }
 
-func (p *OpenHarmonyQEMUProvider) args(ctx context.Context, i *ohosInstance) ([]string, string, error) {
+func (p *OpenHarmonyQEMUProvider) args(ctx context.Context, i *ohosInstance, display string) ([]string, string, error) {
 	c := p.cfg
 	arm := i.images.Kernel == "Image"
 	accel := c.Accel
@@ -355,7 +355,7 @@ func (p *OpenHarmonyQEMUProvider) args(ctx context.Context, i *ohosInstance) ([]
 		return nil, "", fmt.Errorf("invalid OpenHarmony accelerator %q", accel)
 	}
 	args = append(args, "-smp", strconv.Itoa(c.CPUs), "-m", fmt.Sprintf("%dM", c.MemoryMiB),
-		"-display", "none", "-audiodev", "none,id=snd0",
+		"-display", display, "-audiodev", "none,id=snd0",
 		"-device", fmt.Sprintf("virtio-gpu-pci,xres=%d,yres=%d,max_outputs=1,addr=08.0", c.Width, c.Height),
 		"-device", "virtio-tablet-pci", "-device", "virtio-keyboard-pci")
 	escape := func(s string) string { return strings.ReplaceAll(s, ",", ",,") }
@@ -396,13 +396,13 @@ func (p *OpenHarmonyQEMUProvider) Start(ctx context.Context, id string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, p.cfg.BootTimeout)
 	defer cancel()
-	args, accel, err := p.args(ctx, i)
-	if err != nil {
-		return err
-	}
 	bin := p.cfg.QEMU
 	if bin == "" {
 		bin = i.images.QEMU
+	}
+	args, accel, err := p.args(ctx, i, qemu.DisplayOption(ctx, bin))
+	if err != nil {
+		return err
 	}
 	cmd := exec.Command(bin, args...)
 	cmd.Dir = i.dir
@@ -782,20 +782,15 @@ func (i *ohosInstance) inspect(ctx context.Context) (status string, frame []byte
 	if i.destroyed || i.cmd == nil {
 		return "", nil, errors.New("OpenHarmony VM not running")
 	}
-	if i.qmp == nil {
-		if i.qmp, err = qemu.DialQMP(ctx, i.socket); err != nil {
-			return "", nil, err
+	err = i.withQMP(ctx, func(c *qemu.QMPClient) error {
+		s, err := c.QueryStatus(ctx)
+		if err != nil {
+			return err
 		}
-	}
-	s, err := i.qmp.QueryStatus(ctx)
-	if err == nil {
 		status = s.Status
-		frame, _, _, err = i.qmp.ScreendumpPNG(ctx, i.dir)
-	}
-	if err != nil {
-		i.qmp.Close()
-		i.qmp = nil
-	}
+		frame, _, _, err = c.ScreendumpPNG(ctx, i.dir)
+		return err
+	})
 	return status, frame, err
 }
 
@@ -827,25 +822,29 @@ func (i *ohosInstance) monitor(ctx context.Context, command string) ([]byte, err
 	return i.execute(ctx, command)
 }
 
-func (i *ohosInstance) execute(ctx context.Context, command string) ([]byte, error) {
-	var err error
+func (i *ohosInstance) execute(ctx context.Context, command string) (frame []byte, err error) {
+	err = i.withQMP(ctx, func(c *qemu.QMPClient) (err error) {
+		if command == "screendump" {
+			frame, _, _, err = c.ScreendumpPNG(ctx, i.dir)
+			return err
+		}
+		return c.Execute(ctx, command, nil, nil)
+	})
+	return frame, err
+}
+
+// withQMP runs fn on the monitor connection. Call it with i.mu held.
+func (i *ohosInstance) withQMP(ctx context.Context, fn func(*qemu.QMPClient) error) (err error) {
 	if i.qmp == nil {
-		i.qmp, err = qemu.DialQMP(ctx, i.socket)
-		if err != nil {
-			return nil, err
+		if i.qmp, err = qemu.DialQMP(ctx, i.socket); err != nil {
+			return err
 		}
 	}
-	var frame []byte
-	if command == "screendump" {
-		frame, _, _, err = i.qmp.ScreendumpPNG(ctx, i.dir)
-	} else {
-		err = i.qmp.Execute(ctx, command, nil, nil)
-	}
-	if err != nil {
+	if err = fn(i.qmp); err != nil {
 		i.qmp.Close()
 		i.qmp = nil
 	}
-	return frame, err
+	return err
 }
 
 func (p *OpenHarmonyQEMUProvider) ScreendumpPNG(ctx context.Context, id string) ([]byte, error) {
@@ -868,7 +867,15 @@ func (p *OpenHarmonyQEMUProvider) OpenLive(ctx context.Context, id string) (adap
 	if !running {
 		return nil, errors.New("OpenHarmony VM not running")
 	}
-	return qemu.OpenLiveDisplay(ctx, "unix", i.vncSocket())
+	handOver := func(ctx context.Context, f *os.File) error {
+		i.mu.Lock()
+		defer i.mu.Unlock()
+		if i.destroyed || i.cmd == nil {
+			return errors.New("OpenHarmony VM not running")
+		}
+		return i.withQMP(ctx, func(c *qemu.QMPClient) error { return c.AddDisplayClient(ctx, f) })
+	}
+	return qemu.OpenLiveDisplay(ctx, handOver, "unix", i.vncSocket())
 }
 
 func (p *OpenHarmonyQEMUProvider) control(ctx context.Context, id, command string) error {

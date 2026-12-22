@@ -43,8 +43,10 @@ type Config struct {
 	DisableTPM                           bool
 	KernelPath, InitrdPath, KernelAppend string
 	GuestPort                            int
-	// DisplayDevice is the QEMU display device, ramfb by default. Windows
-	// drives ramfb with the Basic Display Adapter at a fixed 1024x768.
+	// DisplayDevice is the QEMU display device. The default is virtio-gpu-pci
+	// for templates from clivm template prepare, which have its driver, and
+	// ramfb for others. Windows drives ramfb with the Basic Display Adapter
+	// at a fixed 1024x768, and QEMU looks at it 33 times per second at most.
 	// virtio-gpu-pci needs the virtio-win viogpudo driver in the guest.
 	DisplayDevice string
 	// Resolution, as WIDTHxHEIGHT, sets the virtio-gpu preferred mode.
@@ -101,9 +103,6 @@ func NewWindowsHVFProvider(cfg Config) *WindowsHVFProvider {
 	}
 	if cfg.GuestPort == 0 {
 		cfg.GuestPort = 7733
-	}
-	if cfg.DisplayDevice == "" {
-		cfg.DisplayDevice = "ramfb"
 	}
 	if cfg.DiskBus == "" {
 		cfg.DiskBus = DiskBusVirtio
@@ -321,10 +320,10 @@ func (i *instance) cleanup() error {
 
 func escapeOption(path string) string { return strings.ReplaceAll(path, ",", ",,") }
 
-func (p *WindowsHVFProvider) commands(i *instance) (chip, vm []string) {
+func (p *WindowsHVFProvider) commands(i *instance, display string) (chip, vm []string) {
 	c := p.cfg
 	vm = []string{"-machine", "virt,gic-version=3", "-accel", "hvf", "-cpu", "host", "-smp", strconv.Itoa(c.CPUs), "-m", strconv.Itoa(c.MemoryMiB),
-		"-display", "none", "-vnc", fmt.Sprintf("127.0.0.1:%d", i.vnc-5900), "-device", c.displayDevice()}
+		"-display", display, "-vnc", fmt.Sprintf("127.0.0.1:%d", i.vnc-5900), "-device", c.displayDevice(i.dir)}
 	if c.KernelPath != "" {
 		vm = append(vm, "-kernel", c.KernelPath)
 		if c.InitrdPath != "" {
@@ -434,7 +433,7 @@ func (p *WindowsHVFProvider) Start(ctx context.Context, id string) error {
 		}
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		chip, vm := p.commands(i)
+		chip, vm := p.commands(i, DisplayOption(ctx, p.cfg.QEMU))
 		var err error
 		defer func() {
 			if err != nil {
@@ -501,7 +500,12 @@ func (p *WindowsHVFProvider) OpenLive(ctx context.Context, id string) (adapters.
 	if err := p.withInstance(id, func(i *instance) error { port = i.vnc; return nil }); err != nil {
 		return nil, err
 	}
-	return OpenLiveDisplay(ctx, "tcp4", "127.0.0.1:"+strconv.Itoa(port))
+	handOver := func(ctx context.Context, f *os.File) error {
+		return p.withInstance(id, func(i *instance) error {
+			return i.command(ctx, func(c *QMPClient) error { return c.AddDisplayClient(ctx, f) })
+		})
+	}
+	return OpenLiveDisplay(ctx, handOver, "tcp4", "127.0.0.1:"+strconv.Itoa(port))
 }
 
 func (p *WindowsHVFProvider) Pause(ctx context.Context, id string) error {

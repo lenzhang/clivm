@@ -211,6 +211,7 @@ func ohosFixture(t *testing.T, kernel string) (OpenHarmonyQEMUConfig, providers.
 echo "$7" > "$8"
 `)
 	write(filepath.Join(dir, "qemu-system-aarch64"), `#!/bin/sh
+[ "$1 $2" = "-display help" ] && { printf 'Available display backend types:\nnone\ndbus\n'; exit; }
 echo "$@" > args
 if [ -n "$OHOS_QEMU_FAIL" ]; then
   i=0
@@ -299,7 +300,7 @@ func TestOpenHarmonyQEMU(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := read(filepath.Join(h.WorkDir, "args"))
-	for _, part := range []string{"-display none", "-audiodev none,id=snd0", "-monitor none", "-machine virt,gic-version=3 -accel tcg,thread=multi -cpu max,pauth-impdef=on",
+	for _, part := range []string{"-display dbus,p2p=yes", "-audiodev none,id=snd0", "-monitor none", "-machine virt,gic-version=3 -accel tcg,thread=multi -cpu max,pauth-impdef=on",
 		"video=Virtual-1:360x720 console=ttyAMA0,115200", "timeout_ratio=20 ohos.boot.appfreeze_ratio=9999",
 		"hostfwd=tcp:" + h.ControlEndpoint + "-:55555", "-device virtio-tablet-pci", "-device virtio-keyboard-pci", "-qmp unix:" + h.Metadata["qmp"],
 		"file=" + h.WorkDir + "/updater.qcow2,format=qcow2,id=updater,index=0",
@@ -389,7 +390,7 @@ func TestOpenHarmonyValidationAndTimeout(t *testing.T) {
 	}
 	defer p.Destroy(ctx, s.InstanceID)
 	i := p.instances[s.InstanceID]
-	args, _, err := p.args(ctx, i)
+	args, _, err := p.args(ctx, i, "none")
 	if err != nil || i.images.QEMU != "qemu-system-x86_64" || !strings.Contains(strings.Join(args, " "), "-machine q35 -enable-kvm -cpu host") || !strings.Contains(strings.Join(args, " "), "432x864 console=ttyS0") {
 		t.Fatal(args, err)
 	}
