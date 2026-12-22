@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -931,5 +932,225 @@ func TestResetFallbacks(t *testing.T) {
 			t.Fatal("unsupported reset destroyed the session")
 		}
 		d.Close()
+	}
+}
+
+// writeHap builds a HAP package: a zip whose root carries the manifest.
+func writeHap(t *testing.T, dir, name string, entries map[string]string) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	for n, body := range entries {
+		w, err := zw.Create(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = io.WriteString(w, body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+type hapRuntime struct{ *runtimeStub }
+
+func (*hapRuntime) SupportedTargets() []p.TargetOS { return []p.TargetOS{p.TargetHarmonyOS} }
+
+// hapDevice speaks for the guest: it installs, launches and reports the
+// process, and answers a proc for a session that holds no app the way the
+// real adapter does, naming the last install when there was one.
+type hapDevice struct {
+	*devStub
+	report  adapters.DeployReport
+	install error
+	launch  error
+	deploys int
+}
+
+func (d *hapDevice) DeployApp(context.Context, string, p.DeployMode) (adapters.DeployReport, error) {
+	d.deploys++
+	return d.report, d.install
+}
+func (d *hapDevice) LaunchApp(context.Context, string) (int, error) {
+	if d.launch != nil {
+		return 0, d.launch
+	}
+	return 42, nil
+}
+func (d *hapDevice) ProcessGroup(_ context.Context, id string) (*p.ProcessGroupStatus, error) {
+	if id == "" {
+		msg := "no app is deployed in this session"
+		if d.install != nil {
+			msg += "; last install: " + d.install.Error()
+		}
+		return nil, errors.New(msg)
+	}
+	return &p.ProcessGroupStatus{AppID: id, Members: []p.ProcessMember{{Role: "main", PID: 42, Running: true}}}, nil
+}
+
+func hapRig(t *testing.T) (*Daemon, *hapDevice) {
+	t.Helper()
+	rt := &hapRuntime{&runtimeStub{report: providers.BarrierReport{ChannelOK: true, NetworkResetOK: true, GraphicsCanaryOK: true}}}
+	// The install names no process, so the session has to launch the app
+	// itself, as it does with a real guest.
+	dev := &hapDevice{devStub: &devStub{}, report: adapters.DeployReport{AppID: hapBundle, BuildID: "v1"}}
+	reg := Registry{Share: &shareStub{}}
+	reg.Register(func() providers.RuntimeProvider { return rt }, func(context.Context, *providers.InstanceHandle) (adapters.DeviceAdapter, error) { return dev, nil }, nil)
+	d := New(reg)
+	t.Cleanup(func() {
+		if err := d.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return d, dev
+}
+
+const hapBundle = "com.aliyun.tongyi4ohos"
+
+func TestDeployHapBundle(t *testing.T) {
+	dir := t.TempDir()
+	const perm = "ohos.permission.READ_IMAGEVIDEO"
+	rejected := "hdc install failed (code:9568289, permissions: " + perm + "): [Fail] failed to install."
+	corrupt := filepath.Join(dir, "corrupt.hap")
+	if err := os.WriteFile(corrupt, []byte("not a zip at all"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	hap := writeHap(t, dir, "app.hap", map[string]string{"module.json": `{"app":{"bundleName":"` + hapBundle + `"}}`})
+	bare := writeHap(t, dir, "bare.hap", map[string]string{"README.md": "hi"})
+	for _, tc := range []struct {
+		name             string
+		up               p.UpRequest
+		deploy           p.DeployRequest
+		install          error
+		status           int
+		code             string
+		message, wantApp string
+		deploys          int
+		proc             string
+	}{
+		{
+			name: "matching id", up: p.UpRequest{AppID: hapBundle},
+			deploy: p.DeployRequest{ArtifactPath: hap}, status: 200, wantApp: hapBundle, deploys: 1,
+		},
+		{
+			name:   "no caller id follows the hap",
+			deploy: p.DeployRequest{ArtifactPath: hap}, status: 200, wantApp: hapBundle, deploys: 1,
+		},
+		{
+			name:   "mismatched id fails before the install",
+			deploy: p.DeployRequest{ArtifactPath: hap, AppID: "com.other.app"}, status: 400, code: "invalid_request",
+			message: `app id "com.other.app" does not match the HAP bundle "` + hapBundle + `"`,
+		},
+		{
+			name: "the session id takes part", up: p.UpRequest{AppID: "com.foo"}, wantApp: "com.foo",
+			deploy: p.DeployRequest{ArtifactPath: hap}, status: 400, code: "invalid_request",
+			message: `app id "com.foo" does not match the HAP bundle "` + hapBundle + `"`,
+		},
+		{
+			name:   "no manifest leaves the caller alone",
+			deploy: p.DeployRequest{ArtifactPath: bare, AppID: "com.other.app"}, status: 200, wantApp: hapBundle, deploys: 1,
+		},
+		{
+			name:   "corrupt zip still installs",
+			deploy: p.DeployRequest{ArtifactPath: corrupt, AppID: "com.other.app"}, status: 200, wantApp: hapBundle, deploys: 1,
+		},
+		{
+			name:   "a rejected install is reported and remembered",
+			deploy: p.DeployRequest{ArtifactPath: hap}, install: errors.New(rejected), status: 500, code: "operation_failed", message: rejected, deploys: 1,
+			proc: "no app is deployed in this session; last install: " + rejected,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, dev := hapRig(t)
+			h := d.Handler()
+			s, err := d.Up(t.Context(), tc.up)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dev.install = tc.install
+			body, err := json.Marshal(tc.deploy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out struct {
+				p.DeployResponse
+				Code, Message string
+			}
+			rpc(t, h, "POST", p.RouteSessionByID+s.Identity.SessionID+"/"+p.SubDeploy, string(body), tc.status, &out)
+			if out.Code != tc.code || out.Message != tc.message || dev.deploys != tc.deploys {
+				t.Fatalf("deploy %q %q, deploys %d", out.Code, out.Message, dev.deploys)
+			}
+			var info p.SessionInfo
+			rpc(t, h, "GET", p.RouteSessionByID+s.Identity.SessionID, "", 200, &info)
+			if info.AppID != tc.wantApp {
+				t.Fatalf("session app id %q, want %q", info.AppID, tc.wantApp)
+			}
+			if tc.proc == "" {
+				return
+			}
+			var api p.APIError
+			rpc(t, h, "GET", p.RouteSessionByID+s.Identity.SessionID+"/"+p.SubProc, "", 500, &api)
+			if api.Message != tc.proc {
+				t.Fatalf("proc said %q", api.Message)
+			}
+		})
+	}
+}
+
+// Up deploys the artifact it is given, so the session follows the bundle the
+// HAP declares there just as it does on a later deploy.
+func TestUpArtifactFollowsHap(t *testing.T) {
+	dir := t.TempDir()
+	hap := writeHap(t, dir, "app.hap", map[string]string{"module.json": `{"app":{"bundleName":"` + hapBundle + `"}}`})
+	d, dev := hapRig(t)
+	s, err := d.Up(t.Context(), p.UpRequest{ArtifactPath: hap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.AppID != hapBundle || dev.deploys != 1 || s.AppStatus != p.AppStatusRunning {
+		t.Fatal(s, dev.deploys)
+	}
+	if _, err := d.Up(t.Context(), p.UpRequest{AppID: "com.other.app", ArtifactPath: hap}); err == nil || !strings.Contains(err.Error(), `app id "com.other.app" does not match the HAP bundle "`+hapBundle+`"`) {
+		t.Fatal(err)
+	}
+}
+
+// The install already happened when the launch fails. Both facts belong in
+// the answer: the install result and the launch failure, separately.
+func TestLaunchFailureAfterInstall(t *testing.T) {
+	dir := t.TempDir()
+	hap := writeHap(t, dir, "app.hap", map[string]string{"module.json": `{"app":{"bundleName":"` + hapBundle + `"}}`})
+	d, dev := hapRig(t)
+	dev.launch = errors.New("missing app PID")
+	h := d.Handler()
+	s, err := d.Up(t.Context(), p.UpRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		p.DeployResponse
+		Code, Message string
+	}
+	rpc(t, h, "POST", p.RouteSessionByID+s.Identity.SessionID+"/"+p.SubDeploy, `{"artifact_path":"`+hap+`"}`, 500, &out)
+	if out.Message != "install succeeded; launch failed: missing app PID" {
+		t.Fatal(out.Message)
+	}
+	var info p.SessionInfo
+	rpc(t, h, "GET", p.RouteSessionByID+s.Identity.SessionID, "", 200, &info)
+	if info.AppID != hapBundle || info.AppPID != 0 || info.AppStatus != p.AppStatusUnknown {
+		t.Fatal(info)
+	}
+	if info.AppCheck == nil || info.AppCheck.Stage != "launch" || info.AppCheck.FailureReason != "missing app PID" || info.AppCheck.Alive {
+		t.Fatal(info.AppCheck)
 	}
 }

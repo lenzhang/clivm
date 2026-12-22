@@ -11,7 +11,12 @@ import (
 	"clivm/internal/protocol"
 )
 
-var faultSeparator = regexp.MustCompile(`(?im)^-+\[faultlog\]-+\s*$`)
+var (
+	faultSeparator = regexp.MustCompile(`(?im)^-+\[faultlog\]-+\s*$`)
+	// A LastFatalMessage often names the real cause, e.g. "cannot load
+	// com.huawei.hms.mapservice.kit/mapLibrary" for a missing shared package.
+	fatalModule = regexp.MustCompile(`(?i)cannot load (\S+)/\S+`)
+)
 
 // ParseFaultLog extracts native and ArkTS headers without mistaking stack
 // frames for process metadata.
@@ -30,7 +35,7 @@ func ParseFaultLog(log string) (protocol.ObservedEvent, bool) {
 		key = strings.ToLower(strings.ReplaceAll(strings.TrimSpace(key), " ", ""))
 		v = strings.TrimSpace(v)
 		switch key {
-		case "pid", "uid", "timestamp", "reason", "errormessage", "errorname", "signal", "faulttype", "module", "processname", "bundle_name", "bundlename", "exception":
+		case "pid", "uid", "timestamp", "reason", "errormessage", "errorname", "signal", "faulttype", "module", "processname", "bundle_name", "bundlename", "exception", "lastfatalmessage":
 			if fields[key] == "" {
 				fields[key] = v
 			}
@@ -49,6 +54,14 @@ func ParseFaultLog(log string) (protocol.ObservedEvent, bool) {
 	reason := fields["reason"]
 	if reason == "" {
 		reason = strings.TrimSpace(fields["errorname"] + " " + fields["errormessage"] + " " + fields["signal"])
+	}
+	if msg := fields["lastfatalmessage"]; msg != "" {
+		// The fatal message carries the real cause; when it says "cannot load"
+		// it also names the missing shared package.
+		if m := fatalModule.FindStringSubmatch(msg); m != nil {
+			fields["missingmodule"] = m[1]
+		}
+		reason = strings.TrimSpace(reason + " " + msg)
 	}
 	return protocol.ObservedEvent{
 		Category:    "crash",
