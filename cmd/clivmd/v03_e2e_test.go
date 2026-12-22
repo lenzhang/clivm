@@ -306,8 +306,13 @@ func TestWaveTwo(t *testing.T) {
 	var repro p.ShareReproResponse
 	decodeCLI(t, run("--json", "share", "--export-repro", "repro.yaml"), &repro)
 	steps, err := client.ParseBatch(read("repro.yaml"))
-	if err != nil || repro.Steps != 2 || len(steps.Steps) != 2 || steps.Steps[0].Action.Target.TestID != "name" || steps.Steps[1].Action.Text != "guest input" {
+	if err != nil || repro.Steps != 2 || len(steps.Steps) != 2 || steps.Steps[1].Action.Text != "guest input" {
 		t.Fatalf("repro %v %+v", err, repro)
+	}
+	// A UI read that takes longer than the viewer may wait, as on a busy
+	// host, leaves coordinates. The share tests check the naming itself.
+	if tap := steps.Steps[0].Action; tap.Target.TestID != "name" && (tap.From == nil || *tap.From != p.Rect{X: 60, Y: 80}) {
+		t.Fatalf("tap %+v", tap)
 	}
 	run("share", "--clear-repro")
 	if len(manager.RecordedSteps(sid)) != 0 {
