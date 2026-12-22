@@ -48,8 +48,8 @@ P95 in milliseconds.
   only on HTTPS and `localhost` pages, so a plain `http://` LAN link gets JPEG,
   which needs several times the bandwidth. Use an HTTPS relay on slow links.
 - A guest that draws well gives close to 60 pictures per second while something
-  moves. If Windows or OpenHarmony stays near 30, run `clivm doctor` in the
-  terminal that started clivmd. `priority low` means that macOS limits that
+  moves. If Windows or OpenHarmony stays below 40, or takes minutes to start,
+  run `clivm doctor` in the terminal that started clivmd. `priority low` means that macOS limits that
   terminal and everything started from it. Ask the user before you run
   `clivm setup --interactive-daemon`, which has launchd start clivmd instead:
   macOS may ask again for access to external disks and the local network.

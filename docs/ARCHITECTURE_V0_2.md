@@ -138,7 +138,7 @@ Agent 偶尔截一张图、点一下，可以每次起一个进程；人看着�
    没有实时通道，或通道打不开时，自动退回轮询；`/stats` 的 `source` 会显示 `live` 或 `polling`。
 
    QEMU 的画面走 D-Bus 显示接口（`internal/qemudisplay`，socket 经 QMP 交给 QEMU，不需要总线）：客户机每次更新都立即推送。QEMU 编译时没带 D-Bus 则退回 VNC，它最快每 30 ms 看一次屏幕，只有 10 到 20 帧。
-2. **帧率**：目标每秒 60 张，只受客户机绘制速度、链路和观看端限制。Windows 要达到 60 帧，模板需由 `clivm template prepare` 生成：显示设备用 virtio-gpu，`setup.ps1` 和客户机助手让系统时钟保持 1 ms。宿主机上，被 launchd 限制优先级的终端会让客户机帧率减半，`clivm doctor` 会提示，`clivm setup --interactive-daemon` 可改由 launchd 启动 clivmd。
+2. **帧率**：目标每秒 60 张，只受客户机绘制速度、链路和观看端限制。Windows 要达到 60 帧，模板需由 `clivm template prepare` 生成：显示设备用 virtio-gpu，`setup.ps1` 和客户机助手让系统时钟保持 1 ms。宿主机上，被 launchd 限制优先级的终端会拖慢客户机（宿主机繁忙时实测 Windows 从 57 帧降到 10 至 15 帧，OpenHarmony 从 57 帧降到 30 至 40 帧），`clivm doctor` 会提示，`clivm setup --interactive-daemon` 可改由 launchd 启动 clivmd。
 3. **压缩**：不传原图。小改动只发变化区域的 JPEG。变化超过屏幕 1/8，或小改动接连不断、JPEG 总量超过 H.264 码率时，用宿主机的媒体引擎编码 H.264（`native/macos-encoder`，VideoToolbox），浏览器用 WebCodecs 解码。WebCodecs 只在 HTTPS 和 `localhost` 页面可用；其他页面改用硬件 JPEG。没有编码程序的宿主机（Linux、Windows）用 CPU 编码 JPEG。运动中每像素每秒 3 bit（1280x800 约 3 Mbit/s），静止后用全码率补清晰。
 4. **不变不发**：画面不变时只有心跳。页面切到后台时停发，切回来后第一张图包含期间的全部变化。
 5. **拥塞控制**：浏览器每画完一张就确认一次。未确认的图达到上限就不再发送，之后直接发最新一张，不排队。往返时间变长时降低画质和码率，画面静止后补清晰图。
