@@ -226,7 +226,7 @@ function openLive() {
   socket.onmessage = e => {
     if (typeof e.data === 'string') {
       const {event, data} = JSON.parse(e.data);
-      if (event === 'hello') { greeted = true; link = self; failures = 0; presses = []; hello(data); }
+      if (event === 'hello') { greeted = true; link = self; failures = 0; presses = []; hello(data); if (document.hidden) hide(); }
       else if (event === 'state') state(data);
       else if (event === 'error') { presses = []; note.textContent = data; }
       return;
@@ -315,6 +315,8 @@ function openEvents() {
 let failures = 0, leaving = false;
 if ('WebSocket' in window && 'createImageBitmap' in window) openLive();
 else openEvents();
+const hide = () => link?.send({t:'hide', on:document.hidden});
+document.addEventListener('visibilitychange', hide);
 window.addEventListener('pagehide', () => { leaving = true; link?.close(); });
 window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
 
