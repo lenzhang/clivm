@@ -27,7 +27,7 @@ func (s *session) video(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "viewer limit reached", http.StatusTooManyRequests)
 		return
 	}
-	defer s.videos.Done()
+	defer s.encoders.Done()
 	defer s.unsubscribe(id)
 	var frame []byte
 	select {

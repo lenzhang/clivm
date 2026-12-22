@@ -164,6 +164,7 @@ func (s *session) live(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "viewer limit reached", http.StatusTooManyRequests)
 		return
 	}
+	defer s.encoders.Done()
 	defer s.unsubscribe(id)
 	if tunnelled {
 		// The relay has the browser's connection and forwards its bytes.
@@ -332,7 +333,7 @@ func (s *session) pictures(ctx context.Context, v *viewer, id string, sock *sock
 				break
 			}
 			start := time.Now()
-			pic, pixels := s.screen.grab(shown, rough)
+			pic, pixels := s.screen.grab(shown, rough, &enc.scratch)
 			if pic = still(pic, pixels, refinedQuality, false); pic != nil && !send(pic, start) {
 				return
 			}

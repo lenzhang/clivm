@@ -65,7 +65,7 @@ type session struct {
 	encoding    *atomic.Int64
 	wake        chan struct{}
 	scale       float64
-	videos      sync.WaitGroup
+	encoders    sync.WaitGroup // viewers with an encoder process
 	screen      *screen
 	stats       statistics
 
@@ -198,7 +198,7 @@ func (m *Manager) StartShare(ctx context.Context, sess protocol.SessionInfo, ada
 		if done != nil {
 			<-done
 		}
-		s.videos.Wait()
+		s.encoders.Wait()
 		m.mu.Lock()
 		delete(m.shares, sid)
 		close(s.done)
@@ -234,10 +234,10 @@ func (s *session) subscribe(v *viewer, id string) bool {
 	if len(s.viewers) >= s.lease.MaxViewers || s.expired() || v.ctx.Err() != nil {
 		return false
 	}
-	// Shutdown takes mu after cancellation, so every video is registered
-	// before it begins waiting for the encoders to exit.
-	if v.format == "video" {
-		s.videos.Add(1)
+	// Shutdown takes mu after cancellation, so every such viewer is
+	// registered before it begins waiting for the encoders to exit.
+	if v.format == "video" || v.format == "live" {
+		s.encoders.Add(1)
 	}
 	s.viewers[id] = v
 	if len(s.viewers) > 1 {

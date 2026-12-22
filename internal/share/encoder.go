@@ -186,6 +186,9 @@ const refinedQuality = 92
 type coder struct {
 	video atomic.Bool // the viewer can decode H.264
 	key   atomic.Bool // it needs a key picture first
+	// scratch holds the pixels being compressed. A screen takes megabytes, up
+	// to 60 times per second.
+	scratch []byte
 
 	mu      sync.Mutex
 	hw      *hardware
@@ -310,7 +313,7 @@ func (e *coder) next(c *screen, seq uint64, d detail) (p *picture, ok bool) {
 			}
 		}
 	}
-	p, pixels := c.grab(seq, image.Rectangle{})
+	p, pixels := c.grab(seq, image.Rectangle{}, &e.scratch)
 	return still(p, pixels, d.quality, d.half), true
 }
 
@@ -331,7 +334,7 @@ func (e *coder) again(c *screen, seq uint64, d detail) *picture {
 // whole sends the whole picture through the media engine.
 func (e *coder) whole(hw *hardware, codec uint8, c *screen, seq uint64, d detail) (*picture, bool, error) {
 	_, bounds := c.changed(seq)
-	p, pixels := c.grab(seq, bounds)
+	p, pixels := c.grab(seq, bounds, &e.scratch)
 	if p == nil {
 		return nil, true, nil
 	}

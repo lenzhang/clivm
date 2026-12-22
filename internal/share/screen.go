@@ -124,8 +124,9 @@ func (c *screen) changed(seq uint64) (area, bounds image.Rectangle) {
 
 // grab copies the region that differs from picture seq, and also covers
 // extra. It returns nil when nothing changed. A picture that the guest
-// encoded comes with its data and no pixels.
-func (c *screen) grab(seq uint64, extra image.Rectangle) (*picture, *image.RGBA) {
+// encoded comes with its data and no pixels. The pixels stay valid until the
+// next call with the same scratch memory.
+func (c *screen) grab(seq uint64, extra image.Rectangle, scratch *[]byte) (*picture, *image.RGBA) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.seq == 0 || c.seq == seq && extra.Empty() {
@@ -147,7 +148,11 @@ func (c *screen) grab(seq uint64, extra image.Rectangle) (*picture, *image.RGBA)
 		r = r.Union(c.since(seq))
 	}
 	p.rect = image.Rect(r.Min.X&^15, r.Min.Y&^15, (r.Max.X+15)&^15, (r.Max.Y+15)&^15).Intersect(b)
-	pixels := image.NewRGBA(image.Rectangle{Max: p.rect.Size()})
+	w, h := p.rect.Dx(), p.rect.Dy()
+	if cap(*scratch) < w*h*4 {
+		*scratch = make([]byte, w*h*4)
+	}
+	pixels := &image.RGBA{Pix: (*scratch)[:w*h*4], Stride: w * 4, Rect: image.Rect(0, 0, w, h)}
 	draw.Draw(pixels, pixels.Rect, c.img, p.rect.Min, draw.Src)
 	return p, pixels
 }
