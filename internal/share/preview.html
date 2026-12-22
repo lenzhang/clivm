@@ -25,10 +25,14 @@
   #steps {background:#203e40;padding:2px 7px;border-radius:14px;font:12px ui-monospace,monospace}
   :disabled {opacity:.48;cursor:default}
   main {display:grid;place-items:center;min-height:0;min-width:0;position:relative;margin:16px}
-  img {position:absolute;max-width:100%;max-height:100%;user-select:none;
+  canvas {position:absolute;max-width:100%;max-height:100%;user-select:none;-webkit-user-select:none;
     border-radius:5px;box-shadow:0 6px 32px #0006;outline-offset:4px}
-  img:focus-visible {outline:2px solid #68e2be}
-  body.control img {touch-action:none;cursor:crosshair}
+  canvas:focus-visible {outline:2px solid #68e2be}
+  body.control canvas {touch-action:none;cursor:crosshair}
+  .touch {position:fixed;width:36px;height:36px;margin:-18px;border-radius:50%;pointer-events:none;
+    border:2px solid #68e2be;background:#68e2be33;animation:touch .45s ease-out forwards}
+  @keyframes touch {to {transform:scale(1.5);opacity:0}}
+  @media(prefers-reduced-motion:reduce) {.touch {animation-timing-function:step-end}}
   body.control #role {color:#68e2be;border-color:#387d6b}
   footer {border-top:1px solid #282f3b;color:#adbbd1;font-size:13px}
   form {flex:1;max-width:440px;margin-left:auto;flex-wrap:nowrap}
@@ -40,14 +44,14 @@
 <header>
   <strong>CLIVM</strong>
   <code id="owner"></code><code id="role">HUMAN_VIEW_ONLY</code>
-  <code id="fps">0 FPS</code>
+  <code id="fps" title="Pictures per second, and the time from a press to the picture that follows it">0 FPS</code>
   <a id="export" hidden download="bug-repro.yaml" aria-disabled="true">Export Repro (clivm do)
     <span id="steps" aria-live="polite">0</span></a>
   <button id="toggle" disabled>Take Over</button>
 </header>
 <main>
   <span id="waiting">Waiting for guest screen…</span>
-  <img id="guest" hidden draggable="false" tabindex="0" alt="Live guest screen">
+  <canvas id="guest" hidden tabindex="0" role="img" aria-label="Live guest screen"></canvas>
 </main>
 <footer>
   <span id="status" role="status">Connecting…</span>
@@ -60,18 +64,17 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const guest = $('guest'), toggle = $('toggle'), note = $('status'), typing = $('typing');
+const pen = guest.getContext('2d', {alpha:false});
 const endpoint = path => location.pathname + '/' + path + location.search;
-const stream = new EventSource(endpoint('stream'));
 let viewer, interactive, controlling = false, frames = 0, width, height, pointer;
-let queue = [], sending = false;
-stream.addEventListener('hello', e => {
-  const hello = JSON.parse(e.data);
-  viewer = hello.viewer;
-  interactive = hello.mode === 'interactive';
+let link; // {send(message), close()} of the current transport
+
+function hello(data) {
+  viewer = data.viewer;
+  interactive = data.mode === 'interactive';
   toggle.hidden = $('export').hidden = !interactive;
-});
-stream.addEventListener('state', e => {
-  const {owner, role, steps} = JSON.parse(e.data);
+}
+function state({owner, role, steps}) {
   $('steps').textContent = steps;
   $('export').setAttribute('aria-disabled', String(!steps));
   if (steps) $('export').href = endpoint('repro.yaml');
@@ -89,99 +92,297 @@ stream.addEventListener('state', e => {
     if (!hadControl) guest.focus();
     note.textContent = 'Inputs are recorded for share viewers. Use test data only.';
   } else {
-    queue = [];
     pointer = null;
     note.textContent = busy ? 'Another viewer has control.' : 'Viewing the guest screen.';
   }
-});
-const types = {jpeg:'jpeg', png:'png', webp:'webp', svg:'svg+xml'};
-stream.addEventListener('frame', e => {
-  const frame = JSON.parse(e.data);
-  if (!Object.hasOwn(types, frame.format)) return;
-  width = frame.width;
-  height = frame.height;
-  guest.src = 'data:image/' + types[frame.format] + ';base64,' + frame.data;
-});
-guest.onload = () => {
-  guest.hidden = false;
-  $('waiting').hidden = true;
-  frames++;
-};
-setInterval(() => { $('fps').textContent = frames + ' FPS'; frames = 0; }, 1000);
-stream.onerror = () => {
+}
+function offline(text) {
   controlling = false;
-  queue = [];
   viewer = pointer = null;
   toggle.disabled = typing.hidden = guest.hidden = true;
   document.body.classList.remove('control');
   $('role').textContent = 'OFFLINE';
   $('owner').textContent = '';
   $('waiting').hidden = false;
-  note.textContent = stream.readyState === EventSource.CLOSED ?
-    'Share unavailable or full. Reload to retry.' : 'Reconnecting…';
-};
-window.addEventListener('pagehide', () => stream.close());
-
-// Keep down / move / up and keyboard events ordered even on slow links.
-async function send(path, body) {
-  if (!viewer || (path === 'input' && !controlling)) return;
-  if (body.kind === 'pointer_move' && queue.at(-1)?.body.kind === body.kind) queue.pop();
-  queue.push({path, body});
-  if (sending) return;
-  sending = true;
-  try {
-    while (queue.length) {
-      const next = queue.shift();
-      const response = await fetch(endpoint(next.path), {
-        method:'POST', headers:{'Content-Type':'application/json','X-Clivm-Viewer':viewer},
-        body:JSON.stringify(next.body)
-      });
-      if (!response.ok) throw Error('Guest request declined (' + response.status + ').');
-    }
-  } catch (err) {
-    queue = [];
-    note.textContent = err.message;
-  } finally {
-    sending = false;
-  }
+  note.textContent = text;
 }
-toggle.onclick = () => send('control', {target_owner:controlling ? 'AGENT_CONTROL' : 'HUMAN_CONTROL'});
+
+// Pictures arrive in order and are drawn in order. A region only changes its
+// own part of the canvas.
+function draw(image, x, y, w, h, fullW, fullH) {
+  if (guest.width !== fullW || guest.height !== fullH) {
+    guest.width = fullW;
+    guest.height = fullH;
+  }
+  pen.drawImage(image, x, y, w, h);
+  guest.hidden = false;
+  $('waiting').hidden = true;
+  frames++;
+}
+
+// Time from a press to the first picture that the guest drew after it.
+let presses = [], latency = 0;
+function seen(input) {
+  let hit;
+  while (presses.length && presses[0].n <= input) hit = presses.shift();
+  if (!hit) return;
+  const ms = performance.now() - hit.at;
+  latency = latency ? latency * .7 + ms * .3 : ms;
+  link.send({t:'seen', ms});
+}
+setInterval(() => {
+  $('fps').textContent = frames + ' FPS' + (latency ? ' · ' + Math.round(latency) + ' ms' : '');
+  frames = 0;
+}, 1000);
+
+const types = ['image/jpeg', 'image/png', 'image/webp', 'image/svg+xml'];
+async function decode(type, bytes) {
+  const blob = new Blob([bytes], {type});
+  if (type !== types[3]) return createImageBitmap(blob);
+  const image = new Image(), url = URL.createObjectURL(blob);
+  image.src = url;
+  try { await image.decode(); } finally { URL.revokeObjectURL(url); }
+  return image;
+}
+
+// H.264 pictures, decoded by the graphics hardware. Browsers offer this only
+// on HTTPS and localhost pages; elsewhere the host sends JPEG.
+function videoDecoder(ask) {
+  let decoder, codec, clock = 0, errors = 0;
+  const waiting = new Map();
+  function reset() {
+    if (decoder && decoder.state !== 'closed') decoder.close();
+    decoder = codec = null;
+    for (const {reject} of waiting.values()) reject(Error('decoder reset'));
+    waiting.clear();
+  }
+  function failed() {
+    if (!decoder) return;
+    reset();
+    ask(++errors < 3);
+  }
+  return {
+    reset,
+    decode(bytes, key) {
+      if (key) {
+        // The profile and level follow the first start code and unit type.
+        const name = 'avc1.' + [5, 6, 7].map(i => bytes[i].toString(16).padStart(2, '0')).join('');
+        if (codec !== name) {
+          reset();
+          decoder = new VideoDecoder({
+            output(frame) {
+              const job = waiting.get(frame.timestamp);
+              waiting.delete(frame.timestamp);
+              if (job) job.resolve(frame); else frame.close();
+            },
+            error: failed
+          });
+          decoder.configure({codec:name, optimizeForLatency:true});
+          codec = name;
+        }
+      }
+      if (!decoder) return Promise.reject(Error('no key picture'));
+      const timestamp = ++clock;
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(failed, 2000);
+        waiting.set(timestamp, {
+          resolve(frame) { clearTimeout(timer); resolve(frame); },
+          reject(err) { clearTimeout(timer); reject(err); }
+        });
+        try { decoder.decode(new EncodedVideoChunk({type:key ? 'key' : 'delta', timestamp, data:bytes})); }
+        catch { failed(); }
+      });
+    }
+  };
+}
+
+function openLive() {
+  const url = new URL(endpoint('live'), location.href);
+  url.protocol = url.protocol.replace('http', 'ws');
+  const socket = new WebSocket(url);
+  socket.binaryType = 'arraybuffer';
+  let greeted = false, inputs = 0, drawing = Promise.resolve();
+  const self = {
+    live: true,
+    send(message) {
+      if (socket.readyState !== WebSocket.OPEN) return;
+      if (message.t === 'input') {
+        message.n = ++inputs;
+        if (['pointer_down', 'tap', 'text', 'key'].includes(message.input.kind))
+          presses.push({n:message.n, at:performance.now()});
+        if (presses.length > 50) presses.shift();
+      }
+      socket.send(JSON.stringify(message));
+    },
+    close() { socket.close(); }
+  };
+  const video = videoDecoder(on => self.send({t:'video', on}));
+  socket.onopen = async () => {
+    if (!('VideoDecoder' in window)) return;
+    const {supported} = await VideoDecoder.isConfigSupported({codec:'avc1.640028', optimizeForLatency:true})
+      .catch(() => ({}));
+    if (supported) self.send({t:'video', on:true});
+  };
+  socket.onmessage = e => {
+    if (typeof e.data === 'string') {
+      const {event, data} = JSON.parse(e.data);
+      if (event === 'hello') { greeted = true; link = self; failures = 0; presses = []; hello(data); }
+      else if (event === 'state') state(data);
+      else if (event === 'error') { presses = []; note.textContent = data; }
+      return;
+    }
+    const v = new DataView(e.data), u16 = at => v.getUint16(at);
+    if (v.getUint8(0) !== 1) return;
+    const seq = v.getUint32(4), input = v.getUint32(8);
+    // Decoding starts at once and runs in parallel; drawing keeps the order.
+    const format = v.getUint8(1), bytes = new Uint8Array(e.data, 28);
+    const image = format < 4 ? decode(types[format], bytes) : video.decode(bytes, format === 4);
+    image.catch(() => {});
+    drawing = drawing.then(async () => {
+      const picture = await image;
+      width = u16(12);
+      height = u16(14);
+      draw(picture, u16(20), u16(22), u16(24), u16(26), u16(16), u16(18));
+      picture.close?.();
+      seen(input);
+    }).catch(() => {}).then(() => self.send({t:'ack', seq}));
+  };
+  socket.onclose = () => {
+    video.reset();
+    if (leaving) return;
+    if (!greeted && ++failures >= 2) return openEvents();
+    offline(greeted ? 'Reconnecting…' : 'Connecting…');
+    setTimeout(openLive, Math.min(500 * 2 ** failures, 8000));
+  };
+}
+
+// Older relays and some proxies carry no WebSocket.
+function openEvents() {
+  const stream = new EventSource(endpoint('stream'));
+  let queue = [], sending = false;
+  // Keep down / move / up and keyboard events ordered even on slow links.
+  async function post(path, body) {
+    if (!viewer || (path === 'input' && !controlling)) return;
+    if (body.kind === 'pointer_move' && queue.at(-1)?.body.kind === body.kind) queue.pop();
+    queue.push({path, body});
+    if (sending) return;
+    sending = true;
+    try {
+      while (queue.length) {
+        const next = queue.shift();
+        const response = await fetch(endpoint(next.path), {
+          method:'POST', headers:{'Content-Type':'application/json','X-Clivm-Viewer':viewer},
+          body:JSON.stringify(next.body)
+        });
+        if (!response.ok) throw Error('Guest request declined (' + response.status + ').');
+      }
+    } catch (err) {
+      queue = [];
+      note.textContent = err.message;
+    } finally {
+      sending = false;
+    }
+  }
+  link = {
+    send(m) {
+      if (m.t === 'input') post('input', m.input);
+      else if (m.t === 'control') post('control', {target_owner:m.owner});
+    },
+    close() { stream.close(); }
+  };
+  stream.addEventListener('hello', e => hello(JSON.parse(e.data)));
+  stream.addEventListener('state', e => { state(JSON.parse(e.data)); if (!controlling) queue = []; });
+  const names = {jpeg:types[0], png:types[1], webp:types[2], svg:types[3]};
+  const image = new Image();
+  stream.addEventListener('frame', e => {
+    const frame = JSON.parse(e.data);
+    if (!Object.hasOwn(names, frame.format)) return;
+    width = frame.width;
+    height = frame.height;
+    image.src = 'data:' + names[frame.format] + ';base64,' + frame.data;
+  });
+  image.onload = () => {
+    const w = image.naturalWidth || width, h = image.naturalHeight || height;
+    draw(image, 0, 0, w, h, w, h);
+  };
+  stream.onerror = () => {
+    queue = [];
+    offline(stream.readyState === EventSource.CLOSED ?
+      'Share unavailable or full. Reload to retry.' : 'Reconnecting…');
+  };
+}
+
+let failures = 0, leaving = false;
+if ('WebSocket' in window && 'createImageBitmap' in window) openLive();
+else openEvents();
+window.addEventListener('pagehide', () => { leaving = true; link?.close(); });
+window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
+
+const input = event => { if (controlling) link?.send({t:'input', input:event}); };
+toggle.onclick = () => link?.send({t:'control', owner:controlling ? 'AGENT_CONTROL' : 'HUMAN_CONTROL'});
 function point(e) {
   const box = guest.getBoundingClientRect();
   const pixel = (ratio, size) => Math.max(0, Math.min(size - 1, Math.floor(ratio * size)));
-  return {x:pixel((e.clientX-box.left)/box.width, width || guest.naturalWidth),
-          y:pixel((e.clientY-box.top)/box.height, height || guest.naturalHeight)};
+  return {x:pixel((e.clientX-box.left)/box.width, width || guest.width),
+          y:pixel((e.clientY-box.top)/box.height, height || guest.height)};
+}
+// Show the touch at once, before the guest answers.
+function ripple(e) {
+  const dot = document.createElement('i');
+  dot.className = 'touch';
+  dot.style.left = e.clientX + 'px';
+  dot.style.top = e.clientY + 'px';
+  dot.onanimationend = () => dot.remove();
+  document.body.append(dot);
+}
+// One move per display frame is as much as the guest can show.
+let moved;
+function flushMove() {
+  if (moved) input({kind:'pointer_move', ...moved});
+  moved = null;
 }
 guest.onpointerdown = e => {
   if (!controlling || !e.isPrimary) return;
   guest.focus();
   pointer = e.pointerId;
   guest.setPointerCapture(pointer);
-  send('input', {kind:'pointer_down', ...point(e), button:e.button});
+  ripple(e);
+  input({kind:'pointer_down', ...point(e), button:e.button});
 };
 guest.onpointermove = e => {
-  if (pointer === e.pointerId) send('input', {kind:'pointer_move', ...point(e)});
+  if (pointer !== e.pointerId) return;
+  if (!moved) requestAnimationFrame(flushMove);
+  moved = point(e);
 };
 guest.onpointerup = guest.onpointercancel = e => {
   if (pointer !== e.pointerId) return;
   pointer = null;
-  send('input', {kind:'pointer_up', ...point(e), button:e.button});
+  flushMove();
+  input({kind:'pointer_up', ...point(e), button:e.button});
 };
 guest.oncontextmenu = e => e.preventDefault();
+// Trackpads send dozens of small wheel events per second. A guest without a
+// wheel turns each one into a swipe, so add them up.
+let wheel;
 guest.addEventListener('wheel', e => {
   if (!controlling) return;
   e.preventDefault();
-  send('input', {kind:'wheel', ...point(e), delta_x:Math.round(e.deltaX), delta_y:Math.round(e.deltaY)});
+  if (!wheel) setTimeout(() => {
+    const {x, y, dx, dy} = wheel;
+    wheel = null;
+    input({kind:'wheel', x, y, delta_x:Math.round(dx), delta_y:Math.round(dy)});
+  }, 50);
+  wheel = {...point(e), dx:(wheel?.dx || 0) + e.deltaX, dy:(wheel?.dy || 0) + e.deltaY};
 }, {passive:false});
 guest.onkeydown = e => {
   if (!controlling || e.metaKey || e.ctrlKey || e.altKey || e.isComposing ||
       ['Tab','Shift','Alt','Control','Meta'].includes(e.key)) return;
   e.preventDefault();
-  send('input', e.key.length === 1 ? {kind:'text', text:e.key} : {kind:'key', key:e.key});
+  input(e.key.length === 1 ? {kind:'text', text:e.key} : {kind:'key', key:e.key});
 };
 typing.onsubmit = e => {
   e.preventDefault();
-  send('input', {kind:'text', text:typing.elements[0].value});
+  input({kind:'text', text:typing.elements[0].value});
   typing.reset();
   guest.focus();
 };
