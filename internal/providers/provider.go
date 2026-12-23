@@ -60,7 +60,8 @@ type BarrierReport struct {
 	// KeepApp has the daemon leave such an app alone, as the provider has
 	// ended it or lets it go on.
 	KeepApp bool `json:"keep_app,omitempty"`
-	// StartNote tells why a guest that was to continue booted instead.
+	// StartNote tells why a guest that was to continue booted instead, or
+	// what to know about one that did continue.
 	StartNote     string `json:"start_note,omitempty"`
 	FailureReason string `json:"failure_reason,omitempty"`
 }

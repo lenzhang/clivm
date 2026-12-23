@@ -36,8 +36,9 @@ func (s PhoneSocket) Send(ctx context.Context, msg map[string]any, result any) e
 		return err
 	}
 	timeout := phoneTimeout
-	if what == "push" || what == "apps.install" {
-		timeout *= 10 // a big app on a busy Mac
+	switch what {
+	case "push", "apps.install", "snapshot.save":
+		timeout *= 10 // a big app, or all memory, on a busy Mac
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

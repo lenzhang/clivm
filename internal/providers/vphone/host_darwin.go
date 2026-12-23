@@ -22,6 +22,13 @@ func hostMemory() uint64 {
 	return n
 }
 
+// hostBuild names what a saved state depends on besides the machine.
+func hostBuild() string {
+	cpu, _ := unix.Sysctl("machdep.cpu.brand_string")
+	build, _ := unix.Sysctl("kern.osversion")
+	return cpu + " " + build
+}
+
 func alive(pid int) bool {
 	err := syscall.Kill(pid, 0)
 	return err == nil || errors.Is(err, syscall.EPERM)

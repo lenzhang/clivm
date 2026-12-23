@@ -273,7 +273,7 @@ func (d *Daemon) Up(parent context.Context, req p.UpRequest) (p.SessionInfo, err
 			return p.SessionInfo{}, errors.Join(err, cleanup)
 		}
 		if s.info.Start == p.StartBooted && s.info.StartNote == "" && !req.Cold && snap.Metadata["memory"] == "saved" {
-			s.info.StartNote = fmt.Sprintf("the memory in snapshot %s did not fit or failed, so the guest booted from the snapshot's disk. An update of QEMU or the host's system does that; the log of clivmd has more", snap.Name)
+			s.info.StartNote = fmt.Sprintf("the memory in snapshot %s did not fit or failed, so the guest booted from the snapshot's disk. An update of the emulator or the host's system does that; the log of clivmd has more", snap.Name)
 			if recipe.Snapshot == "" {
 				s.info.StartNote += ". " + repeatFastStart(recipe.Target)
 			}
@@ -499,7 +499,7 @@ func (s *session) restoreBarrier(ctx context.Context, startup p.DeployRequest) e
 	switch {
 	case s.info.Start != "": // an app or its data was reset
 	case r.Continued:
-		s.info.Start, s.info.StartNote = p.StartContinued, ""
+		s.info.Start, s.info.StartNote = p.StartContinued, r.StartNote
 	default:
 		s.info.Start, s.info.StartNote = p.StartBooted, cmp.Or(r.StartNote, s.info.StartNote)
 	}

@@ -274,7 +274,7 @@ func walk(dir string, visit func(string, string, fs.DirEntry) error) error {
 			return fmt.Errorf("%w: unsafe entry %q", ErrInvalid, rel)
 		}
 		if rel == qemu.MemoryDir && d.IsDir() {
-			// Only for this machine, and the guest starts without it too.
+			// Only for this machine, and large.
 			return filepath.SkipDir
 		}
 		return visit(path, rel, d)
