@@ -39,7 +39,8 @@ runs for each at the same time), or all: every session started in this directory
   setup [--target all|OS] [--download] [--avd NAME] [--dir PATH] [--dry-run] [--force]
       [--emulator-url URL --sdk-url URL | --from-emulator-zip PATH --from-sdk-archive PATH]
   setup --target harmonyos --deveco DEVICE [--dir PATH] [--force]  (DevEco Studio's emulator)
-  setup --target windows|harmonyos|android --fast-start[=false]  (clivm up continues a booted guest)
+  setup --target windows|harmonyos|android|ios --fast-start[=false]
+      (clivm up continues a booted guest. ios: with --provider vphone)
   setup --target ios --vphone VPHONE.BUNDLE [--dir PATH]
       [--ios-version V | --iphone-ipsw FILE --cloudos-ipsw FILE]
       (virtual iPhones that run device builds, with clivm up --provider vphone)
@@ -291,7 +292,7 @@ func (c *command) execute(name string) (any, error) {
 				opts.InteractiveDaemon = &on
 				return err
 			})
-			f.BoolFunc("fast-start", "windows, harmonyos or android: boot the template once and have clivm up continue that guest from its saved memory, within seconds. Run it again after a change of the template or an update of the emulator or macOS. =false boots every time again", func(v string) error {
+			f.BoolFunc("fast-start", "windows, harmonyos, android or ios (vphone): boot the template once and have clivm up continue that guest from its saved memory, within seconds. Run it again after a change of the template or an update of the emulator or macOS. =false boots every time again", func(v string) error {
 				on, err := strconv.ParseBool(v)
 				fastStart = &on
 				return err

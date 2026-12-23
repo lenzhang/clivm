@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"clivm/internal/bootstrap"
 	p "clivm/internal/protocol"
@@ -25,14 +26,14 @@ func TestFastStartSetup(t *testing.T) {
 	wait := settle[p.TargetWindows]
 	settle[p.TargetWindows] = 0
 	defer func() { settle[p.TargetWindows] = wait }()
-	memory, uses := "saved", true
+	target, memory, uses := p.TargetWindows, "saved", true
 	var calls, snapshots []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name := strings.TrimPrefix(r.URL.Path, p.RouteSnapshotByName)
 		switch {
 		case r.Method == "POST" && r.URL.Path == p.RouteSessions:
 			var req p.UpRequest
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Target != p.TargetWindows || req.AppID != "" || req.Snapshot != "" {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Target != target || req.Provider != fastProvider[target] || req.AppID != "" || req.Snapshot != "" {
 				t.Errorf("%+v %v", req, err)
 			}
 			cfg, err := bootstrap.LoadHostConfig()
@@ -41,7 +42,7 @@ func TestFastStartSetup(t *testing.T) {
 			}
 			s := p.SessionInfo{Identity: p.IdentityTuple{SessionID: "s"}, Target: req.Target}
 			if !req.Cold && uses {
-				s.Snapshot, s.Start = cfg.WindowsFastStart, p.StartContinued
+				s.Snapshot, s.Start = *cfg.FastStart(target), p.StartContinued
 			}
 			calls = append(calls, map[bool]string{true: "cold", false: "warm"}[req.Cold])
 			json.NewEncoder(w).Encode(s)
@@ -134,4 +135,13 @@ func TestFastStartSetup(t *testing.T) {
 	}
 	setup(0, "windows --fast-start=false")
 	want()
+
+	// The Simulator, which iOS sessions use by default, has no fast start.
+	target = p.TargetIOS
+	defer func(d time.Duration) { settle[target] = d }(settle[target])
+	settle[target] = 0
+	if out := setup(0, "ios --fast-start"); !strings.Contains(out, "ios --provider vphone now continues") {
+		t.Error(out)
+	}
+	want("cold", "save", "down", "warm", "down")
 }

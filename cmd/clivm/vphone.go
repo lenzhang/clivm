@@ -83,7 +83,8 @@ func (c *command) setupPhone(o phoneOptions, dir string, dryRun bool) (r bootstr
 	}
 	r.Saved = true
 	r.Steps = append(r.Steps, "Template "+id, fmt.Sprintf("Up to %d of its copies run at once on this Mac", phones.Limit()),
-		"Start one with clivm up --target ios --provider vphone --artifact APP.ipa")
+		"Start one with clivm up --target ios --provider vphone --artifact APP.ipa",
+		"clivm setup --target ios --fast-start has them start within seconds")
 	restart := upgrade.RestartIdleDaemons(c.ctx)
 	r.Steps = append(r.Steps, restartLines(restart, "the saved configuration")...)
 	for _, warning := range restart.Warnings {

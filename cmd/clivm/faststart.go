@@ -10,12 +10,18 @@ import (
 	"clivm/internal/bootstrap"
 	"clivm/internal/client"
 	p "clivm/internal/protocol"
+	"clivm/internal/providers/vphone"
 )
 
 // settle is how long a guest runs before its memory is saved. Windows works
 // through its start jobs in the first minute, which every session would
-// otherwise repeat. Android's services report a hang after 20 seconds.
-var settle = map[p.TargetOS]time.Duration{p.TargetWindows: time.Minute, p.TargetHarmonyOS: 20 * time.Second, p.TargetAndroid: 40 * time.Second}
+// otherwise repeat. Android's services report a hang after 20 seconds. iOS is
+// busy for the first half minute.
+var settle = map[p.TargetOS]time.Duration{p.TargetWindows: time.Minute, p.TargetHarmonyOS: 20 * time.Second, p.TargetAndroid: 40 * time.Second, p.TargetIOS: time.Minute}
+
+// fastProvider names the provider for a target whose usual one has no fast
+// start: the iOS Simulator.
+var fastProvider = map[p.TargetOS]string{p.TargetIOS: vphone.Name}
 
 // fastStart boots the target's template once, saves the running guest as a
 // snapshot and has clivm up start from it.
@@ -23,7 +29,7 @@ func (c *command) fastStart(target p.TargetOS, on, dryRun bool) (r bootstrap.Set
 	r = bootstrap.SetupReport{Target: target, DryRun: dryRun}
 	wait, ok := settle[target]
 	if !ok {
-		return r, errors.New("--fast-start requires --target windows, harmonyos or android")
+		return r, errors.New("--fast-start requires --target windows, harmonyos, android or ios")
 	}
 	cfg, err := bootstrap.LoadHostConfig()
 	if err != nil {
@@ -73,7 +79,7 @@ func (c *command) fastStart(target p.TargetOS, on, dryRun bool) (r bootstrap.Set
 		return r, nil
 	}
 	up := func(req p.UpRequest) (s p.SessionInfo, took time.Duration, err error) {
-		req.Target, req.LeaseTTLSeconds = target, 900
+		req.Target, req.Provider, req.LeaseTTLSeconds = target, fastProvider[target], 900
 		start := time.Now()
 		s, err = d.Up(ctx, req)
 		return s, time.Since(start), err
@@ -123,7 +129,11 @@ func (c *command) fastStart(target p.TargetOS, on, dryRun bool) (r bootstrap.Set
 		remove(name)
 		return r, err
 	}
-	r.Steps = append(r.Steps, fmt.Sprintf("clivm up --target %s now continues this guest: %.1f s. clivm up --cold boots the template", target, warm.Seconds()))
+	what := "clivm up --target " + string(target)
+	if provider := fastProvider[target]; provider != "" {
+		what += " --provider " + provider
+	}
+	r.Steps = append(r.Steps, fmt.Sprintf("%s now continues this guest: %.1f s. --cold boots the template", what, warm.Seconds()))
 	if old != "" {
 		remove(old)
 	}

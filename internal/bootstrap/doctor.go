@@ -307,6 +307,7 @@ func inspect(ctx context.Context, target protocol.TargetOS, cfg HostConfig) (Tar
 				r.Optional["vphone"] = err.Error()
 			} else {
 				r.Optional["vphone"] = fmt.Sprintf("%s: virtual iPhones that run device builds, up to %d at once, with clivm up --target ios --provider vphone", phones.Binary, phones.Limit())
+				r.Optional["fast start"] = fastStartNote(target, cfg, func(_ protocol.SnapshotInfo, dir string) error { return phones.SnapshotFits(dir) })
 			}
 		}
 	case protocol.TargetMacOS, protocol.TargetWindows:
@@ -427,9 +428,12 @@ func fitsTemplate(template string) func(protocol.SnapshotInfo, string) error {
 // tells why a snapshot and its directory do not go with the target's images.
 func fastStartNote(target protocol.TargetOS, cfg HostConfig, fits func(protocol.SnapshotInfo, string) error) string {
 	setup := "clivm setup --target " + string(target) + " --fast-start"
-	name := *cfg.FastStart(target)
+	name, up := *cfg.FastStart(target), "clivm up"
+	if target == protocol.TargetIOS {
+		up += " --provider vphone"
+	}
 	if name == "" {
-		return "off: clivm up boots the template every time. " + setup + " has it continue a booted guest within seconds"
+		return "off: " + up + " boots the template every time. " + setup + " has it continue a booted guest within seconds"
 	}
 	root := snapshot.ResolveRoot()
 	snap, err := snapshot.NewStore(root).Inspect(name)
@@ -437,9 +441,9 @@ func fastStartNote(target protocol.TargetOS, cfg HostConfig, fits func(protocol.
 		err = fits(snap, filepath.Join(root, name))
 	}
 	if err != nil {
-		return fmt.Sprintf("not usable, so clivm up boots the template: %v. Repeat %s", err, setup)
+		return fmt.Sprintf("not usable, so %s boots the template: %v. Repeat %s", up, err, setup)
 	}
-	return fmt.Sprintf("on: clivm up continues a guest booted on %s. clivm up --cold boots the template", snap.CreatedAt.Local().Format("2006-01-02"))
+	return fmt.Sprintf("on: %s continues a guest booted on %s. --cold boots the template", up, snap.CreatedAt.Local().Format("2006-01-02"))
 }
 
 // inspectDevEco reports the DevEco Emulator side of HarmonyOS. It only reads

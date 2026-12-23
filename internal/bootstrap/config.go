@@ -34,6 +34,7 @@ type HostConfig struct {
 	OpenHarmonyFastStart string `json:"openharmony_fast_start,omitempty"`
 	WindowsFastStart     string `json:"windows_fast_start,omitempty"`
 	AndroidFastStart     string `json:"android_fast_start,omitempty"`
+	IOSFastStart         string `json:"ios_fast_start,omitempty"` // of a virtual iPhone
 	// InteractiveDaemon has launchd start clivmd on macOS, free of the
 	// scheduling limit of the terminal it is started from.
 	InteractiveDaemon bool `json:"interactive_daemon,omitempty"`
@@ -49,6 +50,8 @@ func (cfg *HostConfig) FastStart(target protocol.TargetOS) *string {
 		return &cfg.WindowsFastStart
 	case protocol.TargetAndroid:
 		return &cfg.AndroidFastStart
+	case protocol.TargetIOS:
+		return &cfg.IOSFastStart
 	}
 	return nil
 }
