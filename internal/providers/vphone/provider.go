@@ -36,8 +36,6 @@ const (
 	commandTimeout     = 2 * time.Minute
 	defaultCPUs        = 4
 	defaultMemoryMiB   = 6144
-	// hostMemoryMiB stays free for the Mac when phones fill the rest.
-	hostMemoryMiB = 16 << 10
 )
 
 type Config struct {
@@ -49,8 +47,7 @@ type Config struct {
 	// Template is the ID of the template that sessions are copies of.
 	Template        string
 	CPUs, MemoryMiB int
-	// Max is how many phones may run at once. 0 derives it from the memory
-	// of this Mac.
+	// Max is how many phones may run at once. 0 derives it from this Mac.
 	Max         int
 	BootTimeout time.Duration
 }
@@ -62,7 +59,7 @@ type Provider struct {
 	phones map[string]*phone
 	swept  bool
 	// boots limits how many phones boot at once. A booting phone keeps all
-	// of its processors busy, and many of them only slow each other down.
+	// of its processors busy, and half of the Mac's are for its user.
 	boots chan struct{}
 }
 
@@ -78,7 +75,7 @@ func New(cfg Config) *Provider {
 	cfg.CPUs = cmp.Or(cfg.CPUs, defaultCPUs)
 	cfg.MemoryMiB = cmp.Or(cfg.MemoryMiB, defaultMemoryMiB)
 	cfg.BootTimeout = cmp.Or(cfg.BootTimeout, defaultBootTimeout)
-	return &Provider{Config: cfg, phones: map[string]*phone{}, boots: make(chan struct{}, max(1, runtime.NumCPU()/cfg.CPUs))}
+	return &Provider{Config: cfg, phones: map[string]*phone{}, boots: make(chan struct{}, max(1, runtime.NumCPU()/2/cfg.CPUs))}
 }
 
 func (*Provider) Name() string                   { return Name }
@@ -145,11 +142,13 @@ func (r *Provider) Limit() int {
 	if r.Max > 0 {
 		return r.Max
 	}
-	total := hostMemory()
-	if total == 0 {
-		return 2
-	}
-	return max(1, (int(total>>20)-hostMemoryMiB)/r.MemoryMiB)
+	return r.room(hostMemory(), runtime.NumCPU())
+}
+
+// room is how many phones leave a Mac usable for whoever sits at it: they get
+// half of its memory, and no more processors than it has.
+func (r *Provider) room(memory uint64, cpus int) int {
+	return max(1, min(int(memory>>21)/r.MemoryMiB, cpus/r.CPUs))
 }
 
 // Run runs a command of vphone-cli that ends by itself.
@@ -237,7 +236,7 @@ func (r *Provider) Create(ctx context.Context, s providers.InstanceSpec) (*provi
 	}
 	if n, limit := len(r.phones), r.Limit(); n >= limit {
 		r.mu.Unlock()
-		return nil, providers.Busy(fmt.Sprintf("%d virtual iPhones are running, as many as the memory of this Mac allows with %d MiB each. End one with clivm down, or set CLIVM_VPHONE_MAX or CLIVM_VPHONE_MEMORY_MIB before clivmd starts", n, r.MemoryMiB))
+		return nil, providers.Busy(fmt.Sprintf("%d virtual iPhones are running, which is the limit on this Mac. End one with clivm down, or set CLIVM_VPHONE_MAX before clivmd starts if nobody else needs the Mac", n))
 	}
 	first := !r.swept
 	r.swept = true

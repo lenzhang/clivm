@@ -327,3 +327,23 @@ func TestBuildTemplate(t *testing.T) {
 		t.Error("left behind", left)
 	}
 }
+
+func TestRoom(t *testing.T) {
+	for _, c := range []struct {
+		cfg    Config
+		gib    uint64
+		cpus   int
+		phones int
+	}{
+		{Config{}, 64, 18, 4},
+		{Config{CPUs: 2}, 64, 18, 5},
+		{Config{}, 16, 8, 1},
+		{Config{}, 128, 16, 4},
+		{Config{MemoryMiB: 4096}, 24, 12, 3},
+		{Config{}, 0, 18, 1},
+	} {
+		if got := New(c.cfg).room(c.gib<<30, c.cpus); got != c.phones {
+			t.Errorf("%+v with %d GiB and %d processors: %d phones, want %d", c.cfg, c.gib, c.cpus, got, c.phones)
+		}
+	}
+}
