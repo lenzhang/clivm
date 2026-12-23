@@ -203,6 +203,9 @@ func (d *Daemon) Up(parent context.Context, req p.UpRequest) (p.SessionInfo, err
 		if req.Provider != "" && req.Provider != provider.Name() {
 			continue
 		}
+		if o, ok := inner(provider).(providers.OptIn); ok && req.Provider == "" && o.OptIn() {
+			continue
+		}
 		targets := provider.SupportedTargets()
 		// Try the next provider for the target rather than fail in Start.
 		if a, ok := provider.(providers.Availability); ok {
@@ -327,13 +330,21 @@ func (d *Daemon) fastStart(ctx context.Context, name string, provider providers.
 // snapshotFitter returns nil when a snapshot is compared with the provider's
 // template directory instead.
 func snapshotFitter(provider providers.RuntimeProvider) providers.SnapshotFitter {
-	if w, ok := provider.(interface {
-		Unwrap() providers.RuntimeProvider
-	}); ok {
-		provider = w.Unwrap()
-	}
-	fitter, _ := provider.(providers.SnapshotFitter)
+	fitter, _ := inner(provider).(providers.SnapshotFitter)
 	return fitter
+}
+
+// inner returns the provider in a wrapper that does not forward every
+// optional interface.
+func inner(provider providers.RuntimeProvider) providers.RuntimeProvider {
+	if w, ok := provider.(unwrapper); ok {
+		return w.Unwrap()
+	}
+	return provider
+}
+
+type unwrapper interface {
+	Unwrap() providers.RuntimeProvider
 }
 
 func templateDir(provider providers.RuntimeProvider) string {

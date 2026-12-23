@@ -89,6 +89,13 @@ type Availability interface {
 	Available() error
 }
 
+// OptIn is optional. A provider that stands in for only a part of its target,
+// such as one that runs an app without its system, is used only by requests
+// that name it.
+type OptIn interface {
+	OptIn() bool
+}
+
 // DisplayCapturer is optional. It reads the virtual display from the
 // hypervisor, such as a QEMU screendump, without involving the guest. It
 // returns PNG data and the frame size.

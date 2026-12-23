@@ -159,3 +159,31 @@ func TestFastStartFitter(t *testing.T) {
 		t.Fatal(s, rt.checkpoint)
 	}
 }
+
+type optInRuntime struct{ *templateRuntime }
+
+func (*optInRuntime) OptIn() bool { return true }
+
+type wrapped struct{ providers.RuntimeProvider }
+
+func (w wrapped) Unwrap() providers.RuntimeProvider { return w.RuntimeProvider }
+
+// Only a request that names such a provider gets it, also when no other one
+// serves the target.
+func TestOptIn(t *testing.T) {
+	rt := &optInRuntime{&templateRuntime{runtimeStub: &runtimeStub{report: providers.BarrierReport{ChannelOK: true, NetworkResetOK: true, GraphicsCanaryOK: true}}}}
+	reg := Registry{Share: &shareStub{}}
+	reg.Register(func() providers.RuntimeProvider { return wrapped{rt} }, func(context.Context, *providers.InstanceHandle) (adapters.DeviceAdapter, error) {
+		return &devStub{}, nil
+	}, nil)
+	d := New(reg)
+	defer d.Close()
+	for _, req := range []p.UpRequest{{Target: p.TargetIOS}, {}} {
+		if s, err := d.Up(t.Context(), req); err == nil {
+			t.Fatal(s)
+		}
+	}
+	if s, err := d.Up(t.Context(), p.UpRequest{Target: p.TargetIOS, Provider: rt.Name()}); err != nil || s.Provider != rt.Name() {
+		t.Fatal(s, err)
+	}
+}
