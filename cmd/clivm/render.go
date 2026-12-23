@@ -12,6 +12,7 @@ import (
 	"clivm/internal/format"
 	"clivm/internal/onboard"
 	p "clivm/internal/protocol"
+	"clivm/internal/share"
 	"clivm/internal/template"
 	"clivm/internal/upgrade"
 )
@@ -119,6 +120,8 @@ func render(v any, asJSON bool) (string, error) {
 		lines = append(lines, fmt.Sprintf("SHARE %s expires=%s", x.Mode, x.ExpiresAt.Format("2006-01-02T15:04:05Z07:00")), x.LANURL)
 		if x.RelayShareURL != "" {
 			lines = append(lines, x.RelayShareURL)
+		} else if share.Loopback(x.LANURL) {
+			lines = append(lines, "NOTE only this computer can open the link. clivm share --lan opens it to the local network, --relay to other networks")
 		}
 	case map[string]string:
 		return x["preview_url"], nil

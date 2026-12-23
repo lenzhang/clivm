@@ -107,7 +107,7 @@ clivm net clear
 clivm net throttle normal
 ```
 
-**Capture a bug.** Run `clivm share --mode interactive --ttl 15m` and open the link. The listener defaults to loopback. For another device, [configure a LAN listener or relay](https://lenzhang.github.io/clivm/docs.html#publish). Use test data because the export can include typed text. After the tester takes over, reproduces the issue and releases control, export the steps before stopping the share.
+**Capture a bug.** Run `clivm share --mode interactive --ttl 15m` and open the link. Only this computer can open it. For a phone or a teammate on the same network, add `--lan`, also in a session that already runs. The port closes when the share stops. For other networks, use a [relay](https://lenzhang.github.io/clivm/docs.html#publish). Use test data because the export can include typed text. After the tester takes over, reproduces the issue and releases control, export the steps before stopping the share.
 
 ```sh
 clivm share --export-repro repro.yaml

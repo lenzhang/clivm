@@ -101,11 +101,11 @@
 ### 4.1 极简分享链路（局域网直连 + 轻量无状态穿透 Relay）
 ```bash
 # 生成可交互分享链接（默认有效期 2 小时，最多允许 2 人同时在线）
-$ clivm share s1 --mode interactive --ttl 2h
-LAN URL:    http://192.0.2.42:7331/s/k9x2m?t=eyJ...
+$ clivm share s1 --mode interactive --ttl 2h --lan --relay https://share.example.org
+LAN URL:    http://192.0.2.42:7332/s/k9x2m?t=eyJ...
 Share URL:  https://share.example.org/s/k9x2m?t=eyJ...  (via clivm-relay)
 ```
-1. **办公网/VPN 同网段**：直接走开发机 `clivmd` 内置 HTTP/WebSocket 端口，点开即连，零中转延迟。
+1. **办公网/VPN 同网段**：直接走开发机 `clivmd` 内置 HTTP/WebSocket 端口，点开即连，零中转延迟。默认链接只在本机可用；`--lan` 让 `share.Manager` 在分享期间监听本机的一个局域网 IPv4 地址（不监听 `0.0.0.0`），该端口只提供以 `--lan` 开放的 `/s/*`，最后一个这样的分享结束即关闭，因此无需重启 `clivmd` 或重建会话。地址优先取默认路由所在网卡，跳过 VPN 隧道和虚拟机网桥。
 2. **跨网段 / 居家办公 / NAT 穿透**：团队只需在任意一台内网或云端小机器部署一个 **200 行 Go 代码的无状态反向隧道 `clivm-relay`**（也可直接复用 `Tailscale` / `Cloudflare Tunnel`）。开发机执行 `clivm share` 时主动向 `clivm-relay` 建一条加密 WebSocket/YAMUX 反向多路复用连接，不落盘任何业务数据，关闭分享连接即断。
 3. **按需推流（0 观众 = 0 开销）**：只有当外部浏览器真正打开分享链接时，开发机才启动针对该虚拟机后台帧缓冲的自适应编码（见 4.3）；所有人关掉网页后立刻停流。
 

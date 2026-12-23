@@ -227,7 +227,7 @@ func (s *session) startShare(ctx context.Context, req p.ShareRequest) (*p.ShareL
 	if err = s.stopShare(ctx); err != nil {
 		return nil, err
 	}
-	cfg := p.ShareConfig{SessionID: s.info.Identity.SessionID, TTL: min(duration, time.Until(s.info.ExpiresAt)), Mode: req.Mode, MaxViewers: req.MaxViewers, RelayURL: req.RelayURL}
+	cfg := p.ShareConfig{SessionID: s.info.Identity.SessionID, TTL: min(duration, time.Until(s.info.ExpiresAt)), Mode: req.Mode, MaxViewers: req.MaxViewers, RelayURL: req.RelayURL, LAN: req.LAN, LANPort: req.LANPort}
 	view := &sharedDevice{DeviceAdapter: s.device, session: s, cfg: cfg, epoch: s.info.Identity.Epoch, deadline: time.Now().Add(cfg.TTL)}
 	view.ctx, view.revoke = context.WithCancel(s.ctx)
 	s.stream = view

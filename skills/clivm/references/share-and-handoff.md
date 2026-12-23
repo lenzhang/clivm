@@ -2,6 +2,12 @@
 
 1. Confirm sharing is authorized and use a disposable guest with test data.
    Use `clivm share --mode interactive --ttl 15m` for a hands-on walkthrough.
+   The link opens on this computer only. If the viewer uses a phone or another
+   computer on the same trusted network, add `--lan`: it works in a running
+   session, needs no restart of clivmd, and the port closes with
+   `clivm share --stop`. A new `clivm share` replaces the link of the session.
+   Use `--relay URL` for viewers on other networks. Ask the user before you open
+   a share to a network. The LAN link is plain HTTP.
    Keep the entire link private. Anyone with the interactive link can download
    recorded inputs, including typed text. Avoid passwords and personal data.
 2. The viewer chooses **Take Over**. During `HUMAN_CONTROL -> RESYNC_UI`,

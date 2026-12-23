@@ -107,7 +107,7 @@ clivm net clear
 clivm net throttle normal
 ```
 
-**记录问题现场。** 执行 `clivm share --mode interactive --ttl 15m`，在浏览器中打开链接。服务默认仅监听本机回环地址，跨设备访问需[配置局域网监听或中继](https://lenzhang.github.io/clivm/docs.html#publish)。导出文件可能包含输入的文本，请使用测试数据。等同事接管、复现问题并交还控制权后，先导出操作步骤，再结束分享。
+**记录问题现场。** 执行 `clivm share --mode interactive --ttl 15m`，在浏览器中打开链接。链接默认只能在本机打开。同一局域网内的手机或同事要访问，加上 `--lan` 即可，已在运行的会话也能用，停止分享后端口随即关闭。跨网络访问请使用[中继](https://lenzhang.github.io/clivm/docs.html#publish)。导出文件可能包含输入的文本，请使用测试数据。等同事接管、复现问题并交还控制权后，先导出操作步骤，再结束分享。
 
 ```sh
 clivm share --export-repro repro.yaml

@@ -324,7 +324,9 @@ clivm ui</code></pre>
     </section>
     <section id="publish">
       <h2 data-en="Deploy the relay and publish the site">部署中继和发布网站</h2>
-      <p data-en="On a trusted LAN, start clivmd with --share-listen set to an interface and port your teammate can reach, then create the session. Expose only the sharing port and keep the control socket local.">在同一局域网内共享会话，需先启动 clivmd 并通过 --share-listen 指定团队成员可访问的本机网卡地址和端口，再创建会话。仅开放分享端口，控制用的 Unix 套接字保留在本机。</p>
+      <p data-en="On a trusted LAN, add --lan. It works in a session that already runs and opens a port at this computer’s LAN address that serves only this share and closes when the share stops.">在可信局域网内分享时加上 --lan。已在运行的会话可以直接使用，无需重启。CLIVM 会在本机的局域网地址上开放一个端口，仅提供这次分享，停止分享后随即关闭。</p>
+      <pre><code>clivm share --mode interactive --ttl 15m --lan</code></pre>
+      <p data-en="The port is 7332, or a free one if that is taken. Set another with --lan-port, and name the address with --lan=IP if the computer has several. The link uses unencrypted HTTP, so anyone on the network who gets it can open it. Browsers decode H.264 in a page only over HTTPS or on localhost, so a LAN link gets JPEG pictures and needs more bandwidth. A relay with TLS avoids both.">端口默认为 7332，被占用时自动选用空闲端口，也可用 --lan-port 指定。本机有多个地址时，用 --lan=IP 指定其中一个。链接使用未加密的 HTTP，同一网络内拿到链接的人都能打开。浏览器仅允许 HTTPS 或 localhost 页面解码 H.264，因此局域网链接传输 JPEG 画面，占用带宽更高。使用带 TLS 的中继可避免这两点。</p>
       <p data-en="If the two devices can’t connect directly, run clivm-relay on a server both can reach. Substitute the paths to its TLS certificate chain and private key.">若两台设备无法直连，请在双方均可访问的服务器上运行 clivm-relay。将示例文件名替换为服务器的 TLS 证书链和私钥路径。</p>
       <pre><code>clivm-relay --listen :7332 --cert fullchain.pem --key privkey.pem</code></pre>
       <p data-en="If an HTTP/1.1 reverse proxy sits in front of the relay, forward connection upgrades and disable buffering for SSE so frames arrive promptly. Back on the development Mac, replace the example URL with your relay address.">若中继前部署了 HTTP/1.1 反向代理，请转发连接升级请求并关闭 SSE 缓冲，避免浏览器画面更新延迟。在开发机上，将以下示例地址替换为团队的中继地址后再运行分享命令。</p>
