@@ -382,6 +382,13 @@ func (r *SimctlProvider) SaveSnapshot(ctx context.Context, id, dir string, opts 
 		return out, errors.New("unknown simulator")
 	}
 	s.Baguette.Close()
+	// simctl only finds the app of a Simulator that runs.
+	var app, data string
+	if s.AppID != "" {
+		app, _ = r.container(ctx, s.UDID, s.AppID, "app")
+		data, _ = r.container(ctx, s.UDID, s.AppID, "data")
+	}
+	group, _ := s.ProcessGroup(ctx, s.AppID)
 	if _, err = r.Run.Simctl(ctx, "shutdown", s.UDID); err != nil {
 		return out, err
 	}
@@ -390,6 +397,12 @@ func (r *SimctlProvider) SaveSnapshot(ctx context.Context, id, dir string, opts 
 			resume, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
 			_, e := r.Run.Simctl(resume, "boot", s.UDID)
+			if e == nil && group != nil && group.Members[0].Running {
+				// The session goes on as it was, except that the app starts anew.
+				if _, e = r.Run.Simctl(resume, "bootstatus", s.UDID); e == nil {
+					_, e = s.LaunchApp(resume, s.AppID)
+				}
+			}
 			err = errors.Join(err, e)
 		}()
 	}
@@ -399,24 +412,22 @@ func (r *SimctlProvider) SaveSnapshot(ctx context.Context, id, dir string, opts 
 	}
 	meta := iosSnapshot{SnapshotUDID: uid, AppID: s.AppID}
 	out = providers.SnapshotArtifact{Provider: r.Name(), Target: p.TargetIOS, Metadata: map[string]string{"snapshot_udid": uid}}
-	if s.AppID != "" {
-		driver := storage.NewDriver()
-		if path, e := r.container(ctx, uid, s.AppID, "app"); e == nil {
-			rel := filepath.Join("ios_app", filepath.Base(path))
-			if err = os.Mkdir(filepath.Join(dir, "ios_app"), 0700); err != nil {
-				return out, err
-			}
-			if _, err = driver.CloneDir(ctx, path, filepath.Join(dir, rel)); err != nil {
-				return out, err
-			}
-			meta.AppBundleRel = rel
+	driver := storage.NewDriver()
+	if app != "" {
+		rel := filepath.Join("ios_app", filepath.Base(app))
+		if err = os.Mkdir(filepath.Join(dir, "ios_app"), 0700); err != nil {
+			return out, err
 		}
-		if path, e := r.container(ctx, uid, s.AppID, "data"); e == nil {
-			if _, err = driver.CloneDir(ctx, path, filepath.Join(dir, "ios_data")); err != nil {
-				return out, err
-			}
-			out.Portable = meta.AppBundleRel != ""
+		if _, err = driver.CloneDir(ctx, app, filepath.Join(dir, rel)); err != nil {
+			return out, err
 		}
+		meta.AppBundleRel = rel
+	}
+	if data != "" {
+		if _, err = driver.CloneDir(ctx, data, filepath.Join(dir, "ios_data")); err != nil {
+			return out, err
+		}
+		out.Portable = app != ""
 	}
 	b, err := json.Marshal(meta)
 	if err != nil {

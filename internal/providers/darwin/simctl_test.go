@@ -2,6 +2,7 @@ package darwin
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -127,6 +128,7 @@ func TestSimulatorSnapshotFallback(t *testing.T) {
 	}
 	r := NewSimctlProvider("template")
 	var calls []string
+	on := map[string]bool{}
 	r.Run = func(ctx context.Context, bin string, args ...string) ([]byte, error) {
 		calls = append(calls, strings.Join(args[1:], " "))
 		switch args[1] {
@@ -138,17 +140,28 @@ func TestSimulatorSnapshotFallback(t *testing.T) {
 				return nil, os.ErrNotExist
 			}
 			return []byte(strings.TrimPrefix(args[3], "clivm-")), nil
+		case "boot":
+			on[args[2]] = true
+		case "shutdown":
+			on[args[2]] = false
 		case "list":
 			list, _ := mockDevice(t, args[4])
 			return list, nil
 		case "get_app_container":
+			if !on[args[2]] {
+				return nil, errors.New("connection interrupted") // as simctl does
+			}
 			if args[4] == "app" {
 				return []byte(app), nil
 			}
-			if args[2] == "saved" {
+			if args[2] == "source" {
 				return []byte(src), nil
 			}
 			return []byte(dst), nil
+		case "launch":
+			return []byte("demo: 7"), nil
+		case "spawn":
+			return []byte("7\t0\tUIKitApplication:demo[1]\n"), nil
 		case "io":
 			return mockScreenshot(args[len(args)-1], 4)
 		}
@@ -165,9 +178,14 @@ func TestSimulatorSnapshotFallback(t *testing.T) {
 	if _, err := r.VerifyRestoreBarrier(ctx, "source"); err != nil {
 		t.Fatal(err)
 	}
-	spec.CheckpointPath = t.TempDir()
-	if _, err := r.SaveSnapshot(ctx, "source", spec.CheckpointPath, providers.SnapshotSaveOptions{Name: "v1"}); err != nil {
+	if s, err := r.Adapter("source"); err != nil {
 		t.Fatal(err)
+	} else if _, err = s.LaunchApp(ctx, "demo"); err != nil {
+		t.Fatal(err)
+	}
+	spec.CheckpointPath = t.TempDir()
+	if saved, err := r.SaveSnapshot(ctx, "source", spec.CheckpointPath, providers.SnapshotSaveOptions{Name: "v1"}); err != nil || !saved.Portable {
+		t.Fatal(saved, err)
 	}
 	spec.InstanceID = "fork"
 	if _, err := r.Create(ctx, spec); err != nil {
@@ -181,7 +199,8 @@ func TestSimulatorSnapshotFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := strings.Join(calls, ",")
-	if !strings.Contains(log, "shutdown source,clone source clivm-snap-v1-source") || !strings.Contains(log, "boot source,clone saved clivm-fork,clone template clivm-fork") || !strings.Contains(log, "bootstatus fork -b,list devices --json fork,install fork ") {
+	if !strings.Contains(log, "shutdown source,clone source clivm-snap-v1-source,boot source,bootstatus source,launch source demo,clone saved clivm-fork,clone template clivm-fork") ||
+		!strings.Contains(log, "bootstatus fork -b,list devices --json fork,install fork ") || !strings.Contains(log, "ios_app/Demo.app,get_app_container fork demo data") {
 		t.Fatal(log)
 	}
 	b, err := os.ReadFile(filepath.Join(dst, "state"))
