@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -319,7 +320,23 @@ func (s *Simulator) StateRoots(ctx context.Context, app string) ([]adapters.Stat
 	if err != nil {
 		return nil, err
 	}
-	return []adapters.StateRootInfo{{Alias: "@sandbox", Status: p.CapAvailable, Access: "ro", RealPath: strings.TrimSpace(string(out))}}, nil
+	path := strings.TrimSpace(string(out))
+	if err := OwnContainer(s.UDID, path); err != nil {
+		return nil, err
+	}
+	return []adapters.StateRootInfo{{Alias: "@sandbox", Status: p.CapAvailable, Access: "ro", RealPath: path}}, nil
+}
+
+var simulatorDir = regexp.MustCompile(`/CoreSimulator/Devices/([0-9A-Fa-f-]{36})/`)
+
+// OwnContainer refuses a path inside another Simulator, which simctl reports
+// for a clone whose apps are still registered at the source. Resetting or
+// reading it would hit the wrong session.
+func OwnContainer(udid, path string) error {
+	if m := simulatorDir.FindStringSubmatch(path); m != nil && !strings.EqualFold(m[1], udid) {
+		return fmt.Errorf("the app of Simulator %s is registered in Simulator %s: deploy the app again", udid, m[1])
+	}
+	return nil
 }
 
 func (s *Simulator) ProcessGroup(ctx context.Context, app string) (*p.ProcessGroupStatus, error) {

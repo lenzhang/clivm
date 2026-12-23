@@ -3,6 +3,7 @@ package darwin
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -32,8 +33,29 @@ func mockScreenshot(outPath string, size int) ([]byte, error) {
 	return nil, os.WriteFile(outPath, b.Bytes(), 0600)
 }
 
+// mockDevice answers "simctl list devices --json UDID" for a device in a
+// directory of its own, with app registrations that came from its source.
+func mockDevice(t *testing.T, udid string) (list []byte, lsd string) {
+	data := filepath.Join(t.TempDir(), udid, "data")
+	lsd = filepath.Join(data, "var/db/lsd")
+	if err := os.MkdirAll(lsd, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"com.apple.LaunchServices-1-v2.csstore", "SystemDataOnly-com.apple.LaunchServices-1-v2.csstore"} {
+		if err := os.WriteFile(filepath.Join(lsd, name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, err := json.Marshal(map[string]any{"devices": map[string]any{"iOS": []any{map[string]string{"udid": udid, "dataPath": data}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return list, lsd
+}
+
 func TestSimulator(t *testing.T) {
 	r := NewSimctlProvider("template")
+	list, lsd := mockDevice(t, "clone-id")
 	var calls []string
 	var outPath string
 	r.Run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
@@ -41,6 +63,8 @@ func TestSimulator(t *testing.T) {
 		switch args[1] {
 		case "clone":
 			return []byte("clone-id\n"), nil
+		case "list":
+			return list, nil
 		case "io":
 			outPath = args[len(args)-1]
 			return mockScreenshot(outPath, 8)
@@ -51,6 +75,10 @@ func TestSimulator(t *testing.T) {
 	if _, err := r.Create(ctx, providers.InstanceSpec{InstanceID: "test"}); err != nil {
 		t.Fatal(err)
 	}
+	// The clone registers its own apps, not those of the template.
+	if left, err := os.ReadDir(lsd); err != nil || len(left) != 1 || !strings.HasPrefix(left[0].Name(), "SystemDataOnly") {
+		t.Fatal(left, err)
+	}
 	if err := r.Start(ctx, "test"); err != nil {
 		t.Fatal(err)
 	}
@@ -60,8 +88,35 @@ func TestSimulator(t *testing.T) {
 	if err := r.Destroy(ctx, "test"); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(calls, []string{"xcrun simctl clone template clivm-test", "xcrun simctl boot clone-id", "xcrun simctl bootstatus clone-id", "xcrun simctl io clone-id screenshot --type=png " + outPath, "xcrun simctl delete clone-id"}) {
+	if !reflect.DeepEqual(calls, []string{"xcrun simctl clone template clivm-test", "xcrun simctl list devices --json clone-id", "xcrun simctl boot clone-id", "xcrun simctl bootstatus clone-id", "xcrun simctl io clone-id screenshot --type=png " + outPath, "xcrun simctl delete clone-id"}) {
 		t.Fatal(calls)
+	}
+}
+
+func TestCloneThatCannotBeRepaired(t *testing.T) {
+	foreign, lsd := mockDevice(t, "other")
+	for _, list := range []string{"", `{"devices":{}}`, strings.Replace(string(foreign), `"udid":"other"`, `"udid":"copy"`, 1)} {
+		var calls []string
+		r := NewSimctlProvider("template")
+		r.Run = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			calls = append(calls, strings.Join(args[1:], " "))
+			switch args[1] {
+			case "clone":
+				return []byte("copy"), nil
+			case "list":
+				return []byte(list), nil
+			}
+			return nil, nil
+		}
+		if _, err := r.Create(t.Context(), providers.InstanceSpec{InstanceID: "test"}); err == nil {
+			t.Fatal("used a clone that runs the template's apps")
+		}
+		if calls[len(calls)-1] != "delete copy" {
+			t.Fatal(calls)
+		}
+	}
+	if left, err := os.ReadDir(lsd); err != nil || len(left) != 2 {
+		t.Fatal("changed another simulator", left, err)
 	}
 }
 

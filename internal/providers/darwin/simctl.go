@@ -69,7 +69,7 @@ func (r *SimctlProvider) Create(ctx context.Context, s providers.InstanceSpec) (
 			return nil, err
 		}
 	}
-	var out []byte
+	var udid string
 	var err error
 	var pending *iosSnapshot
 	if s.CheckpointPath != "" {
@@ -85,12 +85,9 @@ func (r *SimctlProvider) Create(ctx context.Context, s providers.InstanceSpec) (
 			device.AppID = meta.AppID
 		}
 		if meta.SnapshotUDID != "" {
-			out, err = r.Run.Simctl(ctx, "clone", meta.SnapshotUDID, "clivm-"+s.InstanceID)
-			if err != nil {
-				out = nil
-			}
+			udid, _ = r.clone(ctx, meta.SnapshotUDID, "clivm-"+s.InstanceID)
 		}
-		if len(out) == 0 {
+		if udid == "" {
 			if meta.AppBundleRel != "" && !filepath.IsLocal(meta.AppBundleRel) {
 				return nil, errors.New("invalid app bundle path")
 			}
@@ -98,15 +95,10 @@ func (r *SimctlProvider) Create(ctx context.Context, s providers.InstanceSpec) (
 			pending = &meta
 		}
 	}
-	if len(out) == 0 {
-		out, err = r.Run.Simctl(ctx, "clone", r.TemplateUDID, "clivm-"+s.InstanceID)
-	}
-	if err != nil {
-		return nil, err
-	}
-	udid := strings.TrimSpace(string(out))
-	if udid == "" || strings.ContainsAny(udid, " \n\t") || udid == r.TemplateUDID {
-		return nil, fmt.Errorf("invalid cloned UDID %q", udid)
+	if udid == "" {
+		if udid, err = r.clone(ctx, r.TemplateUDID, "clivm-"+s.InstanceID); err != nil {
+			return nil, err
+		}
 	}
 	if r.devices == nil {
 		r.devices = make(map[string]*simctlDevice)
@@ -114,6 +106,60 @@ func (r *SimctlProvider) Create(ctx context.Context, s providers.InstanceSpec) (
 	device.UDID = udid
 	r.devices[s.InstanceID] = &simctlDevice{Simulator: device, pending: pending}
 	return &providers.InstanceHandle{InstanceID: s.InstanceID, ProviderName: r.Name(), Target: p.TargetIOS, Execution: r.ExecutionKind(), ControlEndpoint: udid, WorkDir: s.WorkDir}, nil
+}
+
+// clone copies a Simulator that is shut down.
+//
+// The copy still has its apps registered at their paths in the source, seen
+// with Xcode 27.3. It would run the source's app and write into the source's
+// data, or not start the app if the source is gone. Without the registration
+// database the first boot registers the apps where they are, in the same time.
+func (r *SimctlProvider) clone(ctx context.Context, src, name string) (udid string, err error) {
+	out, err := r.Run.Simctl(ctx, "clone", src, name)
+	if err != nil {
+		return "", err
+	}
+	udid = strings.TrimSpace(string(out))
+	if udid == "" || strings.ContainsAny(udid, " \n\t") || udid == src || udid == r.TemplateUDID {
+		return "", fmt.Errorf("invalid cloned UDID %q", udid)
+	}
+	defer func() {
+		if err != nil {
+			drop, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer cancel()
+			r.Run.Simctl(drop, "delete", udid)
+			udid = ""
+		}
+	}()
+	out, err = r.Run.Simctl(ctx, "list", "devices", "--json", udid)
+	if err != nil {
+		return udid, err
+	}
+	var list struct {
+		Devices map[string][]struct{ UDID, DataPath string }
+	}
+	if err = json.Unmarshal(out, &list); err != nil {
+		return udid, fmt.Errorf("simctl list: %w", err)
+	}
+	for _, devices := range list.Devices {
+		for _, d := range devices {
+			// Only ever delete inside the new device.
+			if d.UDID != udid || !filepath.IsAbs(d.DataPath) || filepath.Base(filepath.Dir(d.DataPath)) != udid {
+				continue
+			}
+			stale, err := filepath.Glob(filepath.Join(d.DataPath, "var/db/lsd/com.apple.LaunchServices-*.csstore"))
+			if err != nil {
+				return udid, err
+			}
+			for _, path := range stale {
+				if err := os.Remove(path); err != nil {
+					return udid, fmt.Errorf("app registration of the cloned simulator: %w", err)
+				}
+			}
+			return udid, nil
+		}
+	}
+	return udid, fmt.Errorf("simctl does not list the cloned simulator %s", udid)
 }
 
 func (r *SimctlProvider) Adapter(id string) (*apple.Simulator, error) {
@@ -302,6 +348,9 @@ func (r *SimctlProvider) container(ctx context.Context, udid, app, kind string) 
 	if !filepath.IsAbs(path) || path == "/" {
 		return "", errors.New("invalid simulator container path")
 	}
+	if err := apple.OwnContainer(udid, path); err != nil {
+		return "", err
+	}
 	if st, err := os.Lstat(path); err != nil || !st.IsDir() {
 		return "", errors.New("missing simulator container")
 	}
@@ -326,13 +375,9 @@ func (r *SimctlProvider) SaveSnapshot(ctx context.Context, id, dir string, opts 
 			err = errors.Join(err, e)
 		}()
 	}
-	b, err := r.Run.Simctl(ctx, "clone", s.UDID, "clivm-snap-"+opts.Name+"-"+id)
+	uid, err := r.clone(ctx, s.UDID, "clivm-snap-"+opts.Name+"-"+id)
 	if err != nil {
 		return out, err
-	}
-	uid := strings.TrimSpace(string(b))
-	if uid == "" || uid == s.UDID || uid == r.TemplateUDID || strings.ContainsAny(uid, " \n\t") {
-		return out, errors.New("invalid snapshot UDID")
 	}
 	meta := iosSnapshot{SnapshotUDID: uid, AppID: s.AppID}
 	out = providers.SnapshotArtifact{Provider: r.Name(), Target: p.TargetIOS, Metadata: map[string]string{"snapshot_udid": uid}}
@@ -355,7 +400,7 @@ func (r *SimctlProvider) SaveSnapshot(ctx context.Context, id, dir string, opts 
 			out.Portable = meta.AppBundleRel != ""
 		}
 	}
-	b, err = json.Marshal(meta)
+	b, err := json.Marshal(meta)
 	if err != nil {
 		return out, err
 	}

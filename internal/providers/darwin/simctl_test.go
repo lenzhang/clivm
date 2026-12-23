@@ -50,6 +50,9 @@ func TestAppSimulator(t *testing.T) {
 		switch args[1] {
 		case "clone":
 			return []byte("device"), nil
+		case "list":
+			list, _ := mockDevice(t, args[4])
+			return list, nil
 		case "get_app_container":
 			return []byte(dir), nil
 		case "launch":
@@ -87,8 +90,8 @@ func TestAppSimulator(t *testing.T) {
 	if b, err := r.VerifyRestoreBarrier(ctx, "one"); err != nil || !b.ChannelOK || polls.Load() != 2 {
 		t.Fatal(b, err)
 	}
-	if len(calls) != 6 || strings.Join(calls[:5], ",") != "clone template clivm-one,terminate device app,get_app_container device app data,launch device app,bootstatus device -b" ||
-		!strings.HasPrefix(calls[5], "io device screenshot --type=png ") {
+	if len(calls) != 7 || strings.Join(calls[:6], ",") != "clone template clivm-one,list devices --json device,terminate device app,get_app_container device app data,launch device app,bootstatus device -b" ||
+		!strings.HasPrefix(calls[6], "io device screenshot --type=png ") {
 		t.Fatal(calls)
 	}
 	// The graphics canary already derived the scale for later frames.
@@ -135,6 +138,9 @@ func TestSimulatorSnapshotFallback(t *testing.T) {
 				return nil, os.ErrNotExist
 			}
 			return []byte(strings.TrimPrefix(args[3], "clivm-")), nil
+		case "list":
+			list, _ := mockDevice(t, args[4])
+			return list, nil
 		case "get_app_container":
 			if args[4] == "app" {
 				return []byte(app), nil
@@ -175,7 +181,7 @@ func TestSimulatorSnapshotFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := strings.Join(calls, ",")
-	if !strings.Contains(log, "shutdown source,clone source clivm-snap-v1-source") || !strings.Contains(log, "boot source,clone saved clivm-fork,clone template clivm-fork") || !strings.Contains(log, "bootstatus fork -b,install fork ") {
+	if !strings.Contains(log, "shutdown source,clone source clivm-snap-v1-source,list devices --json saved") || !strings.Contains(log, "boot source,clone saved clivm-fork,clone template clivm-fork") || !strings.Contains(log, "bootstatus fork -b,install fork ") {
 		t.Fatal(log)
 	}
 	b, err := os.ReadFile(filepath.Join(dst, "state"))
