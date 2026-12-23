@@ -13,10 +13,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
 	"clivm/internal/evidence"
+	p "clivm/internal/protocol"
 )
 
 const crashWindow = 5 * time.Minute
@@ -25,6 +27,45 @@ type crashReport struct {
 	key     [32]byte
 	at      time.Time
 	summary string
+}
+
+// crashHistory tells new reports from those that were seen before.
+type crashHistory struct {
+	mu   sync.Mutex
+	seq  uint64
+	seen map[[32]byte]time.Time
+}
+
+// events deduplicates reports and advances the cursor. The executor retains
+// event history; only fingerprints for the overlapping report and log windows
+// are kept, including across epoch changes.
+func (h *crashHistory) events(reports []crashReport, epoch, since uint64) ([]p.ObservedEvent, uint64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now := time.Now()
+	for key, expires := range h.seen {
+		if now.After(expires) {
+			delete(h.seen, key)
+		}
+	}
+	h.seq = max(h.seq, since)
+	var events []p.ObservedEvent
+	for _, report := range reports {
+		if _, seen := h.seen[report.key]; seen {
+			continue
+		}
+		if h.seen == nil {
+			h.seen = make(map[[32]byte]time.Time)
+		}
+		h.seen[report.key] = now.Add(crashWindow)
+		h.seq++
+		events = append(events, p.ObservedEvent{
+			Seq: h.seq, Epoch: epoch, Timestamp: report.at,
+			Category: "crash", Severity: "error", Attribution: p.AttrDirect,
+			Summary: report.summary,
+		})
+	}
+	return events, h.seq
 }
 
 func (s *Simulator) recentCrashes(ctx context.Context) []crashReport {
@@ -89,6 +130,13 @@ func (s *Simulator) recentCrashes(ctx context.Context) []crashReport {
 }
 
 func ipsSummary(r io.Reader, app string, pid int64) string {
+	summary, _ := readIPS(r, app, pid)
+	return summary
+}
+
+// readIPS returns what a report says about the app or process, and the ID of
+// the process that crashed.
+func readIPS(r io.Reader, app string, pid int64) (string, int64) {
 	var report struct {
 		BundleID    string
 		BundleInfo  struct{ CFBundleIdentifier string }
@@ -105,15 +153,15 @@ func ipsSummary(r io.Reader, app string, pid int64) string {
 	// An IPS file can have a separate one-line JSON metadata object.
 	dec := json.NewDecoder(r)
 	if dec.Decode(&report) != nil {
-		return ""
+		return "", 0
 	}
 	if err := dec.Decode(&report); err != nil && err != io.EOF {
-		return ""
+		return "", 0
 	}
 	matchesApp := app != "" && (report.BundleID == app || report.BundleInfo.CFBundleIdentifier == app)
 	matchesPID := pid > 0 && report.PID == pid
 	if !matchesApp && !matchesPID {
-		return ""
+		return "", 0
 	}
 	ex, term := report.Exception, report.Termination
 	parts := []string{ex.Type, ex.Signal, ex.Subtype, ex.Message, term.Namespace, term.Code.String(), term.Indicator}
@@ -123,7 +171,7 @@ func ipsSummary(r io.Reader, app string, pid int64) string {
 	parts = appendCrashMessages(parts, report.ASI)
 	parts = append(parts, term.Reasons...)
 	parts = append(parts, term.Details...)
-	return strings.Join(parts, " ")
+	return strings.Join(parts, " "), report.PID
 }
 
 // ASI normally groups message arrays by image. Accept individual messages

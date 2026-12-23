@@ -48,7 +48,20 @@ type simLive struct {
 
 	shown *image.RGBA // owned by NextFrame
 
-	down         bool // owned by Input, like lastX and lastY
+	hand hand
+}
+
+// hand turns what a person does in the browser into touches and text.
+type hand struct {
+	scale float64 // pixels per point
+	touch func(ctx context.Context, phase string, x, y float64) error
+	input interface {
+		simInput
+		wheel(ctx context.Context, x, y, dx, dy float64) error
+		paste(ctx context.Context, text string) error
+	}
+
+	down         bool // owned by do, like lastX and lastY
 	lastX, lastY float64
 
 	typing struct {
@@ -70,6 +83,9 @@ func (s *Simulator) OpenLive(ctx context.Context) (adapters.LiveSession, error) 
 	}
 	l := &simLive{screen: size, input: NewBaguette(s.Baguette.Bin, s.UDID), fresh: make(chan struct{}, 1), done: make(chan struct{})}
 	l.input.screen = size
+	l.hand = hand{scale: size.scale(), input: l.input, touch: func(ctx context.Context, phase string, x, y float64) error {
+		return l.input.touch(ctx, map[string]any{"type": "touch1-" + phase, "x": x, "y": y})
+	}}
 	l.cmd = l.input.command("stream", "--format", "mjpeg", "--fps", "60", "--scale", strconv.Itoa(liveDivisor))
 	l.cmd.Stderr = &l.stderr
 	// The process takes settings from stdin. It must stay open.
@@ -174,53 +190,54 @@ func (l *simLive) NextFrame(ctx context.Context) (*adapters.LiveFrame, error) {
 }
 
 func (l *simLive) Input(ctx context.Context, ev p.RemoteInputEvent) error {
+	return l.hand.do(ctx, ev)
+}
+
+func (h *hand) do(ctx context.Context, ev p.RemoteInputEvent) error {
 	if ev.Kind == "text" {
-		return l.text(ev.Text)
+		return h.text(ev.Text)
 	}
 	// Whatever comes after text must also arrive after it.
-	if err := l.typed(ctx); err != nil {
+	if err := h.typed(ctx); err != nil {
 		return err
 	}
-	scale := l.screen.scale()
-	x, y := float64(ev.X)/scale, float64(ev.Y)/scale
-	send := func(phase string, x, y float64) error {
-		return l.input.touch(ctx, map[string]any{"type": "touch1-" + phase, "x": x, "y": y})
-	}
+	x, y := float64(ev.X)/h.scale, float64(ev.Y)/h.scale
+	send := func(phase string, x, y float64) error { return h.touch(ctx, phase, x, y) }
 	switch ev.Kind {
 	case "pointer_down":
-		if l.down {
-			if err := send("up", l.lastX, l.lastY); err != nil {
+		if h.down {
+			if err := send("up", h.lastX, h.lastY); err != nil {
 				return err
 			}
 		}
-		l.down, l.lastX, l.lastY = true, x, y
+		h.down, h.lastX, h.lastY = true, x, y
 		return send("down", x, y)
 	case "pointer_move":
-		if !l.down {
+		if !h.down {
 			return nil
 		}
-		l.lastX, l.lastY = x, y
+		h.lastX, h.lastY = x, y
 		return send("move", x, y)
 	case "pointer_up":
-		if !l.down {
+		if !h.down {
 			return nil
 		}
-		l.down = false
+		h.down = false
 		return send("up", x, y)
 	case "tap":
-		return l.input.tap(ctx, x, y)
+		return h.input.tap(ctx, x, y)
 	case "wheel":
-		return l.input.wheel(ctx, x, y, float64(ev.DeltaX)/scale, float64(ev.DeltaY)/scale)
+		return h.input.wheel(ctx, x, y, float64(ev.DeltaX)/h.scale, float64(ev.DeltaY)/h.scale)
 	case "key":
-		return l.input.key(ctx, ev.Key)
+		return h.input.key(ctx, ev.Key)
 	}
 	return errors.ErrUnsupported
 }
 
 // text collects what a person types while the previous text is still on its
 // way. One paste takes more than half a second, however long the text is.
-func (l *simLive) text(text string) error {
-	t := &l.typing
+func (h *hand) text(text string) error {
+	t := &h.typing
 	t.Lock()
 	defer t.Unlock()
 	if err := t.err; err != nil {
@@ -245,7 +262,7 @@ func (l *simLive) text(text string) error {
 			}
 			t.Unlock()
 			ctx, cancel := context.WithTimeout(context.Background(), baguetteTimeout)
-			err := l.input.paste(ctx, text)
+			err := h.input.paste(ctx, text)
 			cancel()
 			t.Lock()
 			t.err = err
@@ -256,8 +273,8 @@ func (l *simLive) text(text string) error {
 }
 
 // typed waits for the text sent so far.
-func (l *simLive) typed(ctx context.Context) error {
-	t := &l.typing
+func (h *hand) typed(ctx context.Context) error {
+	t := &h.typing
 	t.Lock()
 	busy := t.busy
 	t.Unlock()
@@ -275,13 +292,19 @@ func (l *simLive) typed(ctx context.Context) error {
 	return err
 }
 
+// release ends what is under way.
+func (h *hand) release(ctx context.Context) {
+	h.typed(ctx)
+	if h.down {
+		h.touch(ctx, "up", h.lastX, h.lastY)
+		h.down = false
+	}
+}
+
 func (l *simLive) Close() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	l.typed(ctx)
-	if l.down {
-		l.input.touch(ctx, map[string]any{"type": "touch1-up", "x": l.lastX, "y": l.lastY})
-	}
+	l.hand.release(ctx)
 	l.input.Close()
 	l.stdin.Close()
 	l.cmd.Process.Kill()
