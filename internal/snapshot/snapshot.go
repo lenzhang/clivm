@@ -23,6 +23,7 @@ import (
 	p "clivm/internal/protocol"
 	"clivm/internal/providers"
 	"clivm/internal/providers/qemu"
+	"clivm/internal/providers/vphone"
 	"clivm/internal/storage"
 )
 
@@ -54,10 +55,15 @@ func ValidateName(name string) error {
 	return nil
 }
 
+// deviceKeys has, by provider, the metadata that names the device of a
+// snapshot, which the provider keeps outside the snapshot's directory.
+var deviceKeys = map[string]string{"apple-simctl": "snapshot_udid", vphone.Name: vphone.SnapshotKey}
+
 type Store struct {
-	// ReleaseSimulator removes a local simctl clone after its last reference.
-	ReleaseSimulator func(string) error
-	root             string
+	// Release has, by provider, what removes the device that belongs to a
+	// snapshot, after the last snapshot that refers to it.
+	Release map[string]func(device string) error
+	root    string
 	// mu guards metadata and the maps below, never long disk I/O. reserved
 	// names are being saved, cloned or imported; pinned names have readers
 	// that must finish before the snapshot can be deleted.
@@ -479,12 +485,10 @@ func (s *Store) Create(ctx context.Context, info p.SnapshotInfo, templateDir str
 	s.mu.Unlock()
 	defer s.unreserve(info.Name)
 
-	var udid string
+	var device, provider string
 	result, tmp, err := s.build(ctx, func(dir string) (p.SnapshotInfo, error) {
 		a, err := save(dir)
-		if a.Provider == "apple-simctl" {
-			udid = a.Metadata["snapshot_udid"]
-		}
+		device, provider = a.Metadata[deviceKeys[a.Provider]], a.Provider
 		if err != nil {
 			return info, err
 		}
@@ -515,8 +519,8 @@ func (s *Store) Create(ctx context.Context, info p.SnapshotInfo, templateDir str
 		err = s.publish(tmp, result)
 		os.RemoveAll(tmp)
 	}
-	if err != nil && udid != "" && s.ReleaseSimulator != nil {
-		err = errors.Join(err, s.ReleaseSimulator(udid))
+	if release := s.Release[provider]; err != nil && device != "" && release != nil {
+		err = errors.Join(err, release(device))
 	}
 	if err != nil {
 		return p.SnapshotInfo{}, err
@@ -615,13 +619,14 @@ func (s *Store) Delete(name string) error {
 		s.mu.Unlock()
 		return err
 	}
-	udid := info.Metadata["snapshot_udid"]
+	key := deviceKeys[info.Provider]
+	device := info.Metadata[key]
 	for _, other := range infos {
 		if other.Name == name {
 			continue
 		}
-		if other.Metadata["snapshot_udid"] == udid {
-			udid = ""
+		if other.Metadata[key] == device {
+			device = ""
 		}
 		for _, f := range other.Files {
 			if filepath.Ext(f.Path) != ".qcow2" {
@@ -638,8 +643,8 @@ func (s *Store) Delete(name string) error {
 			}
 		}
 	}
-	if info.Provider == "apple-simctl" && udid != "" && s.ReleaseSimulator != nil {
-		if err = s.ReleaseSimulator(udid); err != nil {
+	if release := s.Release[info.Provider]; device != "" && release != nil {
+		if err = release(device); err != nil {
 			s.mu.Unlock()
 			return err
 		}
