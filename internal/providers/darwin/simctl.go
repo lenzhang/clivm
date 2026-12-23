@@ -36,6 +36,7 @@ type simctlDevice struct {
 	running       bool
 	pending       *iosSnapshot
 	bootRequested bool // protected by the provider mutex
+	registered    bool // the apps run from this device, see registerApps
 }
 
 var _ providers.RuntimeProvider = (*SimctlProvider)(nil)
@@ -116,58 +117,58 @@ func (r *SimctlProvider) Create(ctx context.Context, s providers.InstanceSpec) (
 	return &providers.InstanceHandle{InstanceID: s.InstanceID, ProviderName: r.Name(), Target: p.TargetIOS, Execution: r.ExecutionKind(), ControlEndpoint: udid, WorkDir: s.WorkDir}, nil
 }
 
-// clone copies a Simulator that is shut down.
-//
-// The copy still has its apps registered at their paths in the source, seen
-// with Xcode 27.3. It would run the source's app and write into the source's
-// data, or not start the app if the source is gone. Without the registration
-// database the first boot registers the apps where they are, in the same time.
-func (r *SimctlProvider) clone(ctx context.Context, src, name string) (udid string, err error) {
+// clone copies a Simulator that is shut down. The copy needs registerApps
+// before its apps run.
+func (r *SimctlProvider) clone(ctx context.Context, src, name string) (string, error) {
 	out, err := r.Run.Simctl(ctx, "clone", src, name)
 	if err != nil {
 		return "", err
 	}
-	udid = strings.TrimSpace(string(out))
+	udid := strings.TrimSpace(string(out))
 	if udid == "" || strings.ContainsAny(udid, " \n\t") || udid == src || udid == r.TemplateUDID {
 		return "", fmt.Errorf("invalid cloned UDID %q", udid)
 	}
-	defer func() {
-		if err != nil {
-			drop, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-			defer cancel()
-			r.Run.Simctl(drop, "delete", udid)
-			udid = ""
-		}
-	}()
-	out, err = r.Run.Simctl(ctx, "list", "devices", "--json", udid)
+	return udid, nil
+}
+
+// registerApps makes a booted clone run its own apps.
+//
+// With Xcode 27.3 a clone has its apps registered at their paths in the
+// source. It runs the source's app, which writes into the source's data, or
+// does not start the app if the source is gone. Installing an app again from
+// where it is in the clone corrects that and keeps its data. The first
+// installation takes about 3 seconds, which a later one of the app under test
+// then saves. Deleting the registration database works too, but the Simulator
+// needs 10 seconds to build another.
+func (r *SimctlProvider) registerApps(ctx context.Context, udid string) error {
+	out, err := r.Run.Simctl(ctx, "list", "devices", "--json", udid)
 	if err != nil {
-		return udid, err
+		return err
 	}
 	var list struct {
 		Devices map[string][]struct{ UDID, DataPath string }
 	}
 	if err = json.Unmarshal(out, &list); err != nil {
-		return udid, fmt.Errorf("simctl list: %w", err)
+		return fmt.Errorf("simctl list: %w", err)
 	}
 	for _, devices := range list.Devices {
 		for _, d := range devices {
-			// Only ever delete inside the new device.
 			if d.UDID != udid || !filepath.IsAbs(d.DataPath) || filepath.Base(filepath.Dir(d.DataPath)) != udid {
 				continue
 			}
-			stale, err := filepath.Glob(filepath.Join(d.DataPath, "var/db/lsd/com.apple.LaunchServices-*.csstore"))
+			apps, err := filepath.Glob(filepath.Join(d.DataPath, "Containers/Bundle/Application/*/*.app"))
 			if err != nil {
-				return udid, err
+				return err
 			}
-			for _, path := range stale {
-				if err := os.Remove(path); err != nil {
-					return udid, fmt.Errorf("app registration of the cloned simulator: %w", err)
+			for _, app := range apps {
+				if _, err := r.Run.Simctl(ctx, "install", udid, app); err != nil {
+					return fmt.Errorf("register %s in the cloned simulator: %w", filepath.Base(app), err)
 				}
 			}
-			return udid, nil
+			return nil
 		}
 	}
-	return udid, fmt.Errorf("simctl does not list the cloned simulator %s", udid)
+	return fmt.Errorf("simctl does not list the cloned simulator %s", udid)
 }
 
 func (r *SimctlProvider) Adapter(id string) (*apple.Simulator, error) {
@@ -212,7 +213,7 @@ func (r *SimctlProvider) VerifyRestoreBarrier(ctx context.Context, id string) (p
 		return b, errors.New("unknown simulator")
 	}
 	s, bootRequested := device.Simulator, device.bootRequested
-	pending := device.pending
+	pending, registered := device.pending, device.registered
 	device.bootRequested = false
 	r.mu.Unlock()
 	bootCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
@@ -226,6 +227,11 @@ func (r *SimctlProvider) VerifyRestoreBarrier(ctx context.Context, id string) (p
 	if _, err := r.Run.Simctl(bootCtx, args...); err != nil {
 		return b, err
 	}
+	if !registered {
+		if err := r.registerApps(ctx, s.UDID); err != nil {
+			return b, err
+		}
+	}
 	if pending != nil {
 		if err := r.restoreContainers(ctx, s.UDID, pending); err != nil {
 			return b, err
@@ -233,6 +239,7 @@ func (r *SimctlProvider) VerifyRestoreBarrier(ctx context.Context, id string) (p
 	}
 	r.mu.Lock()
 	device.running = true
+	device.registered = true
 	device.pending = nil
 	r.mu.Unlock()
 	if err := s.WaitForWDA(ctx); err != nil {
