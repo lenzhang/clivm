@@ -164,7 +164,7 @@ func TestLocalMacOSVZSession(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if s.Provider != "apple-vz" || s.ClockSkewMS < -1000 || s.ClockSkewMS > 1000 {
+		if s.Provider != "apple-vz" || s.Start != p.StartContinued || s.ClockSkewMS < -1000 || s.ClockSkewMS > 1000 {
 			t.Fatalf("unexpected restored session %+v", s)
 		}
 		t.Logf("restore took %s, clock skew %d ms", time.Since(start).Round(time.Second), s.ClockSkewMS)
@@ -191,10 +191,13 @@ func TestLocalMacOSVZSession(t *testing.T) {
 	if got := counter(); !strings.Contains(got, "1") || strings.Contains(got, "6") {
 		t.Fatalf("the second restore kept the first session's state: %q", got)
 	}
-	if _, err := c.Reset(ctx, sid, p.ResetRequest{Scope: p.ResetDevice}); err != nil {
-		t.Fatal(err)
+	if s, err := c.Reset(ctx, sid, p.ResetRequest{Scope: p.ResetDevice}); err != nil || s.Start != p.StartContinued {
+		t.Fatal(s.Start, err)
 	}
 	find("btn_submit")
+	if _, err := c.Up(ctx, p.UpRequest{Target: p.TargetMacOS, Snapshot: "macos-warm", Cold: true}); err == nil || !strings.Contains(err.Error(), "--cold") {
+		t.Fatal("booted a saved VM", err)
+	}
 	if _, err := c.Down(ctx, sid); err != nil {
 		t.Fatal(err)
 	}

@@ -622,6 +622,44 @@ func TestCheckCanaryFrame(t *testing.T) {
 	}
 }
 
+// DevEco's crash service sometimes kills an emulator that boots.
+func TestDevEcoStartsKilledEmulatorAgain(t *testing.T) {
+	runs := filepath.Join(t.TempDir(), "runs")
+	kills := 1
+	p, dir := fakeDevEco(t, `echo "$*" >>'`+runs+`'
+[ $(wc -l <'`+runs+`') -le $(cat '`+runs+`.kills') ] && kill -9 $$
+exec sleep 30`, `case "$*" in *date*) perl -MTime::HiRes=time -e 'printf q(%d), time*1000';; *) [ $(wc -l <'`+runs+`') -gt $(cat '`+runs+`.kills') ] && echo true;; esac`)
+	defer p.Destroy(context.Background(), "dev")
+	p.cfg.MaxClockSkewMS = 600000
+	p.cfg.VerifyGuest = func(context.Context, HDC) (bool, bool, error) { return true, true, nil }
+	device := filepath.Join(dir, "instance", "Phone")
+	if err := errors.Join(os.MkdirAll(device, 0700), os.WriteFile(filepath.Join(device, savedMemory), nil, 0600), os.Truncate(filepath.Join(device, savedMemory), 1<<30)); err != nil {
+		t.Fatal(err)
+	}
+	start := func() error {
+		if err := errors.Join(os.WriteFile(runs, nil, 0600), os.WriteFile(runs+".kills", []byte(strconv.Itoa(kills)), 0600)); err != nil {
+			t.Fatal(err)
+		}
+		p.instances["dev"].boot = false
+		return p.Start(t.Context(), "dev")
+	}
+	if err := start(); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(runs)
+	if lines := strings.Split(strings.TrimSpace(string(b)), "\n"); len(lines) != 2 || strings.Contains(lines[0], "coldboot") || !strings.Contains(lines[1], "-bootMode coldboot") {
+		t.Fatalf("%s", b)
+	}
+	if r, err := p.VerifyRestoreBarrier(t.Context(), "dev"); err != nil || r.Continued || !strings.Contains(r.StartNote, "was killed") {
+		t.Fatalf("%+v %v", r, err)
+	}
+	p.instances["dev"].stop()
+	kills = 2
+	if err := start(); !errors.Is(err, errEmulatorKilled) || !errors.Is(err, errEmulatorExited) {
+		t.Fatal("a second kill is an error", err)
+	}
+}
+
 // A guest that fails after its Quick Boot state gets a second chance.
 func TestDevEcoBootsBadQuickBootState(t *testing.T) {
 	runs := filepath.Join(t.TempDir(), "runs")
@@ -636,11 +674,12 @@ exec sleep 30`, `case "$*" in *date*) perl -MTime::HiRes=time -e 'printf q(%d), 
 		}
 		return err == nil, err == nil, err
 	}
-	start := func() error {
+	var r providers.BarrierReport
+	start := func() (err error) {
 		if err := p.Start(t.Context(), "dev"); err != nil {
 			t.Fatal(err)
 		}
-		_, err := p.VerifyRestoreBarrier(t.Context(), "dev")
+		r, err = p.VerifyRestoreBarrier(t.Context(), "dev")
 		return err
 	}
 	if err := start(); err == nil || !strings.Contains(err.Error(), "file transfer hangs") {
@@ -663,5 +702,22 @@ exec sleep 30`, `case "$*" in *date*) perl -MTime::HiRes=time -e 'printf q(%d), 
 	}
 	if b, _ := os.ReadFile(runs); strings.Count(string(b), "\n") != 3 {
 		t.Fatalf("%s", b)
+	}
+	if r.Continued || !strings.Contains(r.StartNote, "file transfer hangs") || !strings.Contains(r.StartNote, "--force") {
+		t.Fatalf("%+v", r)
+	}
+
+	// A good state continues, until the guest reboots.
+	p.cfg.VerifyGuest = func(context.Context, HDC) (bool, bool, error) { return true, true, nil }
+	p.instances["dev"].stop()
+	p.instances["dev"].boot = false
+	if err = start(); err != nil || !r.Continued || r.StartNote != "" {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if err = p.Reset(t.Context(), "dev", protocol.ResetDevice); err != nil {
+		t.Fatal(err)
+	}
+	if r, err = p.VerifyRestoreBarrier(t.Context(), "dev"); err != nil || r.Continued {
+		t.Fatalf("%+v %v", r, err)
 	}
 }

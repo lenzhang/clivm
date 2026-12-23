@@ -21,7 +21,9 @@ import (
 	"clivm/internal/bootstrap"
 	"clivm/internal/client"
 	"clivm/internal/format"
+	"clivm/internal/onboard"
 	p "clivm/internal/protocol"
+	"clivm/skills"
 )
 
 const usage = `clivm [--json] COMMAND [SESSION] [arguments] [flags]
@@ -50,7 +52,9 @@ Session precedence is explicit ID or --session, CLIVM_SESSION, .clivm/current_se
   snapshot list [--target OS] | snapshot inspect NAME | snapshot delete NAME
   snapshot clone SRC DST [--description TEXT]
   snapshot export NAME OUT.TAR.GZ|DIR [--standalone] | snapshot import SRC [--name NAME]
-  up [recipe] [--target OS --provider NAME --snapshot NAME | --cold --app-id ID --artifact PATH]
+  up [recipe] [--target OS --provider NAME --snapshot NAME --app-id ID --artifact PATH] [--cold]
+      Reports start=booted or start=continued (from saved memory, within seconds).
+      --cold always boots: use it if the test depends on the boot itself.
   ps [--all] | capabilities | proc | down
   ui [--interactive --find TEXT --within REF --since N --budget N]
   act [SESSION] tap REF|X,Y | type REF TEXT | key KEY | back | launch [APP]
@@ -253,7 +257,11 @@ func (c *command) execute(name string) (any, error) {
 			return nil, fmt.Errorf("%s takes flags only", name)
 		}
 		if name == "doctor" {
-			return bootstrap.Doctor(ctx, p.TargetOS(*target))
+			report, err := bootstrap.Doctor(ctx, p.TargetOS(*target))
+			if home, homeErr := os.UserHomeDir(); err == nil && homeErr == nil {
+				report.OutdatedSkills, err = onboard.OutdatedSkills(skills.FS, home)
+			}
+			return report, err
 		}
 		opts.Target = p.TargetOS(*target)
 		if fastStart != nil {
@@ -504,8 +512,8 @@ func (c *command) up() (any, error) {
 	ttl := f.Duration("ttl", 0, "session lease duration")
 	req.Headless = f.Bool("headless", true, "start in background")
 	f.StringVar(&req.Name, "name", "", "environment name")
-	f.StringVar(&req.Snapshot, "snapshot", "", "boot from saved snapshot")
-	f.BoolVar(&req.Cold, "cold", false, "boot the template even if clivm setup --fast-start is on")
+	f.StringVar(&req.Snapshot, "snapshot", "", "start from saved snapshot")
+	f.BoolVar(&req.Cold, "cold", false, "boot the guest, from the template or the disk of --snapshot, instead of continuing one from its saved memory")
 	f.StringVar(&req.Provider, "provider", "", "runtime provider")
 	f.StringVar(&req.AppID, "app-id", "", "app identifier")
 	f.StringVar(&req.ArtifactPath, "artifact", "", "artifact path")

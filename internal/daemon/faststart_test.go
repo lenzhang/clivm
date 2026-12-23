@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,11 +17,12 @@ import (
 type templateRuntime struct {
 	*runtimeStub
 	template, checkpoint string
+	cold                 bool
 }
 
 func (rt *templateRuntime) TemplateDir() string { return rt.template }
 func (rt *templateRuntime) Create(ctx context.Context, s providers.InstanceSpec) (*providers.InstanceHandle, error) {
-	rt.checkpoint = s.CheckpointPath
+	rt.checkpoint, rt.cold = s.CheckpointPath, s.Cold
 	return rt.runtimeStub.Create(ctx, s)
 }
 
@@ -57,8 +59,12 @@ func TestFastStart(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// The guest continues unless told otherwise. note is part of what the
+	// session says about a start that is slower than it could be.
+	note := ""
 	check := func(label string, req p.UpRequest, want string) {
 		t.Helper()
+		rt.report.Continued = want != "" && !req.Cold
 		s, err := d.Up(t.Context(), req)
 		if err != nil {
 			t.Fatal(label, err)
@@ -69,6 +75,12 @@ func TestFastStart(t *testing.T) {
 		}
 		if s.Snapshot != want || rt.checkpoint != path {
 			t.Errorf("%s: snapshot %q from %q, want %q", label, s.Snapshot, rt.checkpoint, want)
+		}
+		if start := map[bool]p.StartMode{true: p.StartContinued, false: p.StartBooted}[rt.report.Continued]; s.Start != start || rt.cold != req.Cold {
+			t.Errorf("%s: start %q, cold %t", label, s.Start, rt.cold)
+		}
+		if (s.StartNote != "") != (note != "") || !strings.Contains(s.StartNote, note) {
+			t.Errorf("%s: note %q, want %q", label, s.StartNote, note)
 		}
 		if want != "" {
 			if err := d.DeleteSnapshot(want); err == nil {
@@ -85,11 +97,12 @@ func TestFastStart(t *testing.T) {
 	check("no target", p.UpRequest{}, "ready")
 	check("cold", p.UpRequest{Target: p.TargetIOS, Cold: true}, "")
 	check("snapshot", p.UpRequest{Snapshot: "named"}, "named")
+	check("cold snapshot", p.UpRequest{Snapshot: "named", Cold: true}, "named")
 	fast = "foreign"
 	check("other provider", p.UpRequest{Target: p.TargetIOS}, "")
-	fast = "deleted"
+	fast, note = "deleted", "clivm setup --target ios --fast-start"
 	check("deleted", p.UpRequest{Target: p.TargetIOS}, "")
-	fast = "ready"
+	fast, note = "ready", "the template has changed since"
 	if err := os.Chtimes(base, time.Time{}, time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}

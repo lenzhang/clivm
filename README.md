@@ -158,6 +158,8 @@ clivm setup --target harmonyos --fast-start
 clivm up --target windows --cold      # boot the template this time
 ```
 
+`clivm up` and `clivm ps --json` report `start=continued` or `start=booted`, and a `start_note` if a guest booted although a faster start is set up. Use `--cold` when a test depends on the boot itself, such as one of autostart. It also boots a snapshot from its disk (`--cold --snapshot NAME`) and works for DevEco's emulator. The [agent skill](skills/clivm/SKILL.md) tells agents when to use which start.
+
 Run it again after an update of QEMU or macOS. After a change of the template, `clivm up` boots until you do. `--fast-start=false` turns it off.
 
 To make the snapshot the default for `clivm up`, set `snapshot` in `clivm.yaml`.

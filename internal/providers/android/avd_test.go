@@ -180,6 +180,13 @@ func TestAVDSnapshotRestore(t *testing.T) {
 	if _, err = os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("AVD snapshot tag left behind after saving", err)
 	}
+	work := t.TempDir()
+	if _, err = NewProvider("Pixel", 5558).Create(ctx, providers.InstanceSpec{InstanceID: "boot", CheckpointPath: dir, WorkDir: work, Cold: true}); err == nil || !strings.Contains(err.Error(), "--cold") {
+		t.Fatal("a saved guest can only continue", err)
+	}
+	if left, err := os.ReadDir(work); err != nil || len(left) != 0 {
+		t.Fatal(left, err)
+	}
 	fork := NewProvider("Pixel", 5556)
 	if _, err = fork.Create(ctx, providers.InstanceSpec{InstanceID: "fork", CheckpointPath: dir, WorkDir: t.TempDir()}); err != nil {
 		t.Fatal(err)

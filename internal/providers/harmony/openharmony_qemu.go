@@ -238,6 +238,9 @@ func (p *OpenHarmonyQEMUProvider) Create(ctx context.Context, s providers.Instan
 		return nil, err
 	}
 	i := &ohosInstance{dir: dir, images: images, socket: filepath.Join(dir, "qmp.sock"), memory: s.CheckpointPath}
+	if s.Cold {
+		i.memory = ""
+	}
 	installed := false
 	defer func() {
 		if !installed {

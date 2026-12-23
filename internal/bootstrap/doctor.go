@@ -18,6 +18,7 @@ import (
 	"clivm/internal/providers/darwin"
 	"clivm/internal/providers/harmony"
 	"clivm/internal/providers/qemu"
+	"clivm/internal/snapshot"
 )
 
 type TaskCapability struct {
@@ -46,6 +47,9 @@ type DoctorReport struct {
 	// Priority is "low" where macOS limits programs started from this
 	// terminal, and so the guests of a clivmd started from it.
 	Priority string `json:"priority,omitempty"`
+	// OutdatedSkills lists the agents whose installed skill is not the one
+	// of this clivm.
+	OutdatedSkills []string `json:"outdated_skills,omitempty"`
 }
 
 func (r DoctorReport) String() string {
@@ -70,7 +74,7 @@ func (r DoctorReport) String() string {
 		for _, key := range slices.Sorted(maps.Keys(t.Optional)) {
 			label := "optional"
 			switch {
-			case strings.HasSuffix(key, " source") || strings.HasSuffix(key, " check") || key == "display" || key == "disk bus" || key == "system type" || key == "ready means":
+			case strings.HasSuffix(key, " source") || strings.HasSuffix(key, " check") || key == "display" || key == "disk bus" || key == "system type" || key == "ready means" || key == "fast start":
 				label = "info"
 			case strings.HasPrefix(key, "template "):
 				label = "warning"
@@ -90,6 +94,9 @@ func (r DoctorReport) String() string {
 	if r.Priority == "low" {
 		b.WriteString("Host   warning  macOS runs programs started from this terminal at low priority. Guests start slowly and draw far fewer pictures: 10 to 40 per second instead of close to 60.\n" +
 			"       A launchd agent without ProcessType Interactive probably started it. Set that in the agent and restart it, or run clivm setup --interactive-daemon.\n")
+	}
+	if len(r.OutdatedSkills) > 0 {
+		fmt.Fprintf(&b, "Host   warning  The clivm skill installed for %s is from another version and may miss commands or advice.\n       Update it with clivm skill install --agent NAME, then read it again.\n", strings.Join(r.OutdatedSkills, ", "))
 	}
 	b.WriteString("Doctor checks host device tools. It does not check whether an app is installed or running.")
 	return b.String()
@@ -255,6 +262,9 @@ func inspect(ctx context.Context, target protocol.TargetOS, cfg HostConfig) (Tar
 		r.check("hdc", discoverHDC(ctx, cfg.OpenHarmonyDir, cfg.HDCPath))
 		r.setTasks(capability("hdc / uitest", r.Missing...), "deploy", "screenshot", "interact")
 		r.sqliteTask("hdc")
+		if err == nil {
+			r.Optional["fast start"] = fastStartNote(target, cfg, cfg.OpenHarmonyDir)
+		}
 		inspectDevEco(&r, cfg, img, err)
 	case protocol.TargetAndroid:
 		r.inspectAndroid(ctx, cfg)
@@ -334,6 +344,9 @@ func inspect(ctx context.Context, target protocol.TargetOS, cfg HostConfig) (Tar
 				}
 			}
 			r.Optional["display"], r.Optional["disk bus"] = windowsDevices()
+			if dir != "" {
+				r.Optional["fast start"] = fastStartNote(target, cfg, dir)
+			}
 			r.Tasks["boot"] = capability("QEMU / swtpm", r.Missing...)
 			// The Windows helper runs inside the guest. Only a template that
 			// clivm template prepare wrote records that it is installed.
@@ -370,6 +383,24 @@ func inspect(ctx context.Context, target protocol.TargetOS, cfg HostConfig) (Tar
 		r.Setup = first(r.Setup, "clivm setup --target "+string(target))
 	}
 	return r, ctx.Err()
+}
+
+// fastStartNote tells how plain clivm up starts the target's guest. template
+// has its images.
+func fastStartNote(target protocol.TargetOS, cfg HostConfig, template string) string {
+	setup := "clivm setup --target " + string(target) + " --fast-start"
+	name := *cfg.FastStart(target)
+	if name == "" {
+		return "off: clivm up boots the template every time. " + setup + " has it continue a booted guest within seconds"
+	}
+	snap, err := snapshot.NewStore(snapshot.ResolveRoot()).Inspect(name)
+	switch {
+	case err != nil:
+		return fmt.Sprintf("not usable, so clivm up boots the template: %v. Repeat %s", err, setup)
+	case !snapshot.FitsTemplate(snap, template):
+		return "not usable, so clivm up boots the template: that has changed since. Repeat " + setup
+	}
+	return fmt.Sprintf("on: clivm up continues a guest booted on %s. clivm up --cold boots the template", snap.CreatedAt.Local().Format("2006-01-02"))
 }
 
 // inspectDevEco reports the DevEco Emulator side of HarmonyOS. It only reads

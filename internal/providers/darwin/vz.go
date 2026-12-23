@@ -177,6 +177,9 @@ func (r *VZProvider) Create(ctx context.Context, s providers.InstanceSpec) (*pro
 	}
 	restored := ""
 	if s.CheckpointPath != "" {
+		if s.Cold {
+			return nil, errors.New("a macOS snapshot holds a running VM and cannot boot: leave out --cold, or start without --snapshot")
+		}
 		restored = restoreKey(s.TemplateDir, s.CheckpointPath)
 		for _, other := range r.machines {
 			if other.restored == restored {
@@ -371,6 +374,10 @@ func (r *VZProvider) VerifyRestoreBarrier(ctx context.Context, id string) (provi
 	if err != nil {
 		return report, err
 	}
+	r.mu.Lock()
+	v := r.machines[id]
+	restored := v != nil && v.options.RestoreStatePath != ""
+	r.mu.Unlock()
 	wait := r.BarrierWait
 	if wait <= 0 {
 		wait = 4 * time.Minute
@@ -417,7 +424,7 @@ func (r *VZProvider) VerifyRestoreBarrier(ctx context.Context, id string) (provi
 		}
 	}
 	report = providers.BarrierReport{ChannelOK: reply.ChannelOK, ClockSkewMS: reply.ClockSkewMS, NetworkResetOK: reply.NetworkResetOK,
-		GraphicsCanaryOK: reply.GraphicsCanaryOK, FailureReason: reply.FailureReason}
+		GraphicsCanaryOK: reply.GraphicsCanaryOK, FailureReason: reply.FailureReason, Continued: restored, KeepApp: restored}
 	if reply.Protocol >= 2 {
 		// Set and measure the clock from here rather than trust the guest.
 		skew, err := bridge.SyncClock(ctx, reply.Protocol)

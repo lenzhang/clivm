@@ -2,8 +2,10 @@ package bootstrap
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -453,6 +455,33 @@ func TestDoctorDesktopTasks(t *testing.T) {
 	if !strings.Contains(win.Setup, "clivm template prepare --target windows") {
 		t.Fatal(win.Setup)
 	}
+	// How plain clivm up starts the guest.
+	fast := func(want string) {
+		t.Helper()
+		d, err := Doctor(t.Context(), protocol.TargetWindows)
+		must(t, err)
+		if got := d.Targets[0].Optional["fast start"]; !strings.HasPrefix(got, want) || !strings.Contains(got, "clivm") || !regexp.MustCompile(`info +fast start`).MatchString(d.String()) {
+			t.Fatal(got, d)
+		}
+	}
+	fast("off: ")
+	t.Setenv("CLIVM_SNAPSHOT_DIR", filepath.Join(root, "snapshots"))
+	cfg, err := LoadHostConfig()
+	must(t, err)
+	cfg.WindowsFastStart = "ready"
+	must(t, SaveHostConfig(cfg))
+	fast("not usable, so clivm up boots the template: ")
+	template := filepath.Join(root, ".clivm/templates/windows")
+	st, err := os.Stat(filepath.Join(template, "disk.qcow2"))
+	must(t, err)
+	stamp := sha256.Sum256(fmt.Appendf(nil, "disk.qcow2\x00%d\x00%d\x00", st.Size(), st.ModTime().UnixNano()))
+	digest := strings.Repeat("0", 64)
+	write(t, filepath.Join(root, "snapshots/ready/snapshot.json"), fmt.Appendf(nil, `{"version":1,"name":"ready","target":"windows","provider":"qemu-hvf-win","size_bytes":4,"files":[{"path":"disk.qcow2","size_bytes":4,"sha256":%q,"backing_rel":"disk.qcow2"}],"metadata":{"template_stamp":"%x"},"created_at":"2026-12-23T08:00:00Z"}`, digest, stamp))
+	write(t, filepath.Join(root, "snapshots/ready/disk.qcow2"), []byte("disk"))
+	fast("on: clivm up continues a guest booted on 2026-12-23")
+	write(t, ".clivm/templates/windows/disk.qcow2", []byte("another disk"))
+	fast("not usable, so clivm up boots the template: that has changed since")
+
 	// A template from clivm template prepare records its helper.
 	write(t, ".clivm/templates/windows/clivm-prepared.json", []byte(`{"prepared_at":"2026-12-20T08:00:00Z","guest":{"app_id":"com.demo"},"verified":true}`))
 	d, err = Doctor(t.Context(), protocol.TargetWindows)
