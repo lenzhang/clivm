@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"clivm/internal/adapters"
@@ -23,6 +24,24 @@ import (
 type Client struct {
 	base string
 	http *http.Client
+	ends atomic.Pointer[sessionEnd]
+}
+
+type sessionEnd struct {
+	session string
+	at      time.Time
+}
+
+// SessionEnds names the session whose lease soon runs out, if an answer said
+// so. A nil client has none.
+func (c *Client) SessionEnds() (session string, at time.Time) {
+	if c == nil {
+		return "", at
+	}
+	if e := c.ends.Load(); e != nil {
+		return e.session, e.at
+	}
+	return "", at
 }
 
 func localSockets() (current, fallback string) {
@@ -70,7 +89,7 @@ func newClient(host, socket string, autostart bool) *Client {
 			return dialSocket(ctx, socket)
 		}
 	}
-	return &Client{strings.TrimRight(host, "/"), &http.Client{Transport: tr, Timeout: 2 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	return &Client{base: strings.TrimRight(host, "/"), http: &http.Client{Transport: tr, Timeout: 2 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
 // longRunning reports operations whose daemon work can outlast the default RPC
@@ -140,6 +159,9 @@ func call[T any](ctx context.Context, c *Client, method, sid, route string, in a
 		return out, err
 	}
 	defer resp.Body.Close()
+	if at, err := time.Parse(time.RFC3339, resp.Header.Get(p.HeaderSessionEnds)); err == nil {
+		c.ends.Store(&sessionEnd{sid, at})
+	}
 	if resp.StatusCode/100 != 2 {
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		e := &HTTPError{Status: resp.StatusCode}
@@ -243,8 +265,12 @@ func (c *Client) Control(ctx context.Context, sid string, in p.ControlRequest) (
 	return call[p.SessionInfo](ctx, c, "POST", sid, p.SubControl, in)
 }
 
-func (c *Client) Down(ctx context.Context, sid string) (json.RawMessage, error) {
-	return call[json.RawMessage](ctx, c, "POST", sid, p.SubDown, struct{}{})
+func (c *Client) Extend(ctx context.Context, sid string, in p.ExtendRequest) (p.SessionInfo, error) {
+	return call[p.SessionInfo](ctx, c, "POST", sid, p.SubExtend, in)
+}
+
+func (c *Client) Down(ctx context.Context, sid string) (p.DownResponse, error) {
+	return call[p.DownResponse](ctx, c, "POST", sid, p.SubDown, struct{}{})
 }
 
 func (c *Client) Screenshot(ctx context.Context, sid string, som bool) (p.ScreenshotResponse, error) {

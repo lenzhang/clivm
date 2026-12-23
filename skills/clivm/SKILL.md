@@ -95,6 +95,13 @@ default. Choose another start only if the result depends on it:
 Keep a live session for more work on the same build or a new one
 (`clivm deploy`). It is faster than any start.
 
+A session ends 2 hours after `clivm up` even while you use it, and its guest is
+deleted. For longer work use `clivm up --ttl 6h`, or `clivm extend` at any time
+(`--ttl 1h` for at least another hour), also while another command runs. Near
+the end commands say so on stderr. With `--json` they do not: compare
+`expires_at` in `clivm ps --json`. Extend only for work that goes on, and end
+the session with `clivm down` when it is done.
+
 Read `start` in the output of `up` or `ps --json` before you draw conclusions:
 
 - `continued`: the guest goes on from a saved memory state, on its own copy of

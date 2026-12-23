@@ -60,6 +60,7 @@ Session precedence is explicit ID or --session, CLIVM_SESSION, .clivm/current_se
       Reports start=booted or start=continued (from saved memory, within seconds).
       --cold always boots: use it if the test depends on the boot itself.
   ps [--all] | capabilities | proc | down
+  extend [SESSION] [--ttl 2h]         keep a session that would end soon
   ui [--interactive --find TEXT --within REF --since N --budget N]
   act [SESSION] tap REF|X,Y | type REF TEXT | key KEY | back | launch [APP]
   act [SESSION] swipe|scroll X1,Y1 X2,Y2
@@ -134,6 +135,11 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		c.flags.SetOutput(out)
 		c.flags.PrintDefaults()
 		return 0
+	}
+	if sid, end := c.daemon.SessionEnds(); sid != "" && !c.json {
+		// JSON callers read expires_at. A line on stderr could break those
+		// who join it with stdout.
+		fmt.Fprintf(stderr, "clivm: this session ends at %s. clivm extend %s keeps it.\n", end.Local().Format("15:04"), sid)
 	}
 	if err != nil {
 		if c.json {
@@ -349,7 +355,7 @@ func (c *command) execute(name string) (any, error) {
 		return c.batch()
 	case "state", "fixture", "clock":
 		return c.nested(name)
-	case "capabilities", "ui", "events", "proc", "deploy", "reset", "share", "control", "down":
+	case "capabilities", "ui", "events", "proc", "deploy", "reset", "share", "control", "extend", "down":
 	default:
 		return nil, fmt.Errorf("unknown command %q (see clivm --help)", name)
 	}
@@ -390,6 +396,8 @@ func (c *command) execute(name string) (any, error) {
 		f.BoolVar(&stop, "stop", false, "revoke active share")
 		f.StringVar(&repro, "export-repro", "", "write human actions as a replayable batch")
 		f.BoolVar(&clearRepro, "clear-repro", false, "discard recorded input")
+	case "extend":
+		f.DurationVar(&ttl, "ttl", 0, "keep the session at least this long from now (default the time it was started with)")
 	case "control":
 		f.StringVar(&value, "owner", "", "target owner")
 		f.StringVar(&holder, "holder", "", "control holder")
@@ -463,6 +471,11 @@ func (c *command) execute(name string) (any, error) {
 			return nil, errors.New("--lan-port requires --lan")
 		}
 		return d.Share(ctx, sid, p.ShareRequest{Mode: p.ShareMode(mode), TTLSeconds: int(ttl / time.Second), MaxViewers: viewers, RelayURL: relay, LAN: string(lan), LANPort: lanPort})
+	case "extend":
+		if ttl != 0 && ttl < time.Second {
+			return nil, errors.New("session ttl must be at least 1s")
+		}
+		return d.Extend(ctx, sid, p.ExtendRequest{TTLSeconds: int(ttl / time.Second)})
 	case "control":
 		owners := map[string]p.ControlOwner{"agent": p.OwnerAgentControl, "human": p.OwnerHumanControl, "view": p.OwnerHumanViewOnly, "resync": p.OwnerResyncUI}
 		owner := owners[value]

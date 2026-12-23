@@ -44,6 +44,11 @@ and the UAC secure desktop. macOS guests are recorded from a screen stream
 in the guest, with the pointer, at up to 60 fps. Without FFmpeg only the
 contact strip is written.
 
+`clivm reset`, `clivm down` and the end of a session's time end a running
+recording and save it in `~/.clivm/recordings`. The output of `reset` and
+`down` names the file (`saved_recording`), and so does the error that commands
+for an ended session get. Nothing deletes these files.
+
 Check the video and strip for sensitive data before sharing. Report the
 failed step, expected and observed state, SQL consistency and relevant event
 cursor. If recording is unavailable, supply the batch results and available

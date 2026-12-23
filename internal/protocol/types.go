@@ -178,8 +178,11 @@ type SessionInfo struct {
 	EventCursor    uint64           `json:"event_cursor"`
 	ClockSkewMS    int64            `json:"clock_skew_ms"`
 	ShareURL       string           `json:"share_url,omitempty"`
-	CreatedAt      time.Time        `json:"created_at"`
-	ExpiresAt      time.Time        `json:"expires_at"`
+	// SavedRecording is the last recording that a reset or the end of the
+	// session cut off. The daemon keeps it there.
+	SavedRecording string    `json:"saved_recording,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+	ExpiresAt      time.Time `json:"expires_at"`
 }
 
 // OverlayStatus highlights system-level dialogs or focus blockers at the top of UI inspection.

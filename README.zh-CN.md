@@ -129,6 +129,8 @@ clivm deploy build/verify-lab.apk --artifact-source local-debug --wait-stable 2s
 
 **查找会话。** `clivm ps --all` 汇总不同工作目录和本机各个 `clivmd` 套接字上的活跃会话，列出目标平台、工作目录、应用状态、SHA-256 摘要前缀、构建来源和租约到期时间。添加 `--json` 可查看完整字段和套接字路径。
 
+**延长会话。** 会话在 `clivm up` 后 2 小时结束。`clivm extend` 可再续同样长的时间，`clivm extend --ttl 6h` 保证至少还有 6 小时。最后 15 分钟内执行命令时会有提醒。会话结束或重置时，仍在进行的录屏会自动保存到 `~/.clivm/recordings`。
+
 **核验数据写入。** 部署后先用 `clivm ui --interactive` 刷新控件引用。以 [Android 版 Verify Lab](apps/verify-lab/android/) 为例，输入任务名并点击 **Add Task**。每次读取控件树后，用当前的输入框和按钮编号分别替换 `@e1` 和 `@e3`。最后一条查询应返回 `Demo`。示例要求 APK 可调试，宿主机和模拟器均有 `sqlite3`。导出 MP4 还需要带 libx264 的 FFmpeg。
 
 ```sh

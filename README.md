@@ -129,6 +129,8 @@ If the app crashes on launch or a startup check fails, **the command exits with 
 
 **Find a session.** `clivm ps --all` lists active sessions across working directories and local `clivmd` sockets. Each row shows the target, workspace directory, app status, shortened SHA-256 digest, source and lease expiry. Add `--json` for full values and socket paths.
 
+**Keep a session.** A session ends 2 hours after `clivm up`. `clivm extend` gives it as much time again, `clivm extend --ttl 6h` at least 6 more hours, and commands remind you in the last 15 minutes. A recording that still runs when a session ends or is reset is saved in `~/.clivm/recordings`.
+
 **Verify a write.** Refresh references with `clivm ui --interactive` after deployment. In [Android Verify Lab](apps/verify-lab/android/), enter a task and tap **Add Task**. Replace `@e1` and `@e3` with the field and button references from each fresh UI read. The last query should return `Demo`. This example uses a debuggable APK, `sqlite3` on the host and emulator, and FFmpeg with libx264 for MP4 output.
 
 ```sh

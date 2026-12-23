@@ -59,6 +59,7 @@ type Daemon struct {
 	snapshotMu sync.RWMutex // keep a resolved snapshot live through lease publication
 	mu         sync.Mutex
 	sessions   map[string]*session
+	ended      []endedSession // the latest, oldest first
 	ctx        context.Context
 	cancel     context.CancelFunc
 	wg         sync.WaitGroup
@@ -87,6 +88,7 @@ type session struct {
 	launchScreenshots []string
 	// created is set once the provider returns a handle to destroy.
 	created bool
+	lease   lease
 	ctx     context.Context
 	cancel  context.CancelFunc
 	done    chan struct{}
@@ -284,8 +286,7 @@ func (d *Daemon) Up(parent context.Context, req p.UpRequest) (p.SessionInfo, err
 			d.mu.Unlock()
 			return p.SessionInfo{}, errors.Join(context.Canceled, s.destroy())
 		}
-		s.info.ExpiresAt = time.Now().Add(duration)
-		s.ctx, s.cancel = context.WithDeadline(d.ctx, s.info.ExpiresAt)
+		s.startLease(d.ctx, duration)
 		s.publishLocked()
 		d.sessions[identity.SessionID] = s
 		info := s.info
@@ -544,7 +545,7 @@ func (s *session) reset(ctx context.Context, req p.ResetRequest) (p.SessionInfo,
 	if err := s.stopShare(ctx); err != nil {
 		return s.info, err
 	}
-	s.discardRecording()
+	s.keepRecording()
 	s.newEpoch()
 	s.info.ControlOwner = p.OwnerAgentControl
 	var err error
@@ -582,13 +583,14 @@ func (s *session) reset(ctx context.Context, req p.ResetRequest) (p.SessionInfo,
 func (d *Daemon) reap(s *session, id string) {
 	defer d.wg.Done()
 	<-s.ctx.Done()
+	s.lease.stop()
 	s.ops.Lock()
 	s.mu.Lock()
 	s.info.Phase = p.PhaseReleased
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	err := s.stopShare(ctx)
 	cancel()
-	s.discardRecording()
+	s.keepRecording()
 	if s.network.gate != nil {
 		err = errors.Join(err, s.network.gate.Close())
 	}
@@ -599,6 +601,7 @@ func (d *Daemon) reap(s *session, id string) {
 	d.mu.Lock()
 	d.cleanupErr = errors.Join(d.cleanupErr, s.err)
 	delete(d.sessions, id)
+	d.rememberLocked(endedSession{id, time.Now(), context.Cause(s.ctx) == errLeaseOver, s.info.SavedRecording})
 	close(s.done)
 	d.mu.Unlock()
 }

@@ -31,6 +31,9 @@ func sessionDetail(s p.SessionInfo) string {
 	if s.ArtifactSHA256 != "" || s.ArtifactSource != "" {
 		lines = append(lines, clean(fmt.Sprintf("ARTIFACT=%s SOURCE=%s", s.ArtifactSHA256, s.ArtifactSource)))
 	}
+	if s.SavedRecording != "" {
+		lines = append(lines, "SAVED_RECORDING="+clean(s.SavedRecording))
+	}
 	if c := s.AppCheck; c != nil {
 		info := fmt.Sprintf("APP_CHECK STAGE=%s ALIVE=%t STABLE_MS=%d", c.Stage, c.Alive, c.StableMS)
 		if c.ForegroundApp != "" {

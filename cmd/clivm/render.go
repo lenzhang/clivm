@@ -123,6 +123,11 @@ func render(v any, asJSON bool) (string, error) {
 		} else if share.Loopback(x.LANURL) {
 			lines = append(lines, "NOTE only this computer can open the link. clivm share --lan opens it to the local network, --relay to other networks")
 		}
+	case p.DownResponse:
+		if x.SavedRecording != "" {
+			return "OK. The recording was still running and is saved as " + x.SavedRecording, nil
+		}
+		return "OK", nil
 	case json.RawMessage:
 		if len(x) == 0 {
 			return "OK", nil

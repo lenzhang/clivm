@@ -35,8 +35,25 @@ const (
 	SubProc          = "proc"          // GET -> ProcessGroupStatus
 	SubShare         = "share"         // POST: ShareRequest -> ShareLease; DELETE -> stop share
 	SubControl       = "control"       // POST: ControlRequest -> SessionInfo (single-writer lock transition)
-	SubDown          = "down"          // POST -> release/destroy session
+	SubExtend        = "extend"        // POST: ExtendRequest -> SessionInfo
+	SubDown          = "down"          // POST -> DownResponse
 )
+
+// HeaderSessionEnds tells, in the answers to the last requests of a lease,
+// when it runs out (RFC 3339).
+const HeaderSessionEnds = "Clivm-Session-Ends"
+
+// ExtendRequest makes a session last at least TTLSeconds from now, or as long
+// again as it was granted if that is 0.
+type ExtendRequest struct {
+	TTLSeconds int `json:"ttl_seconds,omitempty"`
+}
+
+type DownResponse struct {
+	OK bool `json:"ok"`
+	// SavedRecording is that of SessionInfo.
+	SavedRecording string `json:"saved_recording,omitempty"`
+}
 
 type APIError struct {
 	Code    string `json:"code"`
