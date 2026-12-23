@@ -21,7 +21,9 @@ import (
 	"clivm/internal/bootstrap"
 	"clivm/internal/client"
 	"clivm/internal/format"
+	"clivm/internal/onboard"
 	p "clivm/internal/protocol"
+	"clivm/skills"
 )
 
 const usage = `clivm [--json] COMMAND [SESSION] [arguments] [flags]
@@ -255,7 +257,11 @@ func (c *command) execute(name string) (any, error) {
 			return nil, fmt.Errorf("%s takes flags only", name)
 		}
 		if name == "doctor" {
-			return bootstrap.Doctor(ctx, p.TargetOS(*target))
+			report, err := bootstrap.Doctor(ctx, p.TargetOS(*target))
+			if home, homeErr := os.UserHomeDir(); err == nil && homeErr == nil {
+				report.OutdatedSkills, err = onboard.OutdatedSkills(skills.FS, home)
+			}
+			return report, err
 		}
 		opts.Target = p.TargetOS(*target)
 		if fastStart != nil {

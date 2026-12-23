@@ -32,6 +32,9 @@ type skillFile struct {
 	data []byte
 }
 
+// manifestName records which bundle an agent has.
+const manifestName = ".clivm-skill-version"
+
 func readBundle(src fs.FS, version string) ([]skillFile, error) {
 	if _, err := fs.Stat(src, "SKILL.md"); errors.Is(err, fs.ErrNotExist) {
 		src, err = fs.Sub(src, "clivm")
@@ -63,7 +66,7 @@ func readBundle(src fs.FS, version string) ([]skillFile, error) {
 	if version != "" {
 		manifest = fmt.Sprintf("version %q\n", version) + manifest
 	}
-	return append(files, skillFile{".clivm-skill-version", []byte(manifest)}), nil
+	return append(files, skillFile{manifestName, []byte(manifest)}), nil
 }
 
 type location struct{ target, home, project string }
@@ -114,6 +117,28 @@ func InstallSkills(src fs.FS, opts InstallOptions) ([]InstallTargetResult, error
 		}
 	}
 	return results, errors.Join(failures...)
+}
+
+// OutdatedSkills lists the agents whose skill below home differs from src.
+func OutdatedSkills(src fs.FS, home string) ([]string, error) {
+	files, err := readBundle(src, "")
+	if err != nil {
+		return nil, err
+	}
+	digest := files[len(files)-1].data
+	var names []string
+	for _, loc := range locations {
+		dir := filepath.Join(home, filepath.FromSlash(loc.home))
+		if _, err := os.Stat(filepath.Join(dir, "SKILL.md")); err != nil {
+			continue
+		}
+		// The manifest may start with the version of the clivm that wrote it.
+		b, err := os.ReadFile(filepath.Join(dir, manifestName))
+		if err != nil || !bytes.HasSuffix(b, digest) {
+			names = append(names, loc.target)
+		}
+	}
+	return names, nil
 }
 
 func install(base, dest string, files []skillFile) (bool, error) {

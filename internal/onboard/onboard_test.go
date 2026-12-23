@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -138,6 +139,32 @@ func TestScanBoundsAndOverwrite(t *testing.T) {
 	if err != nil || read(t, report.ConfigPath) == "custom" || read(t, report.IgnorePath) != "keep" {
 		t.Fatal("overwrite", err)
 	}
+}
+
+func TestOutdatedSkills(t *testing.T) {
+	home := t.TempDir()
+	check := func(want ...string) {
+		t.Helper()
+		if got, err := onboard.OutdatedSkills(skills.FS, home); err != nil || !slices.Equal(got, want) {
+			t.Fatal(got, err)
+		}
+	}
+	check()
+	for _, version := range []string{"", "v0.4.0"} {
+		if _, err := onboard.InstallSkills(skills.FS, onboard.InstallOptions{Targets: []string{"claude", "codex"}, HomeDir: home, Version: version}); err != nil {
+			t.Fatal(err)
+		}
+		check() // the text counts, not the version
+	}
+	manifest := filepath.Join(home, ".codex/skills/clivm/.clivm-skill-version")
+	if err := os.WriteFile(manifest, []byte("version \"v0.4.0\"\nsha256 0\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check("codex")
+	if err := os.Remove(filepath.Join(home, ".claude/skills/clivm/.clivm-skill-version")); err != nil {
+		t.Fatal(err)
+	}
+	check("claude", "codex")
 }
 
 func TestInstallAll(t *testing.T) {
