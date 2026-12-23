@@ -438,3 +438,23 @@ func TestPhoneTurned(t *testing.T) {
 		}
 	}
 }
+
+// A busy guest refuses its UI tree for a while.
+func TestPhoneTreeLate(t *testing.T) {
+	defer func(d time.Duration) { treeWait = d }(treeWait)
+	g := newGuest(t, map[string]any{"ui.tree": errors.New("AX element query failed (-25215)")})
+	treeWait = 0
+	if _, err := g.InspectUI(t.Context(), 1, p.UIQuery{}); err == nil || !strings.Contains(err.Error(), "-25215") {
+		t.Error(err)
+	}
+	treeWait = time.Minute
+	time.AfterFunc(150*time.Millisecond, func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.answer["ui.tree"] = map[string]any{"elements": []any{map[string]any{"label": "Save", "role": "button", "frame": map[string]any{"x": 1, "y": 2, "width": 3, "height": 4}}}}
+	})
+	ui, err := g.InspectUI(t.Context(), 1, p.UIQuery{})
+	if err != nil || len(ui.Nodes) != 1 || ui.Nodes[0].Name != "Save" {
+		t.Error(ui, err)
+	}
+}

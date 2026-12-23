@@ -143,6 +143,9 @@ func (a *Phone) Ready(ctx context.Context) error {
 	}
 }
 
+// treeWait is how long to go on asking a guest that has no UI tree.
+var treeWait = 10 * time.Second
+
 // touchscreenWait is how long after the home screen the touchscreen may take.
 var touchscreenWait = 30 * time.Second
 
@@ -432,9 +435,10 @@ func (a *Phone) source(ctx context.Context) ([]*wdaNode, uint64, error) {
 	var tree struct{ Elements []phoneNode }
 	for start := time.Now(); ; time.Sleep(100 * time.Millisecond) {
 		err = a.Socket.Call(ctx, "ui.tree", nil, &tree)
-		// There is no tree while one app gives way to another.
+		// There is no tree while one app gives way to another, and just after
+		// a start on a busy Mac the app answers too late.
 		var e *PhoneError
-		if !errors.As(err, &e) || e.Code != "unavailable" || time.Since(start) > 5*time.Second || ctx.Err() != nil {
+		if !errors.As(err, &e) || time.Since(start) > treeWait || ctx.Err() != nil {
 			break
 		}
 	}
