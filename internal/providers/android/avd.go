@@ -395,6 +395,10 @@ func (r *Provider) VerifyRestoreBarrier(ctx context.Context, id string) (provide
 		return nil
 	}
 	var w bootWait
+	pause := 250 * time.Millisecond
+	if warm {
+		pause = 50 * time.Millisecond // it is up within seconds
+	}
 	for {
 		select {
 		case <-emu.done:
@@ -441,7 +445,7 @@ func (r *Provider) VerifyRestoreBarrier(ctx context.Context, id string) (provide
 			return b, w.timeout(a.Serial, emu, time.Since(start), ctx.Err())
 		case <-emu.done:
 			return b, emu.exitError()
-		case <-time.After(250 * time.Millisecond):
+		case <-time.After(pause):
 		}
 	}
 	b.ChannelOK = true
@@ -458,7 +462,12 @@ func (r *Provider) VerifyRestoreBarrier(ctx context.Context, id string) (provide
 		}
 	}
 	b.Continued, b.KeepApp = warm, warm // ended below
-	if b.ClockSkewMS, err = clockSkew(ctx, a); err != nil {
+	if warm {
+		b.ClockSkewMS, err = catchUp(ctx, a)
+	} else {
+		b.ClockSkewMS, err = clockSkew(ctx, a)
+	}
+	if err != nil {
 		return b, err
 	}
 	// Discard any restored app sockets before the daemon launches the target.
@@ -494,6 +503,31 @@ func clockSkew(ctx context.Context, a *device.Adapter) (int64, error) {
 	}
 	return a.ClockSkew(ctx)
 }
+
+// catchUp sets the clock of a guest that goes on from its saved memory. It
+// still shows the time of the save, and the emulator corrects that only some
+// seconds later. That is also what is left if the guest refuses the command.
+func catchUp(ctx context.Context, a *device.Adapter) (int64, error) {
+	skew, err := a.ClockSkew(ctx)
+	if err != nil || max(skew, -skew) <= 1000 {
+		return skew, err
+	}
+	_ = a.SetClock(ctx)
+	for wait := time.Now().Add(clockWait); ; {
+		skew, err = a.ClockSkew(ctx)
+		if err != nil || max(skew, -skew) <= 1000 || time.Now().After(wait) {
+			return skew, err
+		}
+		select {
+		case <-ctx.Done():
+			return skew, nil
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+// clockWait bounds the wait for the emulator to correct the guest's clock.
+var clockWait = 20 * time.Second
 
 func (*Provider) FocusNativeWindow(context.Context, string) error { return errors.ErrUnsupported }
 

@@ -457,6 +457,13 @@ func (a *Adapter) ClockSkew(ctx context.Context) (int64, error) {
 	return skew, err
 }
 
+// SetClock sets the guest's clock to the host's. The shell user may do that
+// since Android 9.
+func (a *Adapter) SetClock(ctx context.Context) error {
+	_, err := a.adb(ctx, "shell", "cmd", "alarm", "set-time", strconv.FormatInt(time.Now().UnixMilli(), 10))
+	return err
+}
+
 func (a *Adapter) Power(ctx context.Context, run bool) error {
 	cmd := "stop"
 	if run {
