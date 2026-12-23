@@ -155,12 +155,15 @@ Windows（`qemu-hvf-win`）和 OpenHarmony（`openharmony-qemu`）的快照还�
 ```sh
 clivm setup --target windows --fast-start
 clivm setup --target harmonyos --fast-start
+clivm setup --target android --fast-start
 clivm up --target windows --cold      # 这一次从模板重新开机
 ```
 
 `clivm up` 和 `clivm ps --json` 会报告 `start=continued`（接着运行）或 `start=booted`（真正开机）；已设置更快的启动方式却仍然开机时，`start_note` 说明原因。测试与开机过程有关时（例如自启动）请用 `--cold`。它也能让快照从磁盘开机（`--cold --snapshot NAME`），对 DevEco 模拟器同样有效。[agent 技能](skills/clivm/SKILL.md)说明了何时用哪种启动方式。
 
-升级 QEMU 或 macOS 后请重新运行一次。更换模板后，`clivm up` 会照常开机，直到再次运行该命令。`--fast-start=false` 可关闭。
+Android 上启动时间从 13 到 35 秒缩短到 4 到 8 秒。这些会话使用 AVD 的独立副本，`clivm down` 后安装的内容不保留，多个会话可以同时运行。
+
+升级 QEMU、Android 模拟器或 macOS 后请重新运行一次。更换模板后，`clivm up` 会照常开机，直到再次运行该命令。`--fast-start=false` 可关闭。
 
 在项目配置 `clivm.yaml` 中指定 `snapshot`，以后运行 `clivm up` 即可默认从该快照启动。
 
@@ -171,7 +174,7 @@ app_id: com.clivm.verifylab
 snapshot: app-v1.2
 ```
 
-本地执行 `clone` 时，副本与原快照共享未修改的磁盘块，实现零拷贝克隆。如需复制到其他目录、NAS 或同事的电脑，先用 `export` 导出可迁移的归档文件。
+本地执行 `clone` 时，副本与原快照共享未修改的磁盘块，实现零拷贝克隆。如需复制到其他目录、NAS 或同事的电脑，先用 `export` 导出可迁移的归档文件。Android 快照不支持导出，因为模拟器把其中一部分存放在 AVD 里。
 
 ```sh
 clivm snapshot clone app-v1.2 app-v1.2-experiment

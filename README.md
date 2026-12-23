@@ -155,12 +155,15 @@ Plain `clivm up` can start as fast. This boots the template once, saves the runn
 ```sh
 clivm setup --target windows --fast-start
 clivm setup --target harmonyos --fast-start
+clivm setup --target android --fast-start
 clivm up --target windows --cold      # boot the template this time
 ```
 
 `clivm up` and `clivm ps --json` report `start=continued` or `start=booted`, and a `start_note` if a guest booted although a faster start is set up. Use `--cold` when a test depends on the boot itself, such as one of autostart. It also boots a snapshot from its disk (`--cold --snapshot NAME`) and works for DevEco's emulator. The [agent skill](skills/clivm/SKILL.md) tells agents when to use which start.
 
-Run it again after an update of QEMU or macOS. After a change of the template, `clivm up` boots until you do. `--fast-start=false` turns it off.
+On Android this takes 4 to 8 seconds instead of 13 to 35. Those sessions work on their own copy of the AVD, so what they install is gone after `clivm down`, and several can run at once.
+
+Run it again after an update of QEMU, the Android emulator or macOS. After a change of the template, `clivm up` boots until you do. `--fast-start=false` turns it off.
 
 To make the snapshot the default for `clivm up`, set `snapshot` in `clivm.yaml`.
 
@@ -171,7 +174,7 @@ app_id: com.clivm.verifylab
 snapshot: app-v1.2
 ```
 
-The local `clone` command creates a zero-copy snapshot by sharing unchanged disk blocks. To move the snapshot to another directory, a NAS or a teammate’s machine, export a portable archive.
+The local `clone` command creates a zero-copy snapshot by sharing unchanged disk blocks. To move the snapshot to another directory, a NAS or a teammate’s machine, export a portable archive. Android snapshots can’t be exported, because the emulator keeps part of them in the AVD.
 
 ```sh
 clivm snapshot clone app-v1.2 app-v1.2-experiment

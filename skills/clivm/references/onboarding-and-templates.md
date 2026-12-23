@@ -91,7 +91,7 @@ window or replace an endpoint CLIVM manages are rejected.
 
 | Target | Variables |
 | --- | --- |
-| Android | `CLIVM_ANDROID_GPU` sets the emulator `-gpu` mode (default `host` on macOS, and `swiftshader_indirect` elsewhere and with a snapshot). `CLIVM_ANDROID_EMULATOR_ARGS` adds emulator options, such as `-memory 4096`. |
+| Android | `CLIVM_ANDROID_GPU` sets the emulator `-gpu` mode (default `host` on macOS and `swiftshader_indirect` elsewhere; a snapshot always starts with the mode it was saved with). `CLIVM_ANDROID_EMULATOR_ARGS` adds emulator options, such as `-memory 4096`. |
 | Windows | `CLIVM_QEMU_DISPLAY`, `CLIVM_QEMU_RESOLUTION`, `CLIVM_QEMU_DISK_BUS`, `CLIVM_QEMU_EXTRA_ARGS` and `CLIVM_QEMU_BOOT_TIMEOUT` (default 3m; a busy host needs longer). |
 | macOS, apple-vz | `CLIVM_VZ_CPUS` (default 4), `CLIVM_VZ_MEMORY_MIB` (default 8192, at least 4096) and `CLIVM_VZ_DISPLAY` (default `1440x900@80`; at 150 PPI or more the guest uses a 2x backing scale, and UI bounds, screenshots and coordinate taps stay in frame pixels). `CLIVM_VZ_RUNNER` names a runner binary. |
 | macOS, UniXNU | `CLIVM_UNIXNU_GPU` (`virtio-gpu`, `ramfb`, or `droidvm-gpu` with crosvm), `CLIVM_UNIXNU_RESOLUTION` and, with QEMU, `CLIVM_UNIXNU_EXTRA_ARGS`. |
@@ -197,6 +197,7 @@ snapshot: app-v1.2
 For a local zero-copy CoW clone, run `clone`. To transfer a snapshot across
 directories, via a NAS or to a teammate’s machine, use `export` to create a
 portable archive. Check that the saved test data is suitable for sharing.
+Android snapshots cannot be exported: part of them stays in the AVD.
 
 ```sh
 clivm snapshot clone app-v1.2 app-v1.2-experiment
@@ -226,7 +227,7 @@ does:
 | --- | --- | --- | --- |
 | Windows (`qemu-hvf-win`), OpenHarmony (`openharmony-qemu`) | continues with fast start on, else boots | continues on the host that saved it, else boots | boots the template or the snapshot's disk |
 | HarmonyOS (`deveco-emu`) | continues the copy that `clivm setup --deveco` prepared | boots | boots |
-| Android | boots | continues | boots; refused with `--snapshot` |
+| Android | continues with fast start on, else boots | continues, or fails with the reason | boots; refused with `--snapshot` |
 | macOS (`apple-vz`) | boots | continues, with the app still running | boots; refused with `--snapshot` |
 | iOS | boots | boots | boots |
 
@@ -234,11 +235,20 @@ does:
 disk of this session. On macOS it goes back to the template or snapshot, and on
 iOS it erases the simulator with its apps and data. Android refuses it.
 
-`clivm setup --target windows --fast-start` (or `harmonyos`) boots the template
+`clivm setup --target windows --fast-start` (or `harmonyos`, `android`) boots the template
 once, lets it settle, saves that guest as the snapshot `fast-start-...` and has
 plain `clivm up` start from it. It holds no app and no data of a project.
 `--fast-start=false` turns it off and deletes the snapshot. For DevEco, repeat
 `clivm setup --target harmonyos --deveco NAME --force` instead.
+
+With fast start on, an Android session gets its own copy of the AVD's disk:
+what it installs is gone after `clivm down`, and several sessions can use the
+AVD at once. The emulator cannot save such a session: to make an app snapshot,
+start with `clivm up --cold`, prepare the app and save that session. A session
+from an app snapshot cannot be saved again either. Without it, or with `--cold`, a session writes to the AVD itself,
+and only one can run. An AVD set to Cold Boot ignores saved states: choose
+Quick Boot for it in Android Studio, or set `fastboot.forceColdBoot=no` in its
+`config.ini`.
 
 A saved memory state only fits the QEMU, guest settings, template and system
 version of the host it was made with. Otherwise the guest boots, and
@@ -248,6 +258,8 @@ version of the host it was made with. Otherwise the guest boots, and
 - The memory did not fit or failed: usual after an update of QEMU or the host's
   system. Repeat the setup, or save the app snapshot again. Until then the
   snapshot boots from its disk, with its app and data.
+- Android: the AVD's settings or system image have changed, or the emulator did
+  not load the state. Repeat the setup, or save the app snapshot again.
 - An older Windows helper cannot set the guest's clock forward: run
   `clivm template prepare` again.
 

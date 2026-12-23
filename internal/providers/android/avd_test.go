@@ -215,6 +215,9 @@ func TestAVDSnapshotRestore(t *testing.T) {
 	if cmd := strings.Join(args, " "); err != nil || !strings.Contains(cmd, "-read-only -snapshot "+tag) || !strings.Contains(cmd, "-gpu host") {
 		t.Fatal(args, err)
 	}
+	if _, err := fork.SaveSnapshot(ctx, "fork", t.TempDir(), providers.SnapshotSaveOptions{Name: "v2"}); err == nil || !strings.Contains(err.Error(), "--cold") {
+		t.Fatal(err)
+	}
 	if err := fork.SnapshotFits(dir); err != nil {
 		t.Fatal(err)
 	}

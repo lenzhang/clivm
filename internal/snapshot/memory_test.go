@@ -107,3 +107,21 @@ func TestFitsTemplate(t *testing.T) {
 		t.Fatal("the template has changed")
 	}
 }
+
+// The disk's part of an Android snapshot is in the AVD, so an archive would
+// hold a guest's memory and be of no use elsewhere.
+func TestExportAndroid(t *testing.T) {
+	s := NewStore(t.TempDir())
+	if _, err := s.Create(t.Context(), p.SnapshotInfo{Name: "avd", Target: p.TargetAndroid, Provider: "android-avd"}, "", func(dir string) (providers.SnapshotArtifact, error) {
+		return providers.SnapshotArtifact{}, os.WriteFile(filepath.Join(dir, "ram.bin"), []byte("secret"), 0600)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "avd.tar.gz")
+	if _, err := s.Export(t.Context(), "avd", out, false); !errors.Is(err, ErrInvalid) {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+}

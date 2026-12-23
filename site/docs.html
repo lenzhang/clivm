@@ -273,7 +273,7 @@ snapshot: app-v1.2</code></pre>
       <h3 data-en="Clone locally or transfer a snapshot">本地零拷贝克隆与跨主机复制</h3>
       <p data-en="Use clone to give an experiment its own named snapshot. This local zero-copy operation shares unchanged disk blocks with the original.">用 clone 为实验创建独立命名的快照。本地克隆采用写时复制，共享未变更的磁盘块，无需复制整块磁盘。</p>
       <pre><code>clivm snapshot clone app-v1.2 app-v1.2-experiment</code></pre>
-      <p data-en="To copy a snapshot to another directory, a NAS or a teammate’s machine, export a portable archive. Use test data suitable for sharing.">如需将快照复制到其他目录、NAS 或同事的电脑，先导出可迁移的归档文件。分享前确认快照中的测试数据可以外发。</p>
+      <p data-en="To copy a snapshot to another directory, a NAS or a teammate’s machine, export a portable archive. Use test data suitable for sharing. Android snapshots can’t be exported, because the emulator keeps part of them in the AVD.">如需将快照复制到其他目录、NAS 或同事的电脑，先导出可迁移的归档文件。分享前确认快照中的测试数据可以外发。Android 快照不支持导出，因为模拟器把其中一部分存放在 AVD 里。</p>
       <pre><code>clivm snapshot export app-v1.2 ./app-v1.2.tar.gz</code></pre>
       <p data-en="Copy the archive to its destination and run import there. CLIVM verifies the SHA-256 checksum during import.">将归档文件复制到目标位置后，在目标端运行 import。CLIVM 会在导入时校验 SHA-256。</p>
       <pre><code>clivm snapshot import ./app-v1.2.tar.gz --name app-v1.2</code></pre>

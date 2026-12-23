@@ -71,7 +71,8 @@ Read `start` in the output of `up` or `ps --json` before you draw conclusions:
   session is as good as any other. Go on with the task, do not retry, and
   pass the command it names on to the user.
 
-Continued guests need about 3 seconds (Windows, OpenHarmony) or 7 (DevEco). A
+Continued guests need about 3 seconds (Windows, OpenHarmony) or 4 to 8 (Android,
+DevEco). A
 boot takes 10 to 30 seconds, and minutes on a busy host, so allow `clivm up`
 at least 5 minutes before you call it stuck. If boots time out, look for the
 low priority warning of `clivm doctor` and tell the user about its fix.
@@ -81,7 +82,7 @@ such as a wrong time, a dead service or a lost connection, repeat it once with
 `--cold` and report both results. Use `--cold` too when several sessions must
 not share random state, as in tests of generated keys or IDs.
 
-`clivm doctor --target windows` (or `harmonyos`) shows whether `fast start` is
+`clivm doctor --target windows` (or `harmonyos`, `android`) shows whether `fast start` is
 on. If it is off or not usable and the task needs many starts, suggest
 `clivm setup --target windows --fast-start`. It boots a guest once, takes about
 2 minutes and 3 GB, and changes the default for every project on the host, so
@@ -117,6 +118,8 @@ On all five platforms, save a prepared session with
 Before reuse, run `clivm snapshot list` and `clivm snapshot inspect app-v1.2`.
 Confirm the target and app match the task.
 
+- On Android, start the session that you save with `clivm up --cold`. Part of
+  the snapshot stays in the AVD, so it works only there and has no export.
 - Run `clivm up --snapshot app-v1.2` or set `snapshot: app-v1.2` in `clivm.yaml`
   to use the pre-installed app directly. Each session gets a fresh CoW clone
   or qcow2 overlay and runs the Restore Barrier. Concurrent sessions leave

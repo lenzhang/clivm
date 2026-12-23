@@ -218,6 +218,10 @@ func (s *Store) Export(ctx context.Context, name, output string, standalone bool
 		return result, err
 	}
 	defer s.unpin(name)
+	if info.Provider == "android-avd" {
+		// The rest is its memory, which can hold secrets.
+		return result, fmt.Errorf("%w: %s cannot leave this computer, as the Android emulator keeps the disk's part of it in the AVD. Export the app's APK and test data instead", ErrInvalid, name)
+	}
 	if output == "" {
 		return result, ErrInvalid
 	}

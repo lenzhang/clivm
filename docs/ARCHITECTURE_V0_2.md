@@ -171,11 +171,11 @@ clivm snapshot inspect app-v1.2
 
 - **恢复与隔离**。运行 `clivm up --snapshot app-v1.2`，或在项目配置 `clivm.yaml` 中设置 `snapshot: app-v1.2` 后运行 `clivm up`。存储层为每个会话创建独立的写时复制（CoW）克隆或 `qcow2` 增量盘。并行会话共享只读快照，写入仅对当前会话可见。macOS 例外：macOS 快照保存的是运行中的虚拟机，恢复时会带回它的机器标识，同一时间只能运行一份。因此同一快照（包括它的克隆）已在运行时，再次 `clivm up --snapshot` 会立即返回 `host_busy`。
 - **内存快照**。Windows（`qemu-hvf-win`）和 OpenHarmony（`openharmony-qemu`）的快照同时保存客户机的内存和设备状态，恢复时客户机接着运行，不再开机，恢复屏障随后校正时钟、重置网络，并重新启动应用。状态只适用于相同的 QEMU 版本、启动参数、固件和宿主机系统；不匹配、无法载入或未通过恢复屏障时，客户机改从快照的磁盘开机。`clivm snapshot save --disk-only` 只保存磁盘。
-- **快速启动**。`clivm setup --target windows|harmonyos --fast-start` 把模板启动一次并存成快照，之后不指定快照的 `clivm up` 都从它开始。守护进程核对模板文件的大小和修改时间，模板变化后照常开机。`clivm up --cold` 跳过该快照。
+- **快速启动**。`clivm setup --target windows|harmonyos|android --fast-start` 把模板启动一次并存成快照，之后不指定快照的 `clivm up` 都从它开始。守护进程核对模板文件的大小和修改时间，模板变化后照常开机。Android 没有模板目录，由 provider 的 `SnapshotFits` 核对 AVD 设置和系统镜像；恢复时沿用保存时的显卡模式（见快照的 `hardware.ini`），并用客户机内核的 `boot_id` 确认确实接着运行。从快速启动开始的 Android 会话以 `-read-only` 运行，不写入 AVD，可以并行。`clivm up --cold` 跳过该快照。
 - **启动方式**。`SessionInfo.start` 为 `continued`（从保存的内存接着运行）或 `booted`（真正开机），由恢复屏障的 `BarrierReport.Continued` 得出，只有 `reset device` 会改变它。本应接着运行却开了机时，`start_note` 说明原因。`UpRequest.cold` 经 `InstanceSpec.Cold` 传给 provider：QEMU 和 DevEco 忽略保存的内存，从磁盘开机；macOS 和 Android 的快照只能接着运行，因此拒绝该选项。
 - **应用版本**。省略 `--artifact` 时直接启动预装应用。执行 `clivm up --snapshot app-v1.2 --artifact build/new.hap` 时，先恢复快照，再在该会话中升级应用。两种启动方式都要经过恢复屏障。
 - **本地克隆**。`clivm snapshot clone app-v1.2 app-v1.2-experiment` 创建独立命名的快照副本。CoW 共享未修改的磁盘块，实现零拷贝克隆。
-- **归档迁移**。用 `clivm snapshot export app-v1.2 ./app-v1.2.tar.gz` 导出可迁移的归档。复制到其他目录、NAS 或同事的电脑后，在目标端执行 `clivm snapshot import ./app-v1.2.tar.gz --name app-v1.2`，导入时校验 SHA-256。
+- **归档迁移**。用 `clivm snapshot export app-v1.2 ./app-v1.2.tar.gz` 导出可迁移的归档。复制到其他目录、NAS 或同事的电脑后，在目标端执行 `clivm snapshot import ./app-v1.2.tar.gz --name app-v1.2`，导入时校验 SHA-256。Android 快照例外：模拟器把磁盘状态存在 AVD 的 qcow2 里，CLIVM 的目录只有内存，因此拒绝导出；以 `-read-only` 运行的会话（从快照或快速启动开始）也不能再存快照，需用 `clivm up --cold` 开始。
 - **删除**。只有当所有依赖实验快照的会话都已结束，才能执行 `clivm snapshot delete app-v1.2-experiment`。
 
 ### 5.3 恢复屏障（Restore Barrier）与会话身份

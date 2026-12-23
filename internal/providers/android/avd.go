@@ -674,6 +674,14 @@ func (r *Provider) SaveSnapshot(ctx context.Context, id, dir string, opts provid
 	if err != nil {
 		return out, err
 	}
+	r.mu.Lock()
+	readOnly := r.readOnly
+	r.mu.Unlock()
+	if readOnly {
+		// The emulator keeps the disk's part of a snapshot in the AVD, which
+		// this session does not write to.
+		return out, errors.New("this session goes on from a saved guest on its own copy of the AVD's disk, which the emulator cannot save: start with clivm up --cold, prepare the app there and save that session")
+	}
 	path, err := r.tagDir(tag)
 	if err != nil {
 		return out, err
