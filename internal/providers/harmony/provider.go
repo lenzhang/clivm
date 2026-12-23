@@ -250,6 +250,7 @@ type instance struct {
 	// continued tells that the guest goes on from such a state, until the
 	// barrier has passed.
 	continued bool
+	note      string // why it booted instead, until the barrier has passed
 	cmd       *exec.Cmd
 	done      chan struct{}
 }
@@ -467,8 +468,25 @@ func (p *HarmonyProvider) args(i *instance) []string {
 // errEmulatorExited reports an emulator that ended before its guest answered.
 var errEmulatorExited = errors.New("emulator exited")
 
+// errEmulatorKilled reports one that something other than CLIVM killed.
+var errEmulatorKilled = fmt.Errorf("%w: killed", errEmulatorExited)
+
 func (p *HarmonyProvider) Start(ctx context.Context, id string) error {
 	err := p.start(ctx, id)
+	// DevEco's emulator-crash-service kills an emulator that it takes for
+	// stuck, which happens now and then to one that boots on a busy host.
+	if errors.Is(err, errEmulatorKilled) && ctx.Err() == nil {
+		log.Printf("Booting DevEco device %q again, as its emulator was killed during the start", p.cfg.Name)
+		p.mu.Lock()
+		if i := p.instances[id]; i != nil {
+			if i.continued {
+				i.note = "the emulator was killed while it continued the device's Quick Boot state"
+			}
+			i.boot = true // the disks no longer fit a saved memory
+		}
+		p.mu.Unlock()
+		err = p.start(ctx, id)
+	}
 	if !errors.Is(err, errEmulatorExited) || !strings.Contains(err.Error(), "Unknown option") {
 		return err
 	}
@@ -682,13 +700,20 @@ func (p *HarmonyProvider) exitError(i *instance, cmd *exec.Cmd) error {
 	fmt.Fprintf(&b, "DevEco Emulator %q exited before boot completed: %s", p.cfg.Name, status)
 	appendLog(&b, i)
 	b.WriteString("\nhint: CLIVM_HARMONY_EMULATOR must name a device from DevEco Studio Device Manager whose system image is installed (see CLIVM_HARMONY_IMAGE_ROOT)")
-	return &exitedError{b.String()}
+	cause := errEmulatorExited
+	if status == "signal: killed" {
+		cause = errEmulatorKilled
+	}
+	return &exitedError{b.String(), cause}
 }
 
-type exitedError struct{ text string }
+type exitedError struct {
+	text  string
+	cause error
+}
 
 func (e *exitedError) Error() string { return e.text }
-func (e *exitedError) Unwrap() error { return errEmulatorExited }
+func (e *exitedError) Unwrap() error { return e.cause }
 
 func (*HarmonyProvider) Pause(context.Context, string) error  { return errors.ErrUnsupported }
 func (*HarmonyProvider) Resume(context.Context, string) error { return errors.ErrUnsupported }
@@ -725,8 +750,19 @@ func (p *HarmonyProvider) Reset(ctx context.Context, id string, scope protocol.R
 	if err != nil {
 		return err
 	}
-	_, err = h.Run(ctx, "shell", "reboot")
-	return err
+	// Restart the emulator with the session's disks. A reboot inside the
+	// guest returns at once, and hdc loses the guest while it is down.
+	h.syncGuest(ctx)
+	p.mu.Lock()
+	i := p.instances[id]
+	if i == nil {
+		p.mu.Unlock()
+		return errors.New("unknown emulator")
+	}
+	i.boot = true
+	i.stop()
+	p.mu.Unlock()
+	return p.Start(ctx, id)
 }
 
 func (p *HarmonyProvider) VerifyRestoreBarrier(ctx context.Context, id string) (providers.BarrierReport, error) {
@@ -737,12 +773,13 @@ func (p *HarmonyProvider) VerifyRestoreBarrier(ctx context.Context, id string) (
 		if i != nil {
 			// A later reset reboots the guest.
 			r.Continued, i.continued = i.continued, false
+			r.StartNote, i.note = i.note, ""
 		}
 		p.mu.Unlock()
 		return r, nil
 	}
 	// Every start from a saved state has its faults, see PrepareDevice.
-	saved := ctx.Err() == nil && i != nil && i.cmd != nil && p.quickBoot(i)
+	saved := ctx.Err() == nil && i != nil && i.cmd != nil && i.continued
 	p.mu.Unlock()
 	if !saved {
 		return r, err
