@@ -177,6 +177,9 @@ func (r *VZProvider) Create(ctx context.Context, s providers.InstanceSpec) (*pro
 	}
 	restored := ""
 	if s.CheckpointPath != "" {
+		if s.Cold {
+			return nil, errors.New("a macOS snapshot holds a running VM and cannot boot: leave out --cold, or start without --snapshot")
+		}
 		restored = restoreKey(s.TemplateDir, s.CheckpointPath)
 		for _, other := range r.machines {
 			if other.restored == restored {
@@ -185,9 +188,6 @@ func (r *VZProvider) Create(ctx context.Context, s providers.InstanceSpec) (*pro
 		}
 	}
 	if s.CheckpointPath != "" {
-		if s.Cold {
-			return nil, errors.New("a macOS snapshot holds a running VM and cannot boot: leave out --cold, or start without --snapshot")
-		}
 		if _, ok := r.Runner.(VZRestoreRunner); !ok {
 			return nil, errors.New("checkpoint requires a restore-capable VZ runner")
 		}
