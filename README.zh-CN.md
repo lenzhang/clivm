@@ -12,6 +12,7 @@ CLIVM 让编程 Agent 在本机验证刚构建的 **macOS、Windows、iOS、Andr
 
 - **几秒就绪。** `clivm up` 从保存的内存接着运行已开机的系统。Windows 和 OpenHarmony 约 2.4 秒就能用上你的应用，完整开机则要 15 秒和 12 秒。
 - **接近 60 帧的远程画面。** 在分享页面拖动窗口、滚动列表依然流畅。画面由 Apple 媒体引擎硬件压缩，静止时不传输数据。
+- **不接 iPhone 也能测真机包（实验功能）。** 在虚拟机里的 iOS 上直接安装 `.ipa`，临时签名（ad hoc）的包即可。每台手机都有自己的 UDID、网络和数据，可以同时运行多台相同配置的手机。详见[测试 iOS 真机包](#不接-iphone-测试-ios-真机包实验功能)。
 - **五端直接读取原生语义控件树。** Agent 用 `clivm ui` 获取控件引用，按引用执行操作，无需每一步都截图交给视觉模型识别。
 - **复用预装应用。** 登录后保存快照，后续可从同一份快照并行启动独立会话，也可通过写时复制在本地克隆快照。
 - **核对实际写入的数据。** 模拟弱网或单次 HTTP 请求失败，再查询应用沙盒内的 SQLite 数据库，确认应用保存了什么。
@@ -44,6 +45,8 @@ clivm doctor
 
 脚本下载最新发布包，使用 `checksums.txt` 校验 SHA-256。安装预编译版本无需 Go。若无可用发布包，脚本会用 Git 克隆仓库并用 Go 1.25+ 编译。Windows 用户可从 [GitHub Releases](https://github.com/lenzhang/clivm/releases) 下载并解压对应的 ARM64 或 AMD64 ZIP 文件。
 
+**本文介绍的 iOS 功能比 v0.7.0 新。** 通过 baguette 操作界面，以及在虚拟 iPhone 上运行真机包，都将随下一个版本发布。在此之前，请检出 `main` 分支，在仓库根目录运行 `sh ./site/install.sh`。
+
 通过 `CLIVM_BIN_DIR` 指定安装目录。若目录中已有名为 `clivm` 的脚本，安装程序会停止。仅在确认需要覆盖时传入 `--force` 或设置 `CLIVM_FORCE=1`。
 
 在 CLIVM 仓库根目录执行 `sh ./site/install.sh` 会直接编译本地源码。添加 `--release` 可优先下载发布包。也可以用 Go 1.25+ 将三个命令编译到仓库的 `bin/` 目录。
@@ -68,7 +71,7 @@ export PATH="$PWD/bin:$PATH"
 | --- | --- | --- |
 | Android | `clivm setup --target android` | 安装 Android SDK，创建测试用 AVD（`CLIVM_ANDROID_AVD`）。[`clivm-fastui.jar`](native/android-fastui/) 为可选组件，未安装时用 UI Automator 读取控件树。 |
 | iOS | `clivm setup --target ios` | 在 Xcode 中安装模拟器运行时，设置 `CLIVM_IOS_TEMPLATE_UDID`。操作界面和流畅的画面分享需要安装 [baguette](https://github.com/tddworks/baguette)：`brew install baguette`。也可以用 `CLIVM_IOS_WDA_URL` 指向 WebDriverAgent，但同一时间只能操作一个会话。`deploy`、`screenshot`、`state sql` 和 `act launch` 只需 `simctl`。 |
-| iOS 真机包（实验功能） | `clivm setup --target ios --vphone VPhone.bundle` | 安装 `.ipa` 需要 `--provider vphone`，它用 [vphone-cli](https://github.com/Lakr233/vphone-cli) 在虚拟机里运行 iOS，要求 M2 或更新的 Mac。可以同时运行多台相同配置的手机，每台有自己的 UDID 和数据。不校验签名和权限。详见 [vphone](skills/clivm/references/onboarding-and-templates.md#vphone)。 |
+| iOS 真机包（实验功能） | `clivm setup --target ios --vphone VPhone.bundle` | 需要 [vphone-cli](https://github.com/Lakr233/vphone-cli)、M2 或更新的 Mac，以及 20 GB 磁盘空间（安装期间 40 GB）。详见[下文](#不接-iphone-测试-ios-真机包实验功能)。 |
 | macOS | `clivm setup --target macos --dir ~/.clivm/templates/macos` | 在 macOS 27 或更高版本上运行 `clivm template prepare --target macos --name macos --download` 生成模板。该命令安装本机支持的最新 macOS，跳过设置助理创建用户，并安装和授权[虚拟机内的辅助程序](native/macos-helper/)。默认的 `apple-vz` 通过 [VZ 运行器](native/macos-vz-runner/)在后台运行模板。使用 `unixnu-virt` 时，请将 setup 指向 UniXNU 模板 |
 | Windows | `clivm setup --target windows --dir ./templates/windows` | 安装 QEMU 和 swtpm，设置 `CLIVM_WIN_FIRMWARE`，准备装有辅助程序的 Windows ARM64 镜像。已装好的镜像可用 `clivm template prepare --target windows` [完成准备](internal/providers/qemu/README.md#prepare-a-windows-template) |
 | HarmonyOS / OpenHarmony | `clivm setup --target harmonyos` | 准备 QEMU 和 `qemu-img`。配置时会复用经验证可用的 `hdc`，可来自 DevEco Studio 或由 `CLIVM_HDC_PATH` 指定。若 SDK 下载失败，下次运行时会复用已下载的 QEMU 镜像。 |
@@ -76,6 +79,30 @@ export PATH="$PWD/bin:$PATH"
 **不启动模拟器运行 Android 应用（实验功能）。** 安装 [apksim](https://github.com/aglose/apksim) 后，`clivm up --target android --provider apksim` 可在 Apple 芯片的 Mac 上直接运行单个 APK，约 3 秒就绪，适合改界面和批量运行简短的界面测试。它不显示 WebView 内容，也没有 Google 服务；应用代码以当前用户身份运行，不在虚拟机里，因此请只用于自己构建的应用，最终结果仍以模拟器为准。详见 [apksim 说明](skills/clivm/references/onboarding-and-templates.md#apksim)。
 
 测试标准 `.hap` 应用时，默认的 **`openharmony-qemu` 无需安装 DevEco Studio，也无需登录华为账号**。如需验证商业版 HMS Kits，请先在 DevEco Studio 中创建模拟器，运行 `clivm setup --target harmonyos --deveco 模拟器名称`，再用 `clivm up --target harmonyos --provider deveco-emu` 启动。详见[平台配置指南](https://lenzhang.github.io/clivm/docs.html#install)。
+
+### 不接 iPhone 测试 iOS 真机包（实验功能）
+
+模拟器只能运行为模拟器构建的包。`--provider vphone` 在虚拟机里运行 iOS 本身，可以安装 `.ipa` 或为 `iphoneos` 构建的 `.app`，不需要改动 Mac 的安全设置。
+
+下载 [vphone-cli](https://github.com/Lakr233/vphone-cli) 的发布包，解压到 `~/.clivm/vphone`，然后运行一次配置命令。整个过程约 20 分钟，会从 Apple 下载 13 GB。
+
+```sh
+clivm setup --target ios --vphone ~/.clivm/vphone/VPhone.bundle
+clivm up --target ios --provider vphone --artifact Demo.ipa
+```
+
+**同时运行多台相同配置的手机。** 每次 `clivm up` 都会启动一台新手机。测试需要几台就启动几台，用会话 ID 区分。
+
+```sh
+for n in 1 2; do
+  clivm up --target ios --provider vphone --artifact Demo.ipa --json > phone$n.json &
+done
+wait
+```
+
+每台约占 3.4 GB 内存，20 到 28 秒后应用就绪，两台一起启动也是如此。默认上限会给 Mac 留出余量，18 核、64 GB 内存的机器上是 4 台。`clivm doctor --target ios` 会显示本机的上限，专用测试机可以用 `CLIVM_VPHONE_MAX` 调高。从同一份快照启动的手机会保留登录状态，但 `identifierForVendor` 也相同。
+
+**以下项目仍需用真实 iPhone 检查。** 应用安装时会重新签名，签名、描述文件或权限配置有误也不会报错。没有 App Store、Apple 推送、相机和 Face ID，运行速度也不代表真机。vphone-cli 会修改 Apple 固件，使其能在虚拟机里运行，是否允许这样使用请自行判断。详见 [vphone 说明](skills/clivm/references/onboarding-and-templates.md#vphone)。
 
 ## 60 秒走完一次验证流程
 
@@ -139,7 +166,7 @@ clivm down
 
 ## 何时需要截图补充控件树
 
-`clivm ui` 在 macOS 上使用 AXUIElement，在 Windows 上使用 UI Automation，在 Android 上使用常驻 FastUI 服务，在 iOS 上使用 baguette（客户机内无需测试程序），在 HarmonyOS / OpenHarmony 上使用 ArkUI uitest。以 Android 15 ARM64 模拟器为例，FastUI 省去了每次启动进程和导出 XML 的开销，单次读取耗时从 `uiautomator dump` 的 **1,904 ms** 降至 **2.66 ms**，速度提升约 **715 倍**。
+`clivm ui` 在 macOS 上使用 AXUIElement，在 Windows 上使用 UI Automation，在 Android 上使用常驻 FastUI 服务，在 iOS 模拟器上使用 baguette（客户机内无需测试程序），在虚拟 iPhone 上使用 iOS 无障碍接口，在 HarmonyOS / OpenHarmony 上使用 ArkUI uitest。以 Android 15 ARM64 模拟器为例，FastUI 省去了每次启动进程和导出 XML 的开销，单次读取耗时从 `uiautomator dump` 的 **1,904 ms** 降至 **2.66 ms**，速度提升约 **715 倍**。
 
 以下四种情况可用 `clivm screenshot screen.png` 核对实际画面。
 
@@ -194,7 +221,7 @@ app_id: com.clivm.verifylab
 snapshot: app-v1.2
 ```
 
-本地执行 `clone` 时，副本与原快照共享未修改的磁盘块，实现零拷贝克隆。如需复制到其他目录、NAS 或同事的电脑，先用 `export` 导出可迁移的归档文件。Android 快照不支持导出，因为模拟器把其中一部分存放在 AVD 里。
+本地执行 `clone` 时，副本与原快照共享未修改的磁盘块，实现零拷贝克隆。如需复制到其他目录、NAS 或同事的电脑，先用 `export` 导出可迁移的归档文件。Android 快照不支持导出，因为模拟器把其中一部分存放在 AVD 里。虚拟 iPhone 的快照保存在 vphone 的虚拟机库中，同样不能导出。
 
 ```sh
 clivm snapshot clone app-v1.2 app-v1.2-experiment

@@ -12,6 +12,7 @@ CLIVM lets your coding agent verify a fresh app build locally on **macOS, Window
 
 - **Ready in seconds.** `clivm up` continues an already booted guest from saved memory. Windows and OpenHarmony run your app after about 2.4 seconds instead of 15 and 12.
 - **Watch and operate at close to 60 fps.** A shared screen stays smooth while you drag windows or scroll lists. Apple's media engine compresses the picture, and a still screen sends nothing.
+- **Test iOS device builds without an iPhone (experimental).** Install an `.ipa` on iOS in a virtual machine. An ad hoc signed build is enough, and each phone you start has its own UDID, network and data, so several equal phones run side by side. See [iOS device builds](#ios-device-builds-without-an-iphone-experimental).
 - **Read native UI trees on all five platforms.** `clivm ui` reads each platform’s semantic tree directly. Agents act on short references without sending a screenshot to a vision model at every step.
 - **Reuse a pre-installed app.** Save a snapshot after sign-in, then start isolated sessions in parallel or clone the snapshot locally with copy-on-write.
 - **Check what actually changed.** Simulate a weak network or a one-off HTTP failure, then query SQLite in the app sandbox to see what the app saved.
@@ -44,6 +45,8 @@ clivm doctor
 
 The installer verifies the latest release against `checksums.txt`. Prebuilt binaries need no Go installation. If the archive is unavailable, the script clones the repository and builds with Git and Go 1.25+. Windows users can extract the matching ARM64 or AMD64 ZIP from [GitHub Releases](https://github.com/lenzhang/clivm/releases).
 
+**iOS support described here is newer than v0.7.0.** UI interaction through baguette and device builds on virtual iPhones come with the next release. Until then, run `sh ./site/install.sh` in a checkout of `main`.
+
 Set `CLIVM_BIN_DIR` to change the destination. The installer preserves an existing `clivm` wrapper script unless you pass `--force` or set `CLIVM_FORCE=1`.
 
 From a CLIVM checkout, `sh ./site/install.sh` builds the local sources. Add `--release` to try the release first. To build the three Go commands into a project directory instead, use Go 1.25+.
@@ -68,7 +71,7 @@ export PATH="$PWD/bin:$PATH"
 | --- | --- | --- |
 | Android | `clivm setup --target android` | Android SDK and a test AVD (`CLIVM_ANDROID_AVD`). [`clivm-fastui.jar`](native/android-fastui/) is optional. UI reads fall back to UI Automator. |
 | iOS | `clivm setup --target ios` | Xcode Simulator runtime and `CLIVM_IOS_TEMPLATE_UDID`. Install [baguette](https://github.com/tddworks/baguette) for UI interaction and smooth sharing: `brew install baguette`. A WebDriverAgent at `CLIVM_IOS_WDA_URL` also works, for one session at a time. `deploy`, `screenshot`, `state sql` and `act launch` work through `simctl` alone. |
-| iOS device builds (experimental) | `clivm setup --target ios --vphone VPhone.bundle` | An `.ipa` needs `--provider vphone`, which runs iOS in a virtual machine with [vphone-cli](https://github.com/Lakr233/vphone-cli) on a Mac with an M2 or newer. Several equal phones can run at once, each with its own UDID and data. Signatures and entitlements are not checked. See [vphone](skills/clivm/references/onboarding-and-templates.md#vphone). |
+| iOS device builds (experimental) | `clivm setup --target ios --vphone VPhone.bundle` | [vphone-cli](https://github.com/Lakr233/vphone-cli) on a Mac with an M2 or newer, and 20 GB of disk (40 GB during setup). See [below](#ios-device-builds-without-an-iphone-experimental). |
 | macOS | `clivm setup --target macos --dir ~/.clivm/templates/macos` | A template from `clivm template prepare --target macos --name macos --download`, on macOS 27 or later. Prepare installs the newest macOS, creates its user without Setup Assistant, and installs and authorizes the [guest helper](native/macos-helper/). The default `apple-vz` runs it headlessly with the [VZ runner](native/macos-vz-runner/). For `unixnu-virt`, point setup at a UniXNU template |
 | Windows | `clivm setup --target windows --dir ./templates/windows` | QEMU, swtpm, `CLIVM_WIN_FIRMWARE` and a Windows ARM64 image with the guest helper. [Prepare an installed image](internal/providers/qemu/README.md#prepare-a-windows-template) with `clivm template prepare --target windows` |
 | HarmonyOS / OpenHarmony | `clivm setup --target harmonyos` | QEMU and `qemu-img`. Setup reuses a verified `hdc` from DevEco Studio or `CLIVM_HDC_PATH`. If the SDK download fails, setup keeps the downloaded QEMU images for the next run. |
@@ -76,6 +79,30 @@ export PATH="$PWD/bin:$PATH"
 **Android without an emulator (experimental).** With [apksim](https://github.com/aglose/apksim) installed, `clivm up --target android --provider apksim` runs a single APK directly on an Apple silicon Mac and has it ready in about 3 seconds. It suits UI work and batches of short UI tests. WebViews stay blank, there are no Google services, and the app's code runs as your user rather than in a VM, so use it for your own builds and make the final check on the emulator. See [apksim](skills/clivm/references/onboarding-and-templates.md#apksim).
 
 For standard `.hap` builds, **`openharmony-qemu` needs neither DevEco Studio nor a Huawei ID**. To test commercial HMS Kits, create a device in DevEco Studio, run `clivm setup --target harmonyos --deveco DEVICE` and use `clivm up --target harmonyos --provider deveco-emu`. See the [platform guide](https://lenzhang.github.io/clivm/docs.html#install) for configuration details.
+
+### iOS device builds without an iPhone (experimental)
+
+The Simulator only runs simulator builds. `--provider vphone` runs iOS itself in a virtual machine and installs an `.ipa`, or an `.app` built for `iphoneos`. It needs no change to the security settings of the Mac.
+
+Unpack a release of [vphone-cli](https://github.com/Lakr233/vphone-cli) into `~/.clivm/vphone` and run setup once. It takes about 20 minutes and downloads 13 GB from Apple.
+
+```sh
+clivm setup --target ios --vphone ~/.clivm/vphone/VPhone.bundle
+clivm up --target ios --provider vphone --artifact Demo.ipa
+```
+
+**Several equal phones.** Every `clivm up` starts a new phone, so start one for each device your test needs and address it by its session ID.
+
+```sh
+for n in 1 2; do
+  clivm up --target ios --provider vphone --artifact Demo.ipa --json > phone$n.json &
+done
+wait
+```
+
+A phone uses about 3.4 GB of memory and has your app open after 20 to 28 seconds, also with two starting together. The default limit keeps the Mac usable: 4 phones with 18 cores and 64 GB. `clivm doctor --target ios` shows yours, and `CLIVM_VPHONE_MAX` raises it on a Mac that only runs tests. Phones started from one snapshot keep its sign-in, but also share `identifierForVendor`.
+
+**Check these on a real iPhone.** The app is signed again as it is installed, so a wrong signature, profile or entitlement goes unnoticed. There is no App Store, push from Apple's servers, camera or Face ID, and speed says nothing about an iPhone's. vphone-cli changes Apple's firmware to run it in a virtual machine. Whether you may use it that way is for you to decide. See [vphone](skills/clivm/references/onboarding-and-templates.md#vphone) for details.
 
 ## 60-second workflow
 
@@ -139,7 +166,7 @@ Review the YAML, restore the initial state in a new session and run `clivm do re
 
 ## When to use a screenshot
 
-Start with `clivm ui`. It uses AXUIElement on macOS, UI Automation on Windows, a resident FastUI service on Android, baguette on iOS (no test runner in the guest) and ArkUI uitest on HarmonyOS / OpenHarmony. On an Android 15 ARM64 emulator, FastUI took **2.66 ms** per read versus **1,904 ms** for `uiautomator dump` (about **715×** faster) by skipping the process launch and XML export on each read.
+Start with `clivm ui`. It uses AXUIElement on macOS, UI Automation on Windows, a resident FastUI service on Android, baguette on the iOS Simulator (no test runner in the guest), iOS accessibility on virtual iPhones and ArkUI uitest on HarmonyOS / OpenHarmony. On an Android 15 ARM64 emulator, FastUI took **2.66 ms** per read versus **1,904 ms** for `uiautomator dump` (about **715×** faster) by skipping the process launch and XML export on each read.
 
 Use `clivm screenshot screen.png` when the tree leaves a question open.
 
@@ -194,7 +221,7 @@ app_id: com.clivm.verifylab
 snapshot: app-v1.2
 ```
 
-The local `clone` command creates a zero-copy snapshot by sharing unchanged disk blocks. To move the snapshot to another directory, a NAS or a teammate’s machine, export a portable archive. Android snapshots can’t be exported, because the emulator keeps part of them in the AVD.
+The local `clone` command creates a zero-copy snapshot by sharing unchanged disk blocks. To move the snapshot to another directory, a NAS or a teammate’s machine, export a portable archive. Android snapshots can’t be exported, because the emulator keeps part of them in the AVD. Neither can those of virtual iPhones, which stay in the vphone library.
 
 ```sh
 clivm snapshot clone app-v1.2 app-v1.2-experiment
