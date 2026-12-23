@@ -15,7 +15,7 @@ import (
 
 func TestChooseAddress(t *testing.T) {
 	ip := netip.MustParseAddr
-	wifi, cable := address{ip("192.168.4.12"), "en1", false}, address{ip("192.168.4.166"), "en0", false}
+	wifi, cable := address{ip("192.168.1.12"), "en1", false}, address{ip("192.168.1.166"), "en0", false}
 	tunnel, vms := address{ip("10.8.0.2"), "utun3", true}, address{ip("192.168.64.1"), "bridge100", false}
 	unset, public := address{ip("169.254.27.226"), "en8", false}, address{ip("203.0.113.7"), "en0", false}
 	for _, c := range []struct {
@@ -23,9 +23,9 @@ func TestChooseAddress(t *testing.T) {
 		route string
 		want  string
 	}{
-		{[]address{cable, wifi}, "192.168.4.12", "192.168.4.12"},
-		{[]address{tunnel, vms, unset, cable, wifi}, "10.8.0.2", "192.168.4.166"},
-		{[]address{vms, wifi}, "192.168.64.1", "192.168.4.12"},
+		{[]address{cable, wifi}, "192.168.1.12", "192.168.1.12"},
+		{[]address{tunnel, vms, unset, cable, wifi}, "10.8.0.2", "192.168.1.166"},
+		{[]address{vms, wifi}, "192.168.64.1", "192.168.1.12"},
 		{[]address{tunnel, vms, unset, public}, "203.0.113.7", ""},
 	} {
 		got, err := chooseAddress(c.all, ip(c.route))
@@ -34,7 +34,7 @@ func TestChooseAddress(t *testing.T) {
 		}
 	}
 	all := []address{cable, public, {ip("100.101.102.103"), "utun4", true}}
-	for name, ok := range map[string]bool{"192.168.4.166": true, "100.101.102.103": true, "203.0.113.7": false, "192.168.4.1": false, "0.0.0.0": false, "en0": false, "127.0.0.1": false} {
+	for name, ok := range map[string]bool{"192.168.1.166": true, "100.101.102.103": true, "203.0.113.7": false, "192.168.1.1": false, "0.0.0.0": false, "en0": false, "127.0.0.1": false} {
 		if got, err := checkAddress(name, all); (err == nil) != ok || ok && got.String() != name {
 			t.Error(name, got, err)
 		}
@@ -143,7 +143,7 @@ func TestShareLAN(t *testing.T) {
 }
 
 func TestLoopback(t *testing.T) {
-	for link, want := range map[string]bool{"http://127.0.0.1:7331/s/x": true, "http://localhost:1/": true, "http://[::1]:1/": true, "http://192.168.4.2:7332/s/x": false, "https://relay.example.org/s/x": false} {
+	for link, want := range map[string]bool{"http://127.0.0.1:7331/s/x": true, "http://localhost:1/": true, "http://[::1]:1/": true, "http://192.168.1.2:7332/s/x": false, "https://relay.example.org/s/x": false} {
 		if Loopback(link) != want {
 			t.Error(link)
 		}
