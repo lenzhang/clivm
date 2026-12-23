@@ -35,7 +35,11 @@ func (s PhoneSocket) Send(ctx context.Context, msg map[string]any, result any) e
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, phoneTimeout)
+	timeout := phoneTimeout
+	if what == "push" || what == "apps.install" {
+		timeout *= 10 // a big app on a busy Mac
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", string(s))
 	if err != nil {
