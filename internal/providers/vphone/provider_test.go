@@ -49,6 +49,18 @@ func fakeCLI(args []string) error {
 			return err
 		}
 		return os.WriteFile(filepath.Join(dir(args[3]), "Disk.img"), nil, 0600)
+	case "create":
+		// vphone-cli opens its folders to everybody.
+		for _, name := range []string{dir(args[2]), filepath.Join(library, "../gpu-drivers")} {
+			if err := os.MkdirAll(name, 0700); err != nil {
+				return err
+			}
+		}
+		err := errors.Join(os.Chmod(library, 0777), os.Chmod(filepath.Dir(library), 0777), os.Chmod(filepath.Join(library, "../gpu-drivers"), 0777))
+		return errors.Join(err, os.WriteFile(filepath.Join(dir(args[2]), "TemplateSource.plist"), []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>Identifier</key><string>0123abcd</string></dict></plist>`), 0600))
+	case "rename":
+		return os.Rename(dir(args[2]), dir(args[3]))
 	case "config":
 		_, err := os.Stat(dir(args[2]))
 		return err
@@ -291,5 +303,27 @@ func TestBootFailure(t *testing.T) {
 	}
 	if err := r.Destroy(ctx, "a"); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestBuildTemplate(t *testing.T) {
+	defer func(d time.Duration) { settling = d }(settling)
+	settling = 10 * time.Millisecond
+	r := fake(t, Config{})
+	var said []string
+	id, err := r.BuildTemplate(t.Context(), Firmware{Version: "27.2"}, func(s string) { said = append(said, s) })
+	if err != nil || id != "0123abcd" || r.Template != id || len(said) != 2 {
+		t.Fatal(id, err, r.Template, said)
+	}
+	if _, err := os.Stat(filepath.Join(r.library(), "clivm-base-0123abcd")); err != nil {
+		t.Error(err)
+	}
+	for name, want := range map[string]os.FileMode{r.Dir: 0755, r.library(): 0700, filepath.Join(r.Dir, "gpu-drivers"): 0700} {
+		if st, err := os.Stat(name); err != nil || st.Mode().Perm() != want {
+			t.Errorf("%s: %v, want %v, %v", name, st.Mode(), want, err)
+		}
+	}
+	if left, _ := filepath.Glob(filepath.Join(r.library(), "clivm-[0-9]*")); len(left) != 0 {
+		t.Error("left behind", left)
 	}
 }

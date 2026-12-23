@@ -62,7 +62,7 @@ func (r *Provider) Preflight(ctx context.Context) error {
 // settling is how long a new phone needs after its first start until it has
 // caught up with its housekeeping. A copy made then has an app open 3 to 5
 // seconds sooner.
-const settling = 150 * time.Second
+var settling = 150 * time.Second
 
 // BuildTemplate installs the firmware on a new virtual iPhone, which later
 // ones are copies of, and returns its ID. It takes some twenty minutes, or
@@ -75,7 +75,7 @@ func (r *Provider) BuildTemplate(ctx context.Context, f Firmware, say func(strin
 	// vphone-cli builds a template on the way to a machine.
 	i := &phone{r: r, name: newName()}
 	defer func() {
-		err = errors.Join(err, i.remove(context.WithoutCancel(ctx)))
+		err = errors.Join(err, i.remove(context.WithoutCancel(ctx)), r.keepPrivate())
 	}()
 	log := filepath.Join(r.Dir, "template.log")
 	out, err := os.Create(log)
@@ -107,6 +107,22 @@ func (r *Provider) BuildTemplate(ctx context.Context, f Firmware, say func(strin
 		err = r.run(ctx, "vm", "rename", i.name, base.name)
 	}
 	return id, err
+}
+
+// keepPrivate undoes that vphone-cli lets every user of this Mac write to the
+// folders it fills. Whoever can change a disk can run code in the phone.
+func (r *Provider) keepPrivate() error {
+	st, err := os.Stat(r.Dir)
+	if err != nil {
+		return err
+	}
+	err = os.Chmod(r.Dir, st.Mode().Perm()&^0022)
+	for _, name := range []string{r.library(), filepath.Join(r.Dir, "gpu-drivers"), filepath.Join(r.Dir, "kernelcache")} {
+		if e := os.Chmod(name, 0700); !errors.Is(e, os.ErrNotExist) {
+			err = errors.Join(err, e)
+		}
+	}
+	return err
 }
 
 // settle runs a new phone until it is quiet, and shuts it down.
