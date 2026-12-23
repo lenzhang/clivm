@@ -93,7 +93,11 @@ func (s *Simulator) OpenLive(ctx context.Context) (adapters.LiveSession, error) 
 	// The stream starts with the current screen, even if nothing moves.
 	select {
 	case <-l.fresh:
-		l.fresh <- struct{}{}
+		// NextFrame takes it, or a newer one that has arrived since.
+		select {
+		case l.fresh <- struct{}{}:
+		default:
+		}
 		return l, nil
 	case <-l.done:
 		err = l.err
