@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"clivm/internal/providers"
 )
@@ -141,6 +142,8 @@ func TestWarmSnapshot(t *testing.T) {
 	}
 }
 
+const testBootID = "3f1c0a5e-8d52-4a0e-9a55-0c4d5f1f7a21"
+
 func TestAVDSnapshotRestore(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("ANDROID_AVD_HOME", home)
@@ -165,17 +168,33 @@ func TestAVDSnapshotRestore(t *testing.T) {
 		t.Fatal(path, err)
 	}
 	r.adapter.Run = func(_ context.Context, bin string, args ...string) ([]byte, error) {
-		if bin != "adb" || strings.Join(args, " ") != "-s emulator-5554 emu avd snapshot save "+tag {
+		switch cmd := strings.Join(args, " "); {
+		case bin == "adb" && cmd == "-s emulator-5554 shell cat /proc/sys/kernel/random/boot_id":
+			return []byte(testBootID + "\n"), nil
+		case bin != "adb" || cmd != "-s emulator-5554 emu avd snapshot save "+tag:
 			t.Fatal(bin, args)
 		}
 		if err := os.MkdirAll(path, 0700); err != nil {
 			t.Fatal(err)
 		}
-		return nil, os.WriteFile(filepath.Join(path, "state"), []byte("saved"), 0600)
+		return nil, errors.Join(
+			os.WriteFile(filepath.Join(path, "state"), []byte("saved"), 0600),
+			os.WriteFile(filepath.Join(path, "hardware.ini"), []byte("hw.gpu.mode = host\n"), 0600))
 	}
 	dir := t.TempDir()
-	if _, err = r.SaveSnapshot(ctx, "source", dir, providers.SnapshotSaveOptions{Name: "v1"}); err != nil {
+	config := filepath.Join(custom, "config.ini")
+	if err := os.WriteFile(config, []byte("fastboot.forceColdBoot = yes\n"), 0600); err != nil {
 		t.Fatal(err)
+	}
+	if _, err = r.SaveSnapshot(ctx, "source", dir, providers.SnapshotSaveOptions{Name: "v1"}); err == nil || !strings.Contains(err.Error(), "Cold Boot") {
+		t.Fatal("saved a snapshot that the emulator will ignore", err)
+	}
+	if err := os.WriteFile(config, []byte("fastboot.forceColdBoot = no\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	art, err := r.SaveSnapshot(ctx, "source", dir, providers.SnapshotSaveOptions{Name: "v1"})
+	if err != nil || art.Metadata["memory"] != "saved" {
+		t.Fatal(art, err)
 	}
 	if _, err = os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("AVD snapshot tag left behind after saving", err)
@@ -192,9 +211,15 @@ func TestAVDSnapshotRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer fork.Destroy(ctx, "fork")
-	args, err := EmulatorArgsForInstance(fork.name, fork.port, fork.Snapshot, fork.readOnly)
-	if err != nil || !strings.Contains(strings.Join(args, " "), "-read-only -snapshot "+tag) {
+	args, err := fork.emulatorArgs()
+	if cmd := strings.Join(args, " "); err != nil || !strings.Contains(cmd, "-read-only -snapshot "+tag) || !strings.Contains(cmd, "-gpu host") {
 		t.Fatal(args, err)
+	}
+	if err := fork.SnapshotFits(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := SnapshotFits(dir, "Other"); err == nil {
+		t.Fatal("fits another AVD")
 	}
 	b, err := os.ReadFile(filepath.Join(path, "state"))
 	if err != nil || string(b) != "saved" {
@@ -223,6 +248,64 @@ func TestAVDSnapshotRestore(t *testing.T) {
 	if b, err = os.ReadFile(filepath.Join(path, "state")); err != nil || string(b) != "saved" {
 		t.Fatal(string(b), err)
 	}
+
+	// Another start drops copies that none has used for an hour.
+	old := filepath.Join(custom, "snapshots", "clivm_old")
+	mine := filepath.Join(custom, "snapshots", "clivm_mine") // has no marker
+	for _, dir := range []string{old, mine} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(old, snapshotIDFile), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(filepath.Join(old, snapshotIDFile), past, past); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := again.restoreSnapshot(ctx, dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatal("kept an unused copy", err)
+	}
+	if _, err := os.Stat(mine); err != nil {
+		t.Fatal("removed a snapshot that is not a copy", err)
+	}
+
+	// The settings changed, so a start boots instead only if it may.
+	if err := os.WriteFile(config, []byte("fastboot.forceColdBoot = yes\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := fork.SnapshotFits(dir); err == nil {
+		t.Fatal("fits an AVD that ignores snapshots")
+	}
+	if err := os.WriteFile(config, []byte("fastboot.forceColdBoot = no\nhw.lcd.width = 1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := fork.SnapshotFits(dir); err == nil || !strings.Contains(err.Error(), "changed") {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "android_snapshot.json")); err != nil {
+		t.Fatal(err)
+	}
+	boot := NewProvider("Pixel", 5560)
+	spec := providers.InstanceSpec{InstanceID: "boot", CheckpointPath: dir, WorkDir: t.TempDir()}
+	if _, err := boot.Create(ctx, spec); err == nil {
+		t.Fatal("created from a broken snapshot")
+	}
+	spec.BootInstead = true
+	if _, err := boot.Create(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	defer boot.Destroy(ctx, "boot")
+	if boot.Snapshot != "" || boot.startNote == "" {
+		t.Fatal(boot.Snapshot, boot.startNote)
+	}
 }
 
 func TestAVDSnapshotTagDir(t *testing.T) {
@@ -248,7 +331,7 @@ func TestAVDSnapshotTagDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer r.Destroy(t.Context(), "source")
-	r.adapter.Run = func(context.Context, string, ...string) ([]byte, error) { return nil, nil }
+	r.adapter.Run = func(context.Context, string, ...string) ([]byte, error) { return []byte(testBootID), nil }
 	if _, err := r.SaveSnapshot(t.Context(), "source", t.TempDir(), providers.SnapshotSaveOptions{Name: "v1"}); err == nil || !strings.Contains(err.Error(), "was not created") {
 		t.Fatal(err)
 	}

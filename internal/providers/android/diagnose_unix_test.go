@@ -5,6 +5,7 @@ package android
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -255,6 +256,68 @@ func TestEmulatorToldSDKRoot(t *testing.T) {
 		}
 		if b, err := os.ReadFile(env); err != nil || string(b) != want {
 			t.Fatalf("%q %v, want %q", b, err, want)
+		}
+	}
+}
+
+// The emulator boots without a word to its caller when it cannot load the
+// snapshot. That is no start from the snapshot.
+func TestSnapshotRefused(t *testing.T) {
+	t.Setenv("CLIVM_ANDROID_SNAPSHOT", "")
+	t.Setenv("CLIVM_ANDROID_GPU", "")
+	t.Setenv("CLIVM_ANDROID_EMULATOR_ARGS", "")
+	const other = "0b1d6f0e-6d0f-4f0c-8a39-6a5e6f0a7b11"
+	for _, c := range []struct {
+		name, says, bootID, want string
+	}{
+		{"renderer", "WARNING      | The emulator is starting from scratch. Reason: different renderer configured", other, "different renderer configured"},
+		{"cold boot", "INFO    | ignoring -snapshot option due to the use of -no-snapshot", other, "runs without snapshots"},
+		{"silent", "INFO    | Boot completed", other, "another kernel"},
+		{"loaded", "INFO    | Successfully loaded snapshot 'clivm_v1' using 361 ms", testBootID, ""},
+	} {
+		for _, bootInstead := range []bool{false, true} {
+			t.Run(fmt.Sprint(c.name, bootInstead), func(t *testing.T) {
+				fakeSDK(t, `echo "`+c.says+`"
+i=0
+while [ $i -lt 200 ]; do
+	/bin/sleep 0.05
+	i=$((i+1))
+done
+`)
+				r := NewProvider("Pixel", 5566)
+				r.Snapshot = "clivm_v1"
+				startFake(t, r, func(args string) ([]byte, error) {
+					switch args {
+					case "shell getprop sys.boot_completed":
+						// The emulator tells before the guest is up.
+						if log := r.emu.out.snapshotRefused(); (log == "") != (c.name == "silent" || c.name == "loaded") {
+							return []byte("0"), nil
+						}
+						return []byte("1"), nil
+					case "shell pm path android":
+						return []byte("package:/system/framework/framework-res.apk"), nil
+					case "shell cat /proc/sys/kernel/random/boot_id":
+						return []byte(c.bootID), nil
+					}
+					return nil, errors.New("end of test")
+				})
+				r.mu.Lock()
+				r.saved, r.bootInstead = &androidSnapshot{BootID: testBootID}, bootInstead
+				r.mu.Unlock()
+				b, err := r.VerifyRestoreBarrier(t.Context(), "diag")
+				switch {
+				case c.want == "":
+					if !b.Continued || b.StartNote != "" {
+						t.Fatal(b, err)
+					}
+				case bootInstead:
+					if b.Continued || b.KeepApp || !strings.Contains(b.StartNote, c.want) || strings.Contains(err.Error(), "snapshot") {
+						t.Fatal(b, err)
+					}
+				case err == nil || !strings.Contains(err.Error(), "did not load snapshot clivm_v1") || !strings.Contains(err.Error(), c.want):
+					t.Fatal(b, err)
+				}
+			})
 		}
 	}
 }

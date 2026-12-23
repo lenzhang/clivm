@@ -69,6 +69,9 @@ type tieredProvider struct {
 
 func (r tieredProvider) TemplateDir() string { return r.template }
 
+// Unwrap gives access to the optional interfaces that r does not forward.
+func (r tieredProvider) Unwrap() providers.RuntimeProvider { return r.RuntimeProvider }
+
 func (r tieredProvider) SaveSnapshot(ctx context.Context, id, dir string, opts providers.SnapshotSaveOptions) (providers.SnapshotArtifact, error) {
 	saver, ok := r.RuntimeProvider.(providers.SnapshotProvider)
 	if !ok {

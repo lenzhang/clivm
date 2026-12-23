@@ -480,7 +480,7 @@ func TestDoctorDesktopTasks(t *testing.T) {
 	write(t, filepath.Join(root, "snapshots/ready/disk.qcow2"), []byte("disk"))
 	fast("on: clivm up continues a guest booted on 2026-12-23")
 	write(t, ".clivm/templates/windows/disk.qcow2", []byte("another disk"))
-	fast("not usable, so clivm up boots the template: that has changed since")
+	fast("not usable, so clivm up boots the template: the template has changed since")
 
 	// A template from clivm template prepare records its helper.
 	write(t, ".clivm/templates/windows/clivm-prepared.json", []byte(`{"prepared_at":"2026-12-20T08:00:00Z","guest":{"app_id":"com.demo"},"verified":true}`))

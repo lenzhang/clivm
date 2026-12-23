@@ -232,7 +232,7 @@ func (d *Daemon) Up(parent context.Context, req p.UpRequest) (p.SessionInfo, err
 				}
 			}
 		}
-		spec := providers.InstanceSpec{InstanceID: rand.Text(), CheckpointPath: checkpoint, Recipe: recipe, Cold: req.Cold, Headless: req.Headless == nil || *req.Headless}
+		spec := providers.InstanceSpec{InstanceID: rand.Text(), CheckpointPath: checkpoint, Recipe: recipe, Cold: req.Cold, BootInstead: checkpoint != "" && recipe.Snapshot == "", Headless: req.Headless == nil || *req.Headless}
 		s := &session{arch: recipe.Arch, provider: provider, share: d.registry.Share, done: make(chan struct{})}
 		identity := p.IdentityTuple{SessionID: rand.Text(), InstanceID: spec.InstanceID, EnvironmentID: recipe.Name}
 		if identity.EnvironmentID == "" {
@@ -262,6 +262,13 @@ func (d *Daemon) Up(parent context.Context, req p.UpRequest) (p.SessionInfo, err
 		if s.info.Start == p.StartBooted && s.info.StartNote == "" && !req.Cold && snap.Metadata["memory"] == "saved" {
 			s.info.StartNote = fmt.Sprintf("the memory in snapshot %s did not fit or failed, so the guest booted from the snapshot's disk. An update of QEMU or the host's system does that; the log of clivmd has more", snap.Name)
 			if recipe.Snapshot == "" {
+				s.info.StartNote += ". " + repeatFastStart(recipe.Target)
+			}
+		}
+		if spec.BootInstead && s.info.Start == p.StartBooted && snapshotFitter(provider) != nil {
+			// That guest has the provider's own disk, not the snapshot's.
+			s.info.Snapshot = ""
+			if s.info.StartNote != "" {
 				s.info.StartNote += ". " + repeatFastStart(recipe.Target)
 			}
 		}
@@ -306,10 +313,27 @@ func (d *Daemon) fastStart(ctx context.Context, name string, provider providers.
 		return snap, "", fmt.Errorf("it is for %s", snap.Target)
 	case recipe.Arch != "" && snap.Arch != "" && recipe.Arch != snap.Arch:
 		return snap, "", fmt.Errorf("it is for %s", snap.Arch)
-	case !snapshot.FitsTemplate(snap, templateDir(provider)):
+	}
+	if fitter := snapshotFitter(provider); fitter != nil {
+		if err := fitter.SnapshotFits(dir); err != nil {
+			return snap, "", err
+		}
+	} else if !snapshot.FitsTemplate(snap, templateDir(provider)) {
 		return snap, "", errors.New("the template has changed since")
 	}
 	return snap, dir, nil
+}
+
+// snapshotFitter returns nil when a snapshot is compared with the provider's
+// template directory instead.
+func snapshotFitter(provider providers.RuntimeProvider) providers.SnapshotFitter {
+	if w, ok := provider.(interface {
+		Unwrap() providers.RuntimeProvider
+	}); ok {
+		provider = w.Unwrap()
+	}
+	fitter, _ := provider.(providers.SnapshotFitter)
+	return fitter
 }
 
 func templateDir(provider providers.RuntimeProvider) string {

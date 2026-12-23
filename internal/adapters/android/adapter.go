@@ -429,6 +429,20 @@ func (a *Adapter) PackageReady(ctx context.Context) (bool, error) {
 	return strings.HasPrefix(strings.TrimSpace(string(data)), "package:/"), err
 }
 
+// BootID identifies the running kernel. It is new after every boot and stays
+// the same in a guest that goes on from its saved memory.
+func (a *Adapter) BootID(ctx context.Context) (string, error) {
+	data, err := a.adb(ctx, "shell", "cat", "/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return "", err
+	}
+	id := strings.TrimSpace(string(data))
+	if len(id) != 36 {
+		return "", fmt.Errorf("unexpected boot ID %q", id)
+	}
+	return id, nil
+}
+
 func (a *Adapter) Shutdown(ctx context.Context) error {
 	_, err := a.adb(ctx, "emu", "kill")
 	return err

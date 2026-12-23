@@ -30,6 +30,10 @@ type InstanceSpec struct {
 	// Cold asks for a boot even if the template or checkpoint holds the
 	// memory of a running guest. Create fails if it can only continue.
 	Cold bool
+	// BootInstead tells that CheckpointPath holds no more than a freshly
+	// booted guest. A provider that cannot continue it may boot instead and
+	// tell why in BarrierReport.StartNote.
+	BootInstead bool
 }
 
 // InstanceHandle describes a running or paused runtime instance.
@@ -137,4 +141,11 @@ type SnapshotArtifact struct {
 
 type SnapshotProvider interface {
 	SaveSnapshot(ctx context.Context, instanceID, dstDir string, opts SnapshotSaveOptions) (SnapshotArtifact, error)
+}
+
+// SnapshotFitter is optional. A provider without a template directory tells
+// itself whether the guest in the stored snapshot dir can stand in for a boot,
+// and why not.
+type SnapshotFitter interface {
+	SnapshotFits(dir string) error
 }

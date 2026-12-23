@@ -41,7 +41,7 @@ func TestFastStartSetup(t *testing.T) {
 			}
 			s := p.SessionInfo{Identity: p.IdentityTuple{SessionID: "s"}, Target: req.Target}
 			if !req.Cold && uses {
-				s.Snapshot = cfg.WindowsFastStart
+				s.Snapshot, s.Start = cfg.WindowsFastStart, p.StartContinued
 			}
 			calls = append(calls, map[bool]string{true: "cold", false: "warm"}[req.Cold])
 			json.NewEncoder(w).Encode(s)
