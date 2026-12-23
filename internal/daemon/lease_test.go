@@ -159,6 +159,27 @@ func TestExpiredSessionExplains(t *testing.T) {
 	}
 }
 
+// A recording has its first picture when record start returns, so a screen that
+// has none is known then and not after the test.
+func TestRecordStartTakesPicture(t *testing.T) {
+	d, _, dev := rig(t)
+	h := d.Handler()
+	_, path := up(t, d, 0)
+	before := dev.frames.Load()
+	rpc(t, h, "POST", path+"/"+p.SubRecordStart, `{"fps":1}`, 200, nil)
+	if dev.frames.Load() == before {
+		t.Error("no picture yet")
+	}
+	rpc(t, h, "POST", path+"/"+p.SubRecordStop, `{"mp4_path":"x.mp4"}`, 500, nil) // no real picture
+	dev.empty = true
+	var no p.APIError
+	rpc(t, h, "POST", path+"/"+p.SubRecordStart, `{}`, 500, &no)
+	if !strings.Contains(no.Message, "record the screen: empty") {
+		t.Error(no)
+	}
+	rpc(t, h, "POST", path+"/"+p.SubRecordStop, `{"mp4_path":"x.mp4"}`, 400, nil)
+}
+
 // Whoever forgets record stop keeps the video.
 func TestUnfinishedRecordingIsKept(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "recordings")

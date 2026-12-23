@@ -34,8 +34,14 @@ func (d *Daemon) evidenceRoutes(mux *http.ServeMux) {
 		if q.FPS < 1 || q.FPS > 120 {
 			return nil, invalid("fps must be 1..120")
 		}
+		// The sampler waits for whatever command comes next, and that may
+		// last until the session ends.
+		first, err := s.capture(providers.WithLatestFrame(ctx), s.info.Identity.Epoch)
+		if err != nil {
+			return nil, fmt.Errorf("record the screen: %w", err)
+		}
 		rec := &vision.SessionRecorder{Epoch: s.info.Identity.Epoch}
-		if err := rec.Start(s.ctx, recordingDevice{s}, q.FPS); err != nil {
+		if err := rec.Start(s.ctx, &startingWith{recordingDevice{s}, first}, q.FPS); err != nil {
 			return nil, err
 		}
 		s.recorder = rec
@@ -127,6 +133,20 @@ func (s *session) screenshot(ctx context.Context, som bool) (p.ScreenshotRespons
 		}
 	}
 	return out, nil
+}
+
+// startingWith gives a recording its first frame at once.
+type startingWith struct {
+	recordingDevice
+	first *p.FramePacket
+}
+
+func (v *startingWith) CaptureFrame(ctx context.Context, epoch uint64) (*p.FramePacket, error) {
+	if first := v.first; first != nil {
+		v.first = nil
+		return first, nil
+	}
+	return v.recordingDevice.CaptureFrame(ctx, epoch)
 }
 
 type recordingDevice struct{ s *session }
