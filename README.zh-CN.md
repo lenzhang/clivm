@@ -45,7 +45,7 @@ clivm doctor
 
 脚本下载最新发布包，使用 `checksums.txt` 校验 SHA-256。安装预编译版本无需 Go。若无可用发布包，脚本会用 Git 克隆仓库并用 Go 1.25+ 编译。Windows 用户可从 [GitHub Releases](https://github.com/lenzhang/clivm/releases) 下载并解压对应的 ARM64 或 AMD64 ZIP 文件。
 
-**本文介绍的 iOS 功能比 v0.7.0 新。** 通过 baguette 操作界面，以及在虚拟 iPhone 上运行真机包，都将随下一个版本发布。在此之前，请检出 `main` 分支，在仓库根目录运行 `sh ./site/install.sh`。
+**iOS 功能需要 v0.8.0 或更高版本**，包括通过 baguette 操作界面，以及在虚拟 iPhone 上运行真机包。用 `clivm version` 查看当前版本，用 `clivm upgrade` 安装最新版本。
 
 通过 `CLIVM_BIN_DIR` 指定安装目录。若目录中已有名为 `clivm` 的脚本，安装程序会停止。仅在确认需要覆盖时传入 `--force` 或设置 `CLIVM_FORCE=1`。
 

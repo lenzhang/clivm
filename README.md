@@ -45,7 +45,7 @@ clivm doctor
 
 The installer verifies the latest release against `checksums.txt`. Prebuilt binaries need no Go installation. If the archive is unavailable, the script clones the repository and builds with Git and Go 1.25+. Windows users can extract the matching ARM64 or AMD64 ZIP from [GitHub Releases](https://github.com/lenzhang/clivm/releases).
 
-**iOS support described here is newer than v0.7.0.** UI interaction through baguette and device builds on virtual iPhones come with the next release. Until then, run `sh ./site/install.sh` in a checkout of `main`.
+**iOS needs v0.8.0 or newer** for UI interaction through baguette and for device builds on virtual iPhones. `clivm version` shows what you have, and `clivm upgrade` installs the latest release.
 
 Set `CLIVM_BIN_DIR` to change the destination. The installer preserves an existing `clivm` wrapper script unless you pass `--force` or set `CLIVM_FORCE=1`.
 
