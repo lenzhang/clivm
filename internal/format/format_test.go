@@ -68,6 +68,17 @@ func TestEvidenceSummaries(t *testing.T) {
 	}
 }
 
+func TestSessionStart(t *testing.T) {
+	s := p.SessionInfo{Start: p.StartContinued, Snapshot: "ready"}
+	if got, err := Render(s, false); err != nil || !strings.Contains(got, " start=continued snapshot=ready ") || strings.Contains(got, "START_NOTE") {
+		t.Fatal(got, err)
+	}
+	s.Start, s.StartNote = p.StartBooted, "the template\nhas changed"
+	if got, err := Render(s, false); err != nil || !strings.Contains(got, " start=booted ") || !strings.Contains(got, "\nSTART_NOTE=the template has changed") {
+		t.Fatal(got, err)
+	}
+}
+
 func TestEmptySessionTable(t *testing.T) {
 	s := p.SessionInfo{Identity: p.IdentityTuple{SessionID: "sample"}, Target: p.TargetHarmonyOS, Provider: "torture", Phase: p.PhaseLeased, AppStatus: p.AppStatusNone, WorkspaceDir: "project"}
 	got := SessionTable([]p.SessionInfo{s})

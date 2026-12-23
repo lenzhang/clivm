@@ -27,6 +27,9 @@ type InstanceSpec struct {
 	Headless       bool
 	TemplateDir    string
 	CheckpointPath string
+	// Cold asks for a boot even if the template or checkpoint holds the
+	// memory of a running guest. Create fails if it can only continue.
+	Cold bool
 }
 
 // InstanceHandle describes a running or paused runtime instance.
@@ -49,7 +52,12 @@ type BarrierReport struct {
 	GraphicsCanaryOK bool  `json:"graphics_canary_ok"`
 	// Continued tells that the guest did not boot but goes on from the
 	// memory in its snapshot, with the apps that ran then.
-	Continued     bool   `json:"continued,omitempty"`
+	Continued bool `json:"continued,omitempty"`
+	// KeepApp has the daemon leave such an app alone, as the provider has
+	// ended it or lets it go on.
+	KeepApp bool `json:"keep_app,omitempty"`
+	// StartNote tells why a guest that was to continue booted instead.
+	StartNote     string `json:"start_note,omitempty"`
 	FailureReason string `json:"failure_reason,omitempty"`
 }
 

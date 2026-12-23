@@ -13,6 +13,9 @@ import (
 
 func sessionDetail(s p.SessionInfo) string {
 	line := fmt.Sprintf("%s %s %s %s epoch=%d owner=%s rev=%d cursor=%d", s.Identity.SessionID, s.Target, s.Provider, s.Phase, s.Identity.Epoch, s.ControlOwner, s.UIRevision, s.EventCursor)
+	if s.Start != "" {
+		line += " start=" + string(s.Start)
+	}
 	if s.Snapshot != "" {
 		line += " snapshot=" + s.Snapshot
 	}
@@ -22,6 +25,9 @@ func sessionDetail(s p.SessionInfo) string {
 		app += " build=" + s.AppBuildID
 	}
 	lines := []string{clean(line), clean(app)}
+	if s.StartNote != "" {
+		lines = append(lines, "START_NOTE="+clean(s.StartNote))
+	}
 	if s.ArtifactSHA256 != "" || s.ArtifactSource != "" {
 		lines = append(lines, clean(fmt.Sprintf("ARTIFACT=%s SOURCE=%s", s.ArtifactSHA256, s.ArtifactSource)))
 	}

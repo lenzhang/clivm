@@ -257,6 +257,11 @@ func TestVZSnapshotBundle(t *testing.T) {
 	if _, err = r.SaveSnapshot(ctx, h.InstanceID, spec.CheckpointPath, providers.SnapshotSaveOptions{}); err != nil {
 		t.Fatal(err)
 	}
+	spec.InstanceID, spec.Cold = "boot", true
+	if _, err := r.Create(ctx, spec); err == nil || !strings.Contains(err.Error(), "--cold") {
+		t.Fatal("a saved VM can only continue", err)
+	}
+	spec.Cold = false
 	for _, id := range []string{"warm", "cold"} {
 		if id == "cold" {
 			r.Runner = &runner.fakeRunner

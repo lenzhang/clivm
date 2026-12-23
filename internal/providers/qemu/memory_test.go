@@ -171,6 +171,11 @@ func TestMemorySnapshot(t *testing.T) {
 	if i = startMemory(t, p, s, "three", small); i.continued {
 		t.Fatal("continued without a saved memory")
 	}
+	s.Cold = true
+	if i = startMemory(t, p, s, "cold", snap); i.continued || readFile(t, i.dir, disk) != "base" {
+		t.Fatal("continued a guest that was to boot")
+	}
+	s.Cold = false
 	p.cfg.CPUs++
 	if i = startMemory(t, p, s, "four", snap); i.continued {
 		t.Fatal("loaded the memory of another machine")

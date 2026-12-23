@@ -244,6 +244,9 @@ func (p *WindowsHVFProvider) Create(ctx context.Context, s providers.InstanceSpe
 		return nil, err
 	}
 	i := &instance{dir: dir, template: src, memory: s.CheckpointPath}
+	if s.Cold {
+		i.memory = ""
+	}
 	keep := false
 	defer func() {
 		if !keep {

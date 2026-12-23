@@ -2,6 +2,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -218,6 +219,7 @@ func (d *Daemon) Up(parent context.Context, req p.UpRequest) (p.SessionInfo, err
 		if !slices.Contains(targets, recipe.Target) {
 			continue
 		}
+		note := ""
 		if recipe.Snapshot == "" && !req.Cold && d.registry.FastStart != nil {
 			if name := d.registry.FastStart(recipe.Target); name != "" {
 				d.snapshotMu.RLock()
@@ -225,18 +227,19 @@ func (d *Daemon) Up(parent context.Context, req p.UpRequest) (p.SessionInfo, err
 				snap, checkpoint, err = d.fastStart(ctx, name, provider, recipe)
 				if err != nil {
 					log.Printf("Booting %s from its template, not from the fast start snapshot %s: %v", recipe.Target, name, err)
+					note = fmt.Sprintf("the fast start snapshot %s was not used: %v. %s", name, err, repeatFastStart(recipe.Target))
 					snap, checkpoint = p.SnapshotInfo{}, ""
 				}
 			}
 		}
-		spec := providers.InstanceSpec{InstanceID: rand.Text(), CheckpointPath: checkpoint, Recipe: recipe, Headless: req.Headless == nil || *req.Headless}
+		spec := providers.InstanceSpec{InstanceID: rand.Text(), CheckpointPath: checkpoint, Recipe: recipe, Cold: req.Cold, Headless: req.Headless == nil || *req.Headless}
 		s := &session{arch: recipe.Arch, provider: provider, share: d.registry.Share, done: make(chan struct{})}
 		identity := p.IdentityTuple{SessionID: rand.Text(), InstanceID: spec.InstanceID, EnvironmentID: recipe.Name}
 		if identity.EnvironmentID == "" {
 			identity.EnvironmentID = rand.Text()
 		}
 		s.info = p.SessionInfo{
-			WorkspaceDir: req.WorkspaceDir, Snapshot: snap.Name, Identity: identity, Phase: p.PhaseAllocating,
+			WorkspaceDir: req.WorkspaceDir, Snapshot: snap.Name, StartNote: note, Identity: identity, Phase: p.PhaseAllocating,
 			Target: recipe.Target, Provider: provider.Name(), Execution: provider.ExecutionKind(),
 			AppID: recipe.AppID, ControlOwner: p.OwnerAgentControl, CreatedAt: time.Now(),
 		}
@@ -255,6 +258,12 @@ func (d *Daemon) Up(parent context.Context, req p.UpRequest) (p.SessionInfo, err
 				cleanup = nil
 			}
 			return p.SessionInfo{}, errors.Join(err, cleanup)
+		}
+		if s.info.Start == p.StartBooted && s.info.StartNote == "" && !req.Cold && snap.Metadata["memory"] == "saved" {
+			s.info.StartNote = fmt.Sprintf("the memory in snapshot %s did not fit or failed, so the guest booted from the snapshot's disk. An update of QEMU or the host's system does that; the log of clivmd has more", snap.Name)
+			if recipe.Snapshot == "" {
+				s.info.StartNote += ". " + repeatFastStart(recipe.Target)
+			}
 		}
 		if s.info.AppBuildID == "" && recipe.ArtifactPath == "" {
 			s.info.AppBuildID = snap.AppBuildID
@@ -278,6 +287,10 @@ func (d *Daemon) Up(parent context.Context, req p.UpRequest) (p.SessionInfo, err
 		return p.SessionInfo{}, unsupported(strings.Join(unavailable, "; "))
 	}
 	return p.SessionInfo{}, unsupported("no registered provider for requested target")
+}
+
+func repeatFastStart(target p.TargetOS) string {
+	return fmt.Sprintf("clivm setup --target %s --fast-start makes a new one", target)
 }
 
 // fastStart resolves the snapshot that stands in for a boot of the provider's
@@ -415,7 +428,14 @@ func (s *session) restoreBarrier(ctx context.Context, startup p.DeployRequest) e
 		return errors.New("empty or stale graphics canary")
 	}
 	s.info.Phase = p.PhaseGraphicsCanaryOK
-	if r.Continued && s.info.AppID != "" {
+	switch {
+	case s.info.Start != "": // an app or its data was reset
+	case r.Continued:
+		s.info.Start, s.info.StartNote = p.StartContinued, ""
+	default:
+		s.info.Start, s.info.StartNote = p.StartBooted, cmp.Or(r.StartNote, s.info.StartNote)
+	}
+	if r.Continued && !r.KeepApp && s.info.AppID != "" {
 		// The app starts anew from its saved data, as after a boot.
 		if err := s.endApp(ctx); err != nil {
 			return fmt.Errorf("end the app that ran in the snapshot: %w", err)
@@ -485,6 +505,9 @@ func (s *session) reset(ctx context.Context, req p.ResetRequest) (p.SessionInfo,
 		return s.info, err
 	}
 	if err == nil {
+		if req.Scope == p.ResetDevice {
+			s.info.Start, s.info.StartNote = "", ""
+		}
 		err = s.restoreBarrier(ctx, p.DeployRequest{})
 	}
 	if err != nil {

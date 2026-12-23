@@ -46,7 +46,8 @@ type APIError struct {
 
 type UpRequest struct {
 	Snapshot string `json:"snapshot,omitempty"`
-	// Cold boots the template even if the target has a fast start snapshot.
+	// Cold boots the guest rather than continue one from its saved memory:
+	// the template, or the disk of Snapshot.
 	Cold                bool               `json:"cold,omitempty"`
 	Name                string             `json:"name,omitempty"`
 	RecipePath          string             `json:"recipe_path,omitempty"`

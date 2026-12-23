@@ -220,6 +220,10 @@ func (r *Provider) Create(ctx context.Context, s providers.InstanceSpec) (*provi
 		return nil, err
 	}
 	if s.CheckpointPath != "" {
+		if s.Cold {
+			os.RemoveAll(dir)
+			return nil, errors.New("an Android snapshot holds a running guest and cannot boot: leave out --cold, or start without --snapshot")
+		}
 		tag, err := r.restoreSnapshot(ctx, s.CheckpointPath)
 		if err != nil {
 			os.RemoveAll(dir)
@@ -403,6 +407,7 @@ func (r *Provider) VerifyRestoreBarrier(ctx context.Context, id string) (provide
 		}
 	}
 	b.ChannelOK = true
+	b.Continued, b.KeepApp = warm, warm // ended below
 	if b.ClockSkewMS, err = clockSkew(ctx, a); err != nil {
 		return b, err
 	}

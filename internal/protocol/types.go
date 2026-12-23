@@ -144,8 +144,22 @@ type AppHealthReport struct {
 	CheckedAt          time.Time `json:"checked_at,omitempty"`
 }
 
+// StartMode tells how the session's guest came up.
+type StartMode string
+
+const (
+	// StartBooted is a real boot, from a template or a snapshot's disk.
+	StartBooted StartMode = "booted"
+	// StartContinued guests go on from a saved memory state. They booted
+	// before that was saved.
+	StartContinued StartMode = "continued"
+)
+
 type SessionInfo struct {
-	Snapshot       string           `json:"snapshot,omitempty"`
+	Snapshot string    `json:"snapshot,omitempty"`
+	Start    StartMode `json:"start,omitempty"`
+	// StartNote tells why a guest that was to continue booted instead.
+	StartNote      string           `json:"start_note,omitempty"`
 	Identity       IdentityTuple    `json:"identity"`
 	Target         TargetOS         `json:"target"`
 	Provider       string           `json:"provider"`

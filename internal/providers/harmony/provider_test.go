@@ -636,11 +636,12 @@ exec sleep 30`, `case "$*" in *date*) perl -MTime::HiRes=time -e 'printf q(%d), 
 		}
 		return err == nil, err == nil, err
 	}
-	start := func() error {
+	var r providers.BarrierReport
+	start := func() (err error) {
 		if err := p.Start(t.Context(), "dev"); err != nil {
 			t.Fatal(err)
 		}
-		_, err := p.VerifyRestoreBarrier(t.Context(), "dev")
+		r, err = p.VerifyRestoreBarrier(t.Context(), "dev")
 		return err
 	}
 	if err := start(); err == nil || !strings.Contains(err.Error(), "file transfer hangs") {
@@ -663,5 +664,22 @@ exec sleep 30`, `case "$*" in *date*) perl -MTime::HiRes=time -e 'printf q(%d), 
 	}
 	if b, _ := os.ReadFile(runs); strings.Count(string(b), "\n") != 3 {
 		t.Fatalf("%s", b)
+	}
+	if r.Continued || !strings.Contains(r.StartNote, "file transfer hangs") || !strings.Contains(r.StartNote, "--force") {
+		t.Fatalf("%+v", r)
+	}
+
+	// A good state continues, until the guest reboots.
+	p.cfg.VerifyGuest = func(context.Context, HDC) (bool, bool, error) { return true, true, nil }
+	p.instances["dev"].stop()
+	p.instances["dev"].boot = false
+	if err = start(); err != nil || !r.Continued || r.StartNote != "" {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if err = p.Reset(t.Context(), "dev", protocol.ResetDevice); err != nil {
+		t.Fatal(err)
+	}
+	if r, err = p.VerifyRestoreBarrier(t.Context(), "dev"); err != nil || r.Continued {
+		t.Fatalf("%+v %v", r, err)
 	}
 }

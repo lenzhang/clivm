@@ -17,8 +17,8 @@ instead of 25. The device in DevEco stays as it is. Repeat setup with `--force`
 after changing it. The copy adds about 4 GB. Setup does not use the Quick Boot
 state of the device itself: hdc does not transfer files after some of them,
 depending on what hdc did when the device was stopped. If a restored guest
-fails the restore barrier, the provider boots the device instead and clivmd
-logs it.
+fails the restore barrier, the provider boots the device instead, and the
+session's `start_note` says why. `clivm up --cold` always boots.
 
 In code, supply the device name in Config.Name and its directory, or one with a
 directory per device like DevEco's `~/.Huawei/Emulator/deployed`, as

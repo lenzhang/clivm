@@ -247,8 +247,11 @@ type instance struct {
 	emulator string
 	private  bool // the emulator is too old to share its screen
 	boot     bool // boot even if the device has a Quick Boot state
-	cmd      *exec.Cmd
-	done     chan struct{}
+	// continued tells that the guest goes on from such a state, until the
+	// barrier has passed.
+	continued bool
+	cmd       *exec.Cmd
+	done      chan struct{}
 }
 
 // streamOutput has the emulator share its screen, see SharedFrames. Emulators
@@ -388,7 +391,7 @@ func (p *HarmonyProvider) Create(ctx context.Context, s providers.InstanceSpec) 
 		os.RemoveAll(dir)
 		return nil, fmt.Errorf("clone instancePath: %w: %s", err, out)
 	}
-	p.instances[s.InstanceID] = &instance{dir: dir, hdc: HDC{Path: tools.HDC, Target: target}, emulator: tools.Emulator}
+	p.instances[s.InstanceID] = &instance{dir: dir, hdc: HDC{Path: tools.HDC, Target: target}, emulator: tools.Emulator, boot: s.Cold}
 	return &providers.InstanceHandle{
 		InstanceID:      s.InstanceID,
 		ProviderName:    p.Name(),
@@ -439,6 +442,11 @@ func DeviceDir() string {
 		return ""
 	}
 	return filepath.Join(home, ".Huawei", "Emulator", "deployed")
+}
+
+// quickBoot reports whether the emulator's next start continues a guest.
+func (p *HarmonyProvider) quickBoot(i *instance) bool {
+	return !i.boot && HasSavedMemory(filepath.Join(i.dir, "instance", p.cfg.Name))
 }
 
 func (p *HarmonyProvider) args(i *instance) []string {
@@ -497,6 +505,7 @@ func (p *HarmonyProvider) start(ctx context.Context, id string) error {
 		return err
 	}
 	i.removeFrames()
+	i.continued = p.quickBoot(i)
 	cmd := exec.Command(i.emulator, p.args(i)...)
 	cmd.Stdout, cmd.Stderr = out, out
 	cmd.Env = zhCNEnv()
@@ -722,13 +731,18 @@ func (p *HarmonyProvider) Reset(ctx context.Context, id string, scope protocol.R
 
 func (p *HarmonyProvider) VerifyRestoreBarrier(ctx context.Context, id string) (providers.BarrierReport, error) {
 	r, err := p.verify(ctx, id)
-	if err == nil || ctx.Err() != nil {
-		return r, err
-	}
 	p.mu.Lock()
 	i := p.instances[id]
+	if err == nil {
+		if i != nil {
+			// A later reset reboots the guest.
+			r.Continued, i.continued = i.continued, false
+		}
+		p.mu.Unlock()
+		return r, nil
+	}
 	// Every start from a saved state has its faults, see PrepareDevice.
-	saved := i != nil && !i.boot && i.cmd != nil && HasSavedMemory(filepath.Join(i.dir, "instance", p.cfg.Name))
+	saved := ctx.Err() == nil && i != nil && i.cmd != nil && p.quickBoot(i)
 	p.mu.Unlock()
 	if !saved {
 		return r, err
@@ -738,10 +752,13 @@ func (p *HarmonyProvider) VerifyRestoreBarrier(ctx context.Context, id string) (
 	i.boot = true
 	i.stop()
 	p.mu.Unlock()
+	note := fmt.Sprintf("the guest from the device's Quick Boot state failed: %v. clivm setup --target harmonyos --deveco %q --force makes a new state", err, p.cfg.Name)
 	if err := p.Start(ctx, id); err != nil {
 		return r, err
 	}
-	return p.verify(ctx, id)
+	r, err = p.verify(ctx, id)
+	r.StartNote = note
+	return r, err
 }
 
 func (p *HarmonyProvider) verify(ctx context.Context, id string) (r providers.BarrierReport, err error) {
