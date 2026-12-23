@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"image/png"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -70,9 +72,12 @@ type Simulator struct {
 	DiagnosticReportsDir   string
 	Run                    Runner
 	Injection              *inject.DarwinInjectConfig
-	WDA                    *WDAClient
-	frames                 atomic.Uint64
-	pid                    atomic.Int64
+	// Baguette and WDA read the screen and touch it. Baguette is used if both
+	// are set. Without either only simctl's own functions work.
+	Baguette *Baguette
+	WDA      *WDAClient
+	frames   atomic.Uint64
+	pid      atomic.Int64
 	// frameSize holds the last screenshot as width<<32 | height and scale
 	// the derived pixels per point as float64 bits. See screenScale.
 	frameSize, scale atomic.Uint64
@@ -119,14 +124,17 @@ var _ adapters.DeviceAdapter = (*Simulator)(nil)
 func (*Simulator) Name() string { return "apple-simctl" }
 
 func (s *Simulator) Capabilities(ctx context.Context) map[string]p.CapabilityDescriptor {
-	wda := p.CapConditional
-	if s.WDA != nil {
-		wda = p.CapAvailable
+	ui, source := p.CapConditional, "baguette"
+	if s.WDA != nil || s.Baguette != nil {
+		ui = p.CapAvailable
+	}
+	if s.WDA != nil && s.Baguette == nil {
+		source = "WDA"
 	}
 	return map[string]p.CapabilityDescriptor{
 		"capture.screenshot": {Status: p.CapAvailable, Source: "simctl"},
-		"ui.tree":            {Status: wda, Source: "WDA"},
-		"ui.interact":        {Status: wda, Source: "WDA"},
+		"ui.tree":            {Status: ui, Source: source},
+		"ui.interact":        {Status: ui, Source: source},
 		"state.roots":        {Status: p.CapAvailable, Source: "simctl"},
 	}
 }
@@ -319,7 +327,23 @@ func (s *Simulator) StateRoots(ctx context.Context, app string) ([]adapters.Stat
 	if err != nil {
 		return nil, err
 	}
-	return []adapters.StateRootInfo{{Alias: "@sandbox", Status: p.CapAvailable, Access: "ro", RealPath: strings.TrimSpace(string(out))}}, nil
+	path := strings.TrimSpace(string(out))
+	if err := OwnContainer(s.UDID, path); err != nil {
+		return nil, err
+	}
+	return []adapters.StateRootInfo{{Alias: "@sandbox", Status: p.CapAvailable, Access: "ro", RealPath: path}}, nil
+}
+
+var simulatorDir = regexp.MustCompile(`/CoreSimulator/Devices/([0-9A-Fa-f-]{36})/`)
+
+// OwnContainer refuses a path inside another Simulator, which simctl reports
+// for a clone whose apps are still registered at the source. Resetting or
+// reading it would hit the wrong session.
+func OwnContainer(udid, path string) error {
+	if m := simulatorDir.FindStringSubmatch(path); m != nil && !strings.EqualFold(m[1], udid) {
+		return fmt.Errorf("the app of Simulator %s is registered in Simulator %s: deploy the app again", udid, m[1])
+	}
+	return nil
 }
 
 func (s *Simulator) ProcessGroup(ctx context.Context, app string) (*p.ProcessGroupStatus, error) {
@@ -372,8 +396,35 @@ func (s *Simulator) CaptureFrame(ctx context.Context, epoch uint64) (*p.FramePac
 	return &p.FramePacket{Epoch: epoch, SessionID: s.SessionID, FrameID: s.frames.Add(1), Format: "png", Width: cfg.Width, Height: cfg.Height, Scale: scale, Data: data, Captured: time.Now()}, nil
 }
 
-func (*Simulator) QuerySQLiteReadOnly(context.Context, string, string, string) ([]map[string]any, error) {
-	return nil, errors.ErrUnsupported
+// QuerySQLiteReadOnly reads the live database: the Simulator's files are files
+// of this Mac, and SQLite's locks hold between the app and the query.
+func (s *Simulator) QuerySQLiteReadOnly(ctx context.Context, root, db, sql string) ([]map[string]any, error) {
+	sql = strings.TrimSuffix(strings.TrimSpace(sql), ";")
+	if root != "" && root != "@sandbox" || strings.Contains(sql, ";") ||
+		!strings.HasPrefix(strings.ToLower(sql), "select ") && !strings.HasPrefix(strings.ToLower(sql), "with ") {
+		return nil, errors.New("expected @sandbox database and one SELECT")
+	}
+	roots, err := s.StateRoots(ctx, s.AppID)
+	if err != nil {
+		return nil, err
+	}
+	dir := roots[0].RealPath
+	if !filepath.IsAbs(dir) {
+		return nil, errors.New("invalid simulator data container")
+	}
+	// The app may have put a link there.
+	folder, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer folder.Close()
+	if st, err := folder.Stat(db); err != nil {
+		return nil, err
+	} else if !st.Mode().IsRegular() {
+		return nil, errors.New("expected a database file")
+	}
+	uri := (&url.URL{Scheme: "file", Path: filepath.Join(dir, filepath.FromSlash(db)), RawQuery: "mode=ro"}).String()
+	return adapters.QuerySQLite(ctx, uri, sql)
 }
 
 func (s *Simulator) DrainOSEvents(ctx context.Context, epoch, since uint64) ([]p.ObservedEvent, uint64, error) {

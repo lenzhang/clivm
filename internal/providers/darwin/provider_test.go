@@ -3,6 +3,7 @@ package darwin
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -32,8 +34,24 @@ func mockScreenshot(outPath string, size int) ([]byte, error) {
 	return nil, os.WriteFile(outPath, b.Bytes(), 0600)
 }
 
+// mockDevice answers "simctl list devices --json UDID" for a device in a
+// directory of its own that has one app.
+func mockDevice(t *testing.T, udid string) (list []byte, app string) {
+	data := filepath.Join(t.TempDir(), udid, "data")
+	app = filepath.Join(data, "Containers/Bundle/Application/1/Lab.app")
+	if err := os.MkdirAll(app, 0700); err != nil {
+		t.Fatal(err)
+	}
+	list, err := json.Marshal(map[string]any{"devices": map[string]any{"iOS": []any{map[string]string{"udid": udid, "dataPath": data}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return list, app
+}
+
 func TestSimulator(t *testing.T) {
 	r := NewSimctlProvider("template")
+	list, app := mockDevice(t, "clone-id")
 	var calls []string
 	var outPath string
 	r.Run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
@@ -41,6 +59,8 @@ func TestSimulator(t *testing.T) {
 		switch args[1] {
 		case "clone":
 			return []byte("clone-id\n"), nil
+		case "list":
+			return list, nil
 		case "io":
 			outPath = args[len(args)-1]
 			return mockScreenshot(outPath, 8)
@@ -60,8 +80,38 @@ func TestSimulator(t *testing.T) {
 	if err := r.Destroy(ctx, "test"); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(calls, []string{"xcrun simctl clone template clivm-test", "xcrun simctl boot clone-id", "xcrun simctl bootstatus clone-id", "xcrun simctl io clone-id screenshot --type=png " + outPath, "xcrun simctl delete clone-id"}) {
+	if !reflect.DeepEqual(calls, []string{"xcrun simctl clone template clivm-test", "xcrun simctl boot clone-id", "xcrun simctl bootstatus clone-id", "xcrun simctl list devices --json clone-id", "xcrun simctl install clone-id " + app, "xcrun simctl io clone-id screenshot --type=png " + outPath, "xcrun simctl delete clone-id"}) {
 		t.Fatal(calls)
+	}
+}
+
+func TestCloneThatKeepsTheTemplatesApps(t *testing.T) {
+	foreign, _ := mockDevice(t, "other")
+	own, app := mockDevice(t, "copy")
+	for _, list := range []string{"", `{"devices":{}}`, strings.Replace(string(foreign), `"udid":"other"`, `"udid":"copy"`, 1), string(own)} {
+		var installed []string
+		r := NewSimctlProvider("template")
+		r.Run = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			switch args[1] {
+			case "clone":
+				return []byte("copy"), nil
+			case "list":
+				return []byte(list), nil
+			case "install":
+				installed = append(installed, args[3])
+				return nil, errors.New("no space left")
+			}
+			return nil, nil
+		}
+		if _, err := r.Create(t.Context(), providers.InstanceSpec{InstanceID: "test"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.VerifyRestoreBarrier(t.Context(), "test"); err == nil {
+			t.Fatal("used a clone that runs the template's apps")
+		}
+		if list == string(own) != slices.Equal(installed, []string{app}) || len(installed) > 1 {
+			t.Fatal(installed)
+		}
 	}
 }
 

@@ -32,9 +32,14 @@ local files and caches. Add `--dry-run` to preview changes.
   Set `CLIVM_HDC_PATH` or retry with `--from-sdk-archive PATH`.
 - `android` selects or creates a headless AVD. `clivm-fastui.jar` is optional.
   UI reads fall back to UI Automator.
-- `ios` saves a simulator template UDID on macOS. UI interaction requires
-  `CLIVM_IOS_WDA_URL`. With `simctl` alone, `deploy`, `screenshot` and
-  `act launch` still work.
+- `ios` saves a simulator template UDID on macOS. `ui`, `act` and a smooth
+  `share` need baguette 0.6 or newer (`brew install baguette`, ask the user
+  first), which every session can use at the same time, or a WebDriverAgent at
+  `CLIVM_IOS_WDA_URL` for one session. Without either, `deploy`, `screenshot`,
+  `state sql` and `act launch` still work. Text is pasted, so it arrives as
+  written whatever keyboard the guest has, and replaces the guest's clipboard.
+  Xcode's Device Hub takes over the input of a Simulator that it shows: do not
+  open one of a session there.
 - `macos` builds the Swift helpers. Create its template unattended with
   `clivm template prepare --target macos --name macos --download` (macOS 27
   host), then run `clivm setup --target macos --dir ~/.clivm/templates/macos`.

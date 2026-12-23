@@ -2,6 +2,7 @@
 package darwin
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,9 +23,12 @@ import (
 type SimctlProvider struct {
 	TemplateUDID string
 	WDAURL       string
-	Run          apple.Runner
-	mu           sync.Mutex
-	devices      map[string]*simctlDevice
+	// Baguette is the command that reads and touches the screen when no
+	// WebDriverAgent is configured. Empty means to look for it.
+	Baguette string
+	Run      apple.Runner
+	mu       sync.Mutex
+	devices  map[string]*simctlDevice
 }
 
 type simctlDevice struct {
@@ -32,6 +36,7 @@ type simctlDevice struct {
 	running       bool
 	pending       *iosSnapshot
 	bootRequested bool // protected by the provider mutex
+	registered    bool // the apps run from this device, see registerApps
 }
 
 var _ providers.RuntimeProvider = (*SimctlProvider)(nil)
@@ -64,12 +69,13 @@ func (r *SimctlProvider) Create(ctx context.Context, s providers.InstanceSpec) (
 	if wdaURL != "" {
 		device.WDA = &apple.WDAClient{BaseURL: wdaURL, BundleID: device.AppID}
 	}
+	bin := cmp.Or(r.Baguette, apple.BaguettePath())
 	if s.Recipe.ArtifactPath != "" {
 		if _, err := device.ValidateBundle(ctx, s.Recipe.ArtifactPath); err != nil {
 			return nil, err
 		}
 	}
-	var out []byte
+	var udid string
 	var err error
 	var pending *iosSnapshot
 	if s.CheckpointPath != "" {
@@ -85,12 +91,9 @@ func (r *SimctlProvider) Create(ctx context.Context, s providers.InstanceSpec) (
 			device.AppID = meta.AppID
 		}
 		if meta.SnapshotUDID != "" {
-			out, err = r.Run.Simctl(ctx, "clone", meta.SnapshotUDID, "clivm-"+s.InstanceID)
-			if err != nil {
-				out = nil
-			}
+			udid, _ = r.clone(ctx, meta.SnapshotUDID, "clivm-"+s.InstanceID)
 		}
-		if len(out) == 0 {
+		if udid == "" {
 			if meta.AppBundleRel != "" && !filepath.IsLocal(meta.AppBundleRel) {
 				return nil, errors.New("invalid app bundle path")
 			}
@@ -98,22 +101,74 @@ func (r *SimctlProvider) Create(ctx context.Context, s providers.InstanceSpec) (
 			pending = &meta
 		}
 	}
-	if len(out) == 0 {
-		out, err = r.Run.Simctl(ctx, "clone", r.TemplateUDID, "clivm-"+s.InstanceID)
-	}
-	if err != nil {
-		return nil, err
-	}
-	udid := strings.TrimSpace(string(out))
-	if udid == "" || strings.ContainsAny(udid, " \n\t") || udid == r.TemplateUDID {
-		return nil, fmt.Errorf("invalid cloned UDID %q", udid)
+	if udid == "" {
+		if udid, err = r.clone(ctx, r.TemplateUDID, "clivm-"+s.InstanceID); err != nil {
+			return nil, err
+		}
 	}
 	if r.devices == nil {
 		r.devices = make(map[string]*simctlDevice)
 	}
 	device.UDID = udid
+	if device.WDA == nil && bin != "" {
+		device.Baguette = apple.NewBaguette(bin, udid)
+	}
 	r.devices[s.InstanceID] = &simctlDevice{Simulator: device, pending: pending}
 	return &providers.InstanceHandle{InstanceID: s.InstanceID, ProviderName: r.Name(), Target: p.TargetIOS, Execution: r.ExecutionKind(), ControlEndpoint: udid, WorkDir: s.WorkDir}, nil
+}
+
+// clone copies a Simulator that is shut down. The copy needs registerApps
+// before its apps run.
+func (r *SimctlProvider) clone(ctx context.Context, src, name string) (string, error) {
+	out, err := r.Run.Simctl(ctx, "clone", src, name)
+	if err != nil {
+		return "", err
+	}
+	udid := strings.TrimSpace(string(out))
+	if udid == "" || strings.ContainsAny(udid, " \n\t") || udid == src || udid == r.TemplateUDID {
+		return "", fmt.Errorf("invalid cloned UDID %q", udid)
+	}
+	return udid, nil
+}
+
+// registerApps makes a booted clone run its own apps.
+//
+// With Xcode 27.3 a clone has its apps registered at their paths in the
+// source. It runs the source's app, which writes into the source's data, or
+// does not start the app if the source is gone. Installing an app again from
+// where it is in the clone corrects that and keeps its data. The first
+// installation takes about 3 seconds, which a later one of the app under test
+// then saves. Deleting the registration database works too, but the Simulator
+// needs 10 seconds to build another.
+func (r *SimctlProvider) registerApps(ctx context.Context, udid string) error {
+	out, err := r.Run.Simctl(ctx, "list", "devices", "--json", udid)
+	if err != nil {
+		return err
+	}
+	var list struct {
+		Devices map[string][]struct{ UDID, DataPath string }
+	}
+	if err = json.Unmarshal(out, &list); err != nil {
+		return fmt.Errorf("simctl list: %w", err)
+	}
+	for _, devices := range list.Devices {
+		for _, d := range devices {
+			if d.UDID != udid || !filepath.IsAbs(d.DataPath) || filepath.Base(filepath.Dir(d.DataPath)) != udid {
+				continue
+			}
+			apps, err := filepath.Glob(filepath.Join(d.DataPath, "Containers/Bundle/Application/*/*.app"))
+			if err != nil {
+				return err
+			}
+			for _, app := range apps {
+				if _, err := r.Run.Simctl(ctx, "install", udid, app); err != nil {
+					return fmt.Errorf("register %s in the cloned simulator: %w", filepath.Base(app), err)
+				}
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("simctl does not list the cloned simulator %s", udid)
 }
 
 func (r *SimctlProvider) Adapter(id string) (*apple.Simulator, error) {
@@ -158,7 +213,7 @@ func (r *SimctlProvider) VerifyRestoreBarrier(ctx context.Context, id string) (p
 		return b, errors.New("unknown simulator")
 	}
 	s, bootRequested := device.Simulator, device.bootRequested
-	pending := device.pending
+	pending, registered := device.pending, device.registered
 	device.bootRequested = false
 	r.mu.Unlock()
 	bootCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
@@ -172,6 +227,11 @@ func (r *SimctlProvider) VerifyRestoreBarrier(ctx context.Context, id string) (p
 	if _, err := r.Run.Simctl(bootCtx, args...); err != nil {
 		return b, err
 	}
+	if !registered {
+		if err := r.registerApps(ctx, s.UDID); err != nil {
+			return b, err
+		}
+	}
 	if pending != nil {
 		if err := r.restoreContainers(ctx, s.UDID, pending); err != nil {
 			return b, err
@@ -179,6 +239,7 @@ func (r *SimctlProvider) VerifyRestoreBarrier(ctx context.Context, id string) (p
 	}
 	r.mu.Lock()
 	device.running = true
+	device.registered = true
 	device.pending = nil
 	r.mu.Unlock()
 	if err := s.WaitForWDA(ctx); err != nil {
@@ -212,6 +273,7 @@ func (r *SimctlProvider) Reset(ctx context.Context, id string, scope p.ResetScop
 		}
 		_, err = s.LaunchApp(ctx, s.AppID)
 	case p.ResetDevice:
+		s.Baguette.Close()
 		if _, err = r.Run.Simctl(ctx, "shutdown", s.UDID); err != nil {
 			return err
 		}
@@ -232,6 +294,7 @@ func (r *SimctlProvider) Destroy(ctx context.Context, id string) error {
 	if s == nil {
 		return errors.New("unknown simulator")
 	}
+	s.Baguette.Close()
 	// delete also works for clones that have never booted.
 	if _, err := r.Run.Simctl(ctx, "delete", s.UDID); err != nil {
 		return err
@@ -302,6 +365,9 @@ func (r *SimctlProvider) container(ctx context.Context, udid, app, kind string) 
 	if !filepath.IsAbs(path) || path == "/" {
 		return "", errors.New("invalid simulator container path")
 	}
+	if err := apple.OwnContainer(udid, path); err != nil {
+		return "", err
+	}
 	if st, err := os.Lstat(path); err != nil || !st.IsDir() {
 		return "", errors.New("missing simulator container")
 	}
@@ -315,6 +381,14 @@ func (r *SimctlProvider) SaveSnapshot(ctx context.Context, id, dir string, opts 
 	if s == nil {
 		return out, errors.New("unknown simulator")
 	}
+	s.Baguette.Close()
+	// simctl only finds the app of a Simulator that runs.
+	var app, data string
+	if s.AppID != "" {
+		app, _ = r.container(ctx, s.UDID, s.AppID, "app")
+		data, _ = r.container(ctx, s.UDID, s.AppID, "data")
+	}
+	group, _ := s.ProcessGroup(ctx, s.AppID)
 	if _, err = r.Run.Simctl(ctx, "shutdown", s.UDID); err != nil {
 		return out, err
 	}
@@ -323,39 +397,39 @@ func (r *SimctlProvider) SaveSnapshot(ctx context.Context, id, dir string, opts 
 			resume, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
 			_, e := r.Run.Simctl(resume, "boot", s.UDID)
+			if e == nil && group != nil && group.Members[0].Running {
+				// The session goes on as it was, except that the app starts anew.
+				if _, e = r.Run.Simctl(resume, "bootstatus", s.UDID); e == nil {
+					_, e = s.LaunchApp(resume, s.AppID)
+				}
+			}
 			err = errors.Join(err, e)
 		}()
 	}
-	b, err := r.Run.Simctl(ctx, "clone", s.UDID, "clivm-snap-"+opts.Name+"-"+id)
+	uid, err := r.clone(ctx, s.UDID, "clivm-snap-"+opts.Name+"-"+id)
 	if err != nil {
 		return out, err
 	}
-	uid := strings.TrimSpace(string(b))
-	if uid == "" || uid == s.UDID || uid == r.TemplateUDID || strings.ContainsAny(uid, " \n\t") {
-		return out, errors.New("invalid snapshot UDID")
-	}
 	meta := iosSnapshot{SnapshotUDID: uid, AppID: s.AppID}
 	out = providers.SnapshotArtifact{Provider: r.Name(), Target: p.TargetIOS, Metadata: map[string]string{"snapshot_udid": uid}}
-	if s.AppID != "" {
-		driver := storage.NewDriver()
-		if path, e := r.container(ctx, uid, s.AppID, "app"); e == nil {
-			rel := filepath.Join("ios_app", filepath.Base(path))
-			if err = os.Mkdir(filepath.Join(dir, "ios_app"), 0700); err != nil {
-				return out, err
-			}
-			if _, err = driver.CloneDir(ctx, path, filepath.Join(dir, rel)); err != nil {
-				return out, err
-			}
-			meta.AppBundleRel = rel
+	driver := storage.NewDriver()
+	if app != "" {
+		rel := filepath.Join("ios_app", filepath.Base(app))
+		if err = os.Mkdir(filepath.Join(dir, "ios_app"), 0700); err != nil {
+			return out, err
 		}
-		if path, e := r.container(ctx, uid, s.AppID, "data"); e == nil {
-			if _, err = driver.CloneDir(ctx, path, filepath.Join(dir, "ios_data")); err != nil {
-				return out, err
-			}
-			out.Portable = meta.AppBundleRel != ""
+		if _, err = driver.CloneDir(ctx, app, filepath.Join(dir, rel)); err != nil {
+			return out, err
 		}
+		meta.AppBundleRel = rel
 	}
-	b, err = json.Marshal(meta)
+	if data != "" {
+		if _, err = driver.CloneDir(ctx, data, filepath.Join(dir, "ios_data")); err != nil {
+			return out, err
+		}
+		out.Portable = app != ""
+	}
+	b, err := json.Marshal(meta)
 	if err != nil {
 		return out, err
 	}

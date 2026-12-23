@@ -37,6 +37,8 @@ type WDAClient struct {
 	httpClient *http.Client
 }
 
+var errNoInput = fmt.Errorf("the iOS Simulator has no UI channel: install baguette (brew install baguette) and create a new session, or set CLIVM_IOS_WDA_URL to a WebDriverAgent: %w", errors.ErrUnsupported)
+
 type wdaResponse struct {
 	Value     json.RawMessage
 	SessionID string `json:"sessionId"`
@@ -58,7 +60,7 @@ func (r wdaResponse) sessionID() string {
 // connection pool and can run concurrently after the handshake.
 func (w *WDAClient) EnsureSession(ctx context.Context, bundleID string) error {
 	if w == nil {
-		return errors.New("WebDriverAgent required")
+		return errNoInput
 	}
 	w.sessionMu.Lock()
 	defer w.sessionMu.Unlock()
@@ -99,7 +101,7 @@ func (w *WDAClient) EnsureSession(ctx context.Context, bundleID string) error {
 
 func (w *WDAClient) call(ctx context.Context, method, path string, body any) (json.RawMessage, error) {
 	if w == nil {
-		return nil, errors.New("WebDriverAgent session required")
+		return nil, errNoInput
 	}
 	var id string
 	if path != "/status" && path != "/session" {
@@ -254,6 +256,9 @@ func (n *wdaNode) matches(t p.Selector) bool {
 }
 
 func (s *Simulator) source(ctx context.Context) ([]*wdaNode, uint64, error) {
+	if s.Baguette != nil {
+		return s.Baguette.source(ctx, s.AppID)
+	}
 	value, err := s.WDA.call(ctx, "GET", "/source?format=xml", nil)
 	if err != nil {
 		return nil, 0, err
@@ -370,19 +375,66 @@ func (s *Simulator) InspectUI(ctx context.Context, epoch uint64, q p.UIQuery) (*
 	return tree, nil
 }
 
-func (w *WDAClient) tap(ctx context.Context, x, y int) error {
-	_, err := w.call(ctx, "POST", "/wda/tap/0", map[string]int{"x": x, "y": y})
+func (w *WDAClient) tap(ctx context.Context, x, y float64) error {
+	_, err := w.call(ctx, "POST", "/wda/tap/0", map[string]float64{"x": x, "y": y})
 	return err
 }
 
+func (w *WDAClient) drag(ctx context.Context, x1, y1, x2, y2 float64) error {
+	_, err := w.call(ctx, "POST", "/wda/dragfromtoforduration", map[string]float64{
+		"fromX": x1, "fromY": y1, "toX": x2, "toY": y2, "duration": 0.35,
+	})
+	return err
+}
+
+func (w *WDAClient) typeText(ctx context.Context, text string) error {
+	_, err := w.call(ctx, "POST", "/wda/keys", map[string][]string{"value": strings.Split(text, "")})
+	return err
+}
+
+func (w *WDAClient) key(ctx context.Context, key string) error {
+	switch strings.ToLower(key) {
+	case "":
+		return errors.New("missing key")
+	case "enter", "return", "\r":
+		key = "\n"
+	case "back":
+		key = "Back"
+	case "escape", "esc":
+		key = "Escape"
+	}
+	_, err := w.call(ctx, "POST", "/wda/keys", map[string][]string{"value": {key}})
+	return err
+}
+
+// simInput touches the guest. Coordinates are points.
+type simInput interface {
+	tap(ctx context.Context, x, y float64) error
+	drag(ctx context.Context, x1, y1, x2, y2 float64) error
+	typeText(ctx context.Context, text string) error
+	key(ctx context.Context, name string) error
+}
+
+func (s *Simulator) input() (simInput, p.InputMethod) {
+	if s.Baguette != nil {
+		return s.Baguette, p.InputPhysical
+	}
+	return s.WDA, p.InputAccessibility
+}
+
 func (s *Simulator) PerformAction(ctx context.Context, epoch uint64, r p.ActionRequest) (p.ExecutionReport, error) {
-	report := p.ExecutionReport{Status: p.ExecFailed, InputMethod: p.InputAccessibility}
+	input, method := s.input()
+	report := p.ExecutionReport{Status: p.ExecFailed, InputMethod: method}
 	if r.Epoch != 0 && r.Epoch != epoch {
 		report.Status = p.ExecStaleRef
 		return report, nil
 	}
 	if r.Target != (p.Selector{}) && r.Kind != p.ActionLaunch && r.Kind != p.ActionKey {
-		nodes, _, err := s.source(ctx)
+		read := s.source
+		if s.Baguette != nil {
+			read = func(ctx context.Context) ([]*wdaNode, uint64, error) { return s.Baguette.recent(ctx, s.AppID) }
+		}
+		nodes, _, err := read(ctx)
 		if err != nil {
 			return report, err
 		}
@@ -426,33 +478,20 @@ func (s *Simulator) PerformAction(ctx context.Context, epoch uint64, r p.ActionR
 		if r.From == nil || r.To == nil {
 			return report, errors.New("missing drag endpoints")
 		}
-		_, err = s.WDA.call(ctx, "POST", "/wda/dragfromtoforduration", map[string]any{
-			"fromX": r.From.X, "fromY": r.From.Y, "toX": r.To.X, "toY": r.To.Y, "duration": 0.35,
-		})
+		err = input.drag(ctx, float64(r.From.X), float64(r.From.Y), float64(r.To.X), float64(r.To.Y))
 	case p.ActionTap, p.ActionType:
 		if r.From != nil {
-			if err = s.WDA.tap(ctx, r.From.X, r.From.Y); err != nil {
+			if err = input.tap(ctx, float64(r.From.X), float64(r.From.Y)); err != nil {
 				return report, err
 			}
 		} else if r.Kind == p.ActionTap {
 			return report, errors.New("missing tap target")
 		}
 		if r.Kind == p.ActionType {
-			_, err = s.WDA.call(ctx, "POST", "/wda/keys", map[string][]string{"value": strings.Split(r.Text, "")})
+			err = input.typeText(ctx, r.Text)
 		}
 	case p.ActionKey:
-		key := r.Key
-		switch strings.ToLower(key) {
-		case "":
-			return report, errors.New("missing key")
-		case "enter", "return", "\r":
-			key = "\n"
-		case "back":
-			key = "Back"
-		case "escape", "esc":
-			key = "Escape"
-		}
-		_, err = s.WDA.call(ctx, "POST", "/wda/keys", map[string][]string{"value": {key}})
+		err = input.key(ctx, r.Key)
 	default:
 		return report, errors.ErrUnsupported
 	}
@@ -478,8 +517,16 @@ func (s *Simulator) screenScale(ctx context.Context) (float64, error) {
 	if scale := s.knownScale(); scale > 0 {
 		return scale, nil
 	}
+	if s.Baguette != nil {
+		size, err := s.Baguette.size(ctx)
+		if err != nil {
+			return 0, fmt.Errorf("screen scale: %w", err)
+		}
+		s.scale.Store(math.Float64bits(size.scale()))
+		return size.scale(), nil
+	}
 	if s.WDA == nil {
-		return 0, errors.New("WebDriverAgent required")
+		return 0, errNoInput
 	}
 	if s.frameSize.Load() == 0 {
 		if _, err := s.CaptureFrame(ctx, 0); err != nil {
@@ -511,7 +558,7 @@ const (
 // for example while the app hosting the bridge is not running, is retried
 // with backoff, or at once after the app is launched.
 func (s *Simulator) frameScale(ctx context.Context, width, height int) float64 {
-	if scale := s.knownScale(); scale > 0 || s.WDA == nil {
+	if scale := s.knownScale(); scale > 0 || s.WDA == nil && s.Baguette == nil {
 		return max(scale, 1)
 	}
 	s.scaleMu.Lock()
@@ -528,10 +575,13 @@ func (s *Simulator) frameScale(ctx context.Context, width, height int) float64 {
 		defer close(done)
 		probe, cancel := context.WithTimeout(context.WithoutCancel(ctx), scaleProbeTimeout)
 		defer cancel()
+		var reply wdaResponse
+		var err error
 		// Without a session: negotiating one with a bundle ID can launch the
 		// app, which a screenshot must not do.
-		reply, err := s.WDA.request(probe, "GET", "/source?format=xml", nil)
-		if err == nil {
+		if s.Baguette != nil {
+			_, err = s.screenScale(probe)
+		} else if reply, err = s.WDA.request(probe, "GET", "/source?format=xml", nil); err == nil {
 			_, err = s.storeScale(reply.Value, float64(width), float64(height))
 		}
 		s.scaleMu.Lock()
