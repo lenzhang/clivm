@@ -60,7 +60,7 @@ func (i *instance) Launch(ctx context.Context, apk string) error {
 	if i.ended {
 		return errors.New("the session has ended")
 	}
-	if err := i.stop(ctx); err != nil {
+	if err := i.stop(ctx, true); err != nil {
 		return err
 	}
 	cmd := exec.Command(i.binary, "--no-defaults", "--headless", "--control", "auto",
@@ -92,7 +92,7 @@ func (i *instance) Launch(ctx context.Context, apk string) error {
 	case <-proc.done:
 		return proc.failure("the app ended before its first picture")
 	case <-ctx.Done():
-		return errors.Join(proc.failure("the app drew no picture"), ctx.Err(), i.stop(context.WithoutCancel(ctx)))
+		return errors.Join(proc.failure("the app drew no picture"), ctx.Err(), i.stop(context.WithoutCancel(ctx), false))
 	}
 }
 
@@ -123,11 +123,12 @@ func (i *instance) Command(ctx context.Context, command string) (string, error) 
 func (i *instance) Stop(ctx context.Context) error {
 	i.ops.Lock()
 	defer i.ops.Unlock()
-	return i.stop(ctx)
+	return i.stop(ctx, true)
 }
 
-// stop asks the app to end, as closing its window would, and then insists.
-func (i *instance) stop(ctx context.Context) error {
+// stop asks the app to end, as closing its window would, and then insists. An
+// app whose data goes away next is ended at once, as asking takes seconds.
+func (i *instance) stop(ctx context.Context, ask bool) error {
 	proc, _ := i.current()
 	if proc == nil {
 		return nil
@@ -150,7 +151,9 @@ func (i *instance) stop(ctx context.Context) error {
 		{func() { signalGroup(proc.cmd, false) }, 3 * time.Second},
 		{func() { signalGroup(proc.cmd, true) }, 5 * time.Second},
 	}
-	if port == 0 {
+	if !ask {
+		steps = steps[2:]
+	} else if port == 0 {
 		steps = steps[1:]
 	}
 	for _, step := range steps {
@@ -174,7 +177,7 @@ func (i *instance) stop(ctx context.Context) error {
 func (i *instance) Clear(ctx context.Context) error {
 	i.ops.Lock()
 	defer i.ops.Unlock()
-	if err := i.stop(ctx); err != nil {
+	if err := i.stop(ctx, false); err != nil {
 		return err
 	}
 	return i.removeData()
@@ -205,7 +208,7 @@ func (i *instance) destroy(ctx context.Context) error {
 	i.ops.Lock()
 	defer i.ops.Unlock()
 	i.ended = true
-	if err := i.stop(ctx); err != nil {
+	if err := i.stop(ctx, false); err != nil {
 		return err
 	}
 	return errors.Join(i.removeData(), os.RemoveAll(i.dir))

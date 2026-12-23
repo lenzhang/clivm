@@ -55,6 +55,8 @@ export PATH="$PWD/bin:$PATH"
 | Windows | `clivm setup --target windows --dir ./templates/windows` | QEMU, swtpm, `CLIVM_WIN_FIRMWARE` and a Windows ARM64 image with the guest helper. [Prepare an installed image](internal/providers/qemu/README.md#prepare-a-windows-template) with `clivm template prepare --target windows` |
 | HarmonyOS / OpenHarmony | `clivm setup --target harmonyos` | QEMU and `qemu-img`. Setup reuses a verified `hdc` from DevEco Studio or `CLIVM_HDC_PATH`. If the SDK download fails, setup keeps the downloaded QEMU images for the next run. |
 
+**Android without an emulator (experimental).** With [apksim](https://github.com/aglose/apksim) installed, `clivm up --target android --provider apksim` runs a single APK directly on an Apple silicon Mac and has it ready in about 3 seconds. It suits UI work and batches of short UI tests. WebViews stay blank, there are no Google services, and the app's code runs as your user rather than in a VM, so use it for your own builds and make the final check on the emulator. See [apksim](skills/clivm/references/onboarding-and-templates.md#apksim).
+
 For standard `.hap` builds, **`openharmony-qemu` needs neither DevEco Studio nor a Huawei ID**. To test commercial HMS Kits, create a device in DevEco Studio, run `clivm setup --target harmonyos --deveco DEVICE` and use `clivm up --target harmonyos --provider deveco-emu`. See the [platform guide](https://lenzhang.github.io/clivm/docs.html#install) for configuration details.
 
 ## 60-second workflow

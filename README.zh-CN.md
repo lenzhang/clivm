@@ -55,6 +55,8 @@ export PATH="$PWD/bin:$PATH"
 | Windows | `clivm setup --target windows --dir ./templates/windows` | 安装 QEMU 和 swtpm，设置 `CLIVM_WIN_FIRMWARE`，准备装有辅助程序的 Windows ARM64 镜像。已装好的镜像可用 `clivm template prepare --target windows` [完成准备](internal/providers/qemu/README.md#prepare-a-windows-template) |
 | HarmonyOS / OpenHarmony | `clivm setup --target harmonyos` | 准备 QEMU 和 `qemu-img`。配置时会复用经验证可用的 `hdc`，可来自 DevEco Studio 或由 `CLIVM_HDC_PATH` 指定。若 SDK 下载失败，下次运行时会复用已下载的 QEMU 镜像。 |
 
+**不启动模拟器运行 Android 应用（实验功能）。** 安装 [apksim](https://github.com/aglose/apksim) 后，`clivm up --target android --provider apksim` 可在 Apple 芯片的 Mac 上直接运行单个 APK，约 3 秒就绪，适合改界面和批量运行简短的界面测试。它不显示 WebView 内容，也没有 Google 服务；应用代码以当前用户身份运行，不在虚拟机里，因此请只用于自己构建的应用，最终结果仍以模拟器为准。详见 [apksim 说明](skills/clivm/references/onboarding-and-templates.md#apksim)。
+
 测试标准 `.hap` 应用时，默认的 **`openharmony-qemu` 无需安装 DevEco Studio，也无需登录华为账号**。如需验证商业版 HMS Kits，请先在 DevEco Studio 中创建模拟器，运行 `clivm setup --target harmonyos --deveco 模拟器名称`，再用 `clivm up --target harmonyos --provider deveco-emu` 启动。详见[平台配置指南](https://lenzhang.github.io/clivm/docs.html#install)。
 
 ## 60 秒走完一次验证流程

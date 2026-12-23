@@ -218,6 +218,32 @@ that depend on it have ended.
 clivm snapshot delete app-v1.2-experiment
 ```
 
+## apksim
+
+`--provider apksim` runs one Android app without an emulator, on a Mac with
+Apple silicon. It is experimental, and only used when named.
+
+Unpack a release of <https://github.com/aglose/apksim> (tested with 0.103.0)
+and put its `apksim` on PATH, or set `CLIVM_APKSIM_BIN` before `clivmd` starts.
+`clivm doctor --target android` then lists it. CLIVM keeps its data in
+`~/.clivm/apksim`. The first session downloads a test app of 22 MB and
+prepares a startup cache in the background, which takes 1 to 2 minutes of CPU
+time once.
+
+```sh
+clivm up --target android --provider apksim --app-id com.example.app --artifact app-debug.apk
+```
+
+- Works: `deploy`, `ui`, `act`, `screenshot`, `share`, `state sql` on
+  `@sandbox`, `proc`, crash events, `reset process` and `reset app-data`.
+- Missing: WebView content (blank), Google Play services, separate processes,
+  permissions and other apps, snapshots, `clock`. The framework is always
+  Android 17's, whatever the app targets.
+- Every session has its own data, which `clivm down` deletes. Several sessions
+  can run at once.
+- The app's code runs as your user on the Mac, not in a virtual machine. Use
+  apksim only for apps you trust, such as your own builds.
+
 ## Fast starts and real boots
 
 `start` in the session is `booted` or `continued`. This is what each command

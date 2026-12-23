@@ -42,6 +42,23 @@ local files and caches. Add `--dry-run` to preview changes.
   See [desktop template setup](references/onboarding-and-templates.md) for
   macOS and Windows templates and first-boot steps.
 
+## Choose where an Android or iOS app runs
+
+| The task is about | Run it on |
+| --- | --- |
+| Layout, text, navigation and input of one Android app, many short UI tests | `clivm up --target android --provider apksim`, if `clivm doctor --target android` lists `apksim` as ready |
+| Web pages in the app, several processes, permissions, notifications, sign-in through another app, Google services, other Android versions, performance | `clivm up --target android` (the emulator) |
+| iOS apps | `clivm up --target ios` (Simulator, needs a simulator build) |
+| Camera, sensors, push, payment, a release build, the last check before a release | the emulator or Simulator first, then ask the user to check on a real device |
+
+apksim (experimental) runs an APK on Android 17's framework code in a process
+on the Mac, without a guest system. The app is ready in about 3 seconds. Run
+`clivm capabilities` to see what it lacks. A pass there does not prove that the
+app works on a device: repeat the final check on the emulator and name the
+provider in your report. If an app fails only on apksim, take that as a limit
+of apksim, and go on with the emulator. Do not install apksim yourself unless
+the user asks. See [apksim](references/onboarding-and-templates.md#apksim).
+
 ## Choose how the guest starts
 
 `clivm up` takes the fastest start that this host has set up. Keep that

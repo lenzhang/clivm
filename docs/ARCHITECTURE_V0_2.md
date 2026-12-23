@@ -77,6 +77,8 @@
 | **Windows** | `qemu-hvf-win` (`qemu-system-aarch64 -accel hvf` + `swtpm`，Win11 ARM64 + Prism 跑 x64/x86 包) | QEMU `-display none` 后台运行；内置 VNC / `DXGI` 抓帧 + `virtio-input` 键鼠注入 | `System Service` + 登录桌面 `Interactive User Helper` (UIA) + `.pdb` 符号化 |
 | **HarmonyOS / OpenHarmony** | 默认使用 `openharmony-qemu`（QEMU-HVF + OpenHarmony 镜像），通过 `clivm setup --target harmonyos` 配置，无需 DevEco Studio 或华为账号。商业版 HMS Kits 可选 `deveco-emu`（DevEco Emulator） | 仅连接本机回环地址，通过 `hdc` 抓帧、`uitest` 注入触控与按键 | `hdc` + `uitest` 读取控件树，查询应用沙盒内的 RDB（SQLite）数据 |
 
+**按场景选择 Android 环境**。默认的 `android-avd` 提供完整系统。实验性的 `apksim` provider 在宿主机的 JVM 中用 Android 17 框架代码直接运行单个 APK，不启动客户机，约 3 秒就绪，适合界面开发和批量界面测试。它没有 WebView 内容、Google 服务、独立进程和系统权限，`clivm capabilities` 逐项列出这些缺口。这类 provider 实现 `OptIn`，只有请求用 `--provider` 指名时才会使用，不会代替缺失的模拟器；内置的测试用 provider `torture` 同样如此。应用代码以当前用户身份运行，没有虚拟机隔离，只适合可信的构建。
+
 ### 3.2 Phase 2 扩展宿主机：Linux 与 Windows 开发机本地五端矩阵
 当开发同学使用 **Linux PC** 或 **Windows PC** 时，上层 CLI、分享服务、`Device Adapter` 与 `App Bridge` 完全不变，仅切换本地 `Runtime Provider` 与 `StorageDriver`（`Btrfs/XFS reflink` / `qcow2 overlay`）：
 - **在 Linux 开发机上**：
