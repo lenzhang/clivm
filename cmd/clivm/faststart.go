@@ -14,8 +14,8 @@ import (
 
 // settle is how long a guest runs before its memory is saved. Windows works
 // through its start jobs in the first minute, which every session would
-// otherwise repeat.
-var settle = map[p.TargetOS]time.Duration{p.TargetWindows: time.Minute, p.TargetHarmonyOS: 20 * time.Second, p.TargetAndroid: 20 * time.Second}
+// otherwise repeat. Android's services report a hang after 20 seconds.
+var settle = map[p.TargetOS]time.Duration{p.TargetWindows: time.Minute, p.TargetHarmonyOS: 20 * time.Second, p.TargetAndroid: 40 * time.Second}
 
 // fastStart boots the target's template once, saves the running guest as a
 // snapshot and has clivm up start from it.

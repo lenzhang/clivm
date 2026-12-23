@@ -171,6 +171,8 @@ func TestAVDSnapshotRestore(t *testing.T) {
 		switch cmd := strings.Join(args, " "); {
 		case bin == "adb" && cmd == "-s emulator-5554 shell cat /proc/sys/kernel/random/boot_id":
 			return []byte(testBootID + "\n"), nil
+		case bin == "adb" && cmd == "-s emulator-5554 shell dumpsys window windows":
+			return nil, nil
 		case bin != "adb" || cmd != "-s emulator-5554 emu avd snapshot save "+tag:
 			t.Fatal(bin, args)
 		}

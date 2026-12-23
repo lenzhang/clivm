@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"os/exec"
@@ -476,6 +477,12 @@ func (r *Provider) VerifyRestoreBarrier(ctx context.Context, id string) (provide
 			return b, err
 		}
 	}
+	// A late system process is no reason to refuse the guest.
+	calm, done := context.WithTimeout(ctx, 10*time.Second)
+	if err := a.AnswerHangs(calm); err != nil {
+		log.Printf("Android guest %s: %v", a.Serial, err)
+	}
+	done()
 	r.mu.Lock()
 	if r.emu == emu {
 		r.warmBoot = false
@@ -689,6 +696,10 @@ func (r *Provider) SaveSnapshot(ctx context.Context, id, dir string, opts provid
 	avd := filepath.Dir(filepath.Dir(path))
 	if err = loadsSnapshots(avd); err != nil {
 		return out, err
+	}
+	// Every guest that goes on from here would show such a dialog.
+	if err = a.AnswerHangs(ctx); err != nil {
+		return out, fmt.Errorf("a snapshot would keep this: %w. Close it or restart the session, then save again", err)
 	}
 	bootID, err := a.BootID(ctx)
 	if err != nil {
