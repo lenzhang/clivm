@@ -50,7 +50,7 @@ func (e *Executor) wait(parent context.Context, w p.WaitSpec, before *p.UISnapsh
 			return
 		}
 	}
-	var prev *p.UISnapshot
+	var prev, last *p.UISnapshot
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
@@ -83,6 +83,9 @@ func (e *Executor) wait(parent context.Context, w p.WaitSpec, before *p.UISnapsh
 			}
 			prev = ui
 		} else {
+			if ui != nil {
+				last = ui
+			}
 			passed, actual, reason := e.check(ctx, *w.Condition, ui, r)
 			r.Assertion.Actual = actual
 			if ctx.Err() != nil {
@@ -106,11 +109,34 @@ func (e *Executor) wait(parent context.Context, w p.WaitSpec, before *p.UISnapsh
 	}
 	if w.Mode == p.WaitUntil {
 		r.Assertion.Reason = "condition timed out"
+		if near := containing(last, w.Condition.Expr); near != "" && w.Condition.Kind == "visible" {
+			r.Assertion.Reason += fmt.Sprintf(". visible compares whole texts, and one that contains this is %q", near)
+		}
 		if parent.Err() != nil {
 			r.Assertion.Status = p.AssertInconclusive
 			r.Assertion.Reason = parent.Err().Error()
 		}
 	}
+}
+
+// containing finds the shortest text on the screen that has part in it.
+func containing(ui *p.UISnapshot, part string) (near string) {
+	if ui == nil || part == "" {
+		return ""
+	}
+	look := func(n p.UINode) {
+		for _, text := range []string{n.Name, n.Value} {
+			if strings.Contains(text, part) && (near == "" || len(text) < len(near)) {
+				near = text
+			}
+		}
+	}
+	visit(ui.Nodes, look)
+	if m := ui.SystemModal; m != nil {
+		look(p.UINode{Name: m.Title, Value: m.Message})
+		visit(m.Actions, look)
+	}
+	return near
 }
 
 func eventCondition(kind string) bool { return kind == "app_event" || kind == "net_status" }

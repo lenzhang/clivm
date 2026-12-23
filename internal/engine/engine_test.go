@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -292,5 +293,22 @@ func TestLaunchWaitWithoutUI(t *testing.T) {
 				t.Fatal(r.Settle)
 			}
 		})
+	}
+}
+
+// "visible" wants the whole text. Whoever gave a part of it learns so.
+func TestVisibleNamesTheTextThatContainsIt(t *testing.T) {
+	for _, tc := range []struct{ kind, expr, want string }{
+		{"visible", "Hello", `one that contains this is "Last: Added Hello"`},
+		{"visible", "Bye", ""},
+		{"not_visible", "Buy", ""},
+	} {
+		e, d := setup()
+		d.ui.Nodes = append(d.ui.Nodes, p.UINode{Name: "Last: Added Hello, and more"}, p.UINode{Name: "Last: Added Hello"})
+		r := e.Expect(t.Context(), p.AssertionCondition{Kind: tc.kind, Expr: tc.expr, TimeoutMS: 60}, 0)
+		if r.Assertion.Status != p.AssertFailed || !strings.HasPrefix(r.Assertion.Reason, "condition timed out") ||
+			strings.Contains(r.Assertion.Reason, "contains") != (tc.want != "") || !strings.Contains(r.Assertion.Reason, tc.want) {
+			t.Errorf("%s %s: %+v", tc.kind, tc.expr, r.Assertion)
+		}
 	}
 }
