@@ -65,7 +65,7 @@ export PATH="$PWD/bin:$PATH"
 | 目标平台 | 配置命令 | 准备工作 |
 | --- | --- | --- |
 | Android | `clivm setup --target android` | 安装 Android SDK，创建测试用 AVD（`CLIVM_ANDROID_AVD`）。[`clivm-fastui.jar`](native/android-fastui/) 为可选组件，未安装时用 UI Automator 读取控件树。 |
-| iOS | `clivm setup --target ios` | 在 Xcode 中安装模拟器运行时，设置 `CLIVM_IOS_TEMPLATE_UDID`。操作界面需将 `CLIVM_IOS_WDA_URL` 指向 WebDriverAgent。`deploy`、`screenshot` 和 `act launch` 只需 `simctl`。 |
+| iOS | `clivm setup --target ios` | 在 Xcode 中安装模拟器运行时，设置 `CLIVM_IOS_TEMPLATE_UDID`。操作界面和流畅的画面分享需要安装 [baguette](https://github.com/tddworks/baguette)：`brew install baguette`。也可以用 `CLIVM_IOS_WDA_URL` 指向 WebDriverAgent，但同一时间只能操作一个会话。`deploy`、`screenshot`、`state sql` 和 `act launch` 只需 `simctl`。 |
 | macOS | `clivm setup --target macos --dir ~/.clivm/templates/macos` | 在 macOS 27 或更高版本上运行 `clivm template prepare --target macos --name macos --download` 生成模板。该命令安装本机支持的最新 macOS，跳过设置助理创建用户，并安装和授权[虚拟机内的辅助程序](native/macos-helper/)。默认的 `apple-vz` 通过 [VZ 运行器](native/macos-vz-runner/)在后台运行模板。使用 `unixnu-virt` 时，请将 setup 指向 UniXNU 模板 |
 | Windows | `clivm setup --target windows --dir ./templates/windows` | 安装 QEMU 和 swtpm，设置 `CLIVM_WIN_FIRMWARE`，准备装有辅助程序的 Windows ARM64 镜像。已装好的镜像可用 `clivm template prepare --target windows` [完成准备](internal/providers/qemu/README.md#prepare-a-windows-template) |
 | HarmonyOS / OpenHarmony | `clivm setup --target harmonyos` | 准备 QEMU 和 `qemu-img`。配置时会复用经验证可用的 `hdc`，可来自 DevEco Studio 或由 `CLIVM_HDC_PATH` 指定。若 SDK 下载失败，下次运行时会复用已下载的 QEMU 镜像。 |
@@ -136,7 +136,7 @@ clivm down
 
 ## 何时需要截图补充控件树
 
-`clivm ui` 在 macOS 上使用 AXUIElement，在 Windows 上使用 UI Automation，在 Android 上使用常驻 FastUI 服务，在 iOS 上复用常驻的 WebDriverAgent / XCUITest 会话，在 HarmonyOS / OpenHarmony 上使用 ArkUI uitest。以 Android 15 ARM64 模拟器为例，FastUI 省去了每次启动进程和导出 XML 的开销，单次读取耗时从 `uiautomator dump` 的 **1,904 ms** 降至 **2.66 ms**，速度提升约 **715 倍**。
+`clivm ui` 在 macOS 上使用 AXUIElement，在 Windows 上使用 UI Automation，在 Android 上使用常驻 FastUI 服务，在 iOS 上使用 baguette，无需 WebDriverAgent 或测试程序，在 HarmonyOS / OpenHarmony 上使用 ArkUI uitest。以 Android 15 ARM64 模拟器为例，FastUI 省去了每次启动进程和导出 XML 的开销，单次读取耗时从 `uiautomator dump` 的 **1,904 ms** 降至 **2.66 ms**，速度提升约 **715 倍**。
 
 以下四种情况可用 `clivm screenshot screen.png` 核对实际画面。
 

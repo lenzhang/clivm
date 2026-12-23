@@ -72,7 +72,7 @@
 | 目标端 | Mac 本地 Runtime Provider | 后台无干扰画面 & 输入通道（支持分享链接） | Device Adapter & App Adapter |
 | :--- | :--- | :--- | :--- |
 | **Android** | `android-avd` (`arm64-v8a`, HVF + Quick Boot 快照) | `-no-window` 后台运行；通过 Emulator gRPC Controller / `scrcpy` 通道抓帧与注入触控 | `adb` 常驻端侧测试服务 + L0(`run-as`/符号) + L1 测试桥 |
-| **iPhone** | `apple-simctl` (`CoreSimulator` 无界面 `boot` + `simctl clone`)；预留 `vphone-vz` | 无需打开前台 `Simulator.app`；通过常驻 WDA MJPEG 流抓帧 + XCUITest HID 合成后台触控 | WDA / `simctl` 桥接 + L0(容器直读/`.dSYM`) + L1 测试桥 |
+| **iPhone** | `apple-simctl` (`CoreSimulator` 无界面 `boot` + `simctl clone`)；预留 `vphone-vz` | 无需打开前台 `Simulator.app`；通过 `baguette` 读界面树、取画面、后台触控（也可用 WebDriverAgent） | `baguette` / `simctl` 桥接 + L0(容器直读/`.dSYM`) + L1 测试桥 |
 | **macOS** | **双引擎互补**：<br>1. `apple-vz` (`Virtualization.framework`，官方零门槛，受内核 `hv_apple_isa_vm_quota` 限制单机 ≤2 台)<br>2. **`unixnu-virt`** (`UniXNU / macOS-DroidVM` 标准 ARMv8-A `kc-k27` Virtio 镜像 + `QEMU -M virt -accel hvf`，**不申请 Apple 私有 ISA，无需关 SIP 即可彻底突破 2 台并发限制**；共享只读 `systemos.img` + 按实例 APFS 克隆 `data-store.img`) | Guest 内虚拟显示器保持活跃 `WindowServer`，由 `macos-helper` 调 `ScreenCaptureKit` 抓帧 + Guest 内 `CGEvent` 注入（绝不碰宿主机鼠标） | 登录态 Swift Helper over `vsock`/loopback `hostfwd` + L0(`.dSYM`/预授权) + L1 测试桥 |
 | **Windows** | `qemu-hvf-win` (`qemu-system-aarch64 -accel hvf` + `swtpm`，Win11 ARM64 + Prism 跑 x64/x86 包) | QEMU `-display none` 后台运行；内置 VNC / `DXGI` 抓帧 + `virtio-input` 键鼠注入 | `System Service` + 登录桌面 `Interactive User Helper` (UIA) + `.pdb` 符号化 |
 | **HarmonyOS / OpenHarmony** | 默认使用 `openharmony-qemu`（QEMU-HVF + OpenHarmony 镜像），通过 `clivm setup --target harmonyos` 配置，无需 DevEco Studio 或华为账号。商业版 HMS Kits 可选 `deveco-emu`（DevEco Emulator） | 仅连接本机回环地址，通过 `hdc` 抓帧、`uitest` 注入触控与按键 | `hdc` + `uitest` 读取控件树，查询应用沙盒内的 RDB（SQLite）数据 |
@@ -135,7 +135,10 @@ Agent 偶尔截一张图、点一下，可以每次起一个进程；人看着�
 | OpenHarmony (QEMU) | QEMU D-Bus 显示接口 | 同左 | `uitest` |
 | Windows (QEMU) | QEMU D-Bus 显示接口 | 同左 | 客户机助手 |
 | HarmonyOS (DevEco) | 模拟器用 `-streamOutput` 共享的内存（26.0.1 起），只取变化的部分；旧版模拟器用 5 个常驻 `hdc shell` 循环轮流截图。屏幕没变都不发 | `uitest` 加载 `native/harmony-touch`，按下、移动、抬起各一条，经 `hdc` 转发的端口送达；加载失败时用 `uitest`，每个手势一条 | `uitest` |
-| iOS、macOS | 轮询 `CaptureFrame` | 原有方式 | 原有方式 |
+| iOS 模拟器 | `baguette stream` 的 MJPEG，长宽各减半（604×1312），全尺寸解码一张要 21 ms，赶不上 60 帧 | 常驻的 `baguette input`，按下、移动、抬起各一条 | 文字走客户机剪贴板粘贴，不受中文键盘影响；连续输入合并成一次粘贴 |
+| macOS，以及用 WebDriverAgent 的 iOS | 轮询 `CaptureFrame` | 原有方式 | 原有方式 |
+
+   baguette 启动时会顺带列出 Android 设备和实体 iPhone（`adb devices`、`emulator -list-avds`、`devicectl list`）。CLIVM 用 `sandbox-exec` 禁止它启动这些程序，所以它只接触 `--udid` 指定的模拟器。它的 `scroll` 指令会让 iOS 27.2 的 `backboardd` 崩溃、所有应用退出，CLIVM 不使用，滚动一律用拖动。
 
    没有实时通道，或通道打不开时，自动退回轮询；`/stats` 的 `source` 会显示 `live` 或 `polling`。
 
