@@ -17,6 +17,7 @@ import (
 
 	"clivm/internal/protocol"
 	"clivm/internal/providers/android"
+	"clivm/internal/providers/apksim"
 	"clivm/internal/providers/darwin"
 	"clivm/internal/providers/harmony"
 	"clivm/internal/providers/qemu"
@@ -228,6 +229,14 @@ func (r *TargetReport) inspectAndroid(ctx context.Context, cfg HostConfig) {
 		r.Optional["fast start"] = fastStartNote(protocol.TargetAndroid, cfg, func(_ protocol.SnapshotInfo, dir string) error {
 			return android.SnapshotFits(dir, a.avd)
 		})
+	}
+	if apksim.Supported() {
+		sim := apksim.New(FindApksim(), "")
+		if err := sim.Available(); err != nil {
+			r.Optional["apksim"] = err.Error()
+		} else {
+			r.Optional["apksim"] = sim.Binary + ": runs single apps without an emulator (experimental), with clivm up --target android --provider apksim"
+		}
 	}
 	r.Optional["clivm-fastui.jar"] = first(a.jar, "not installed (fallback: adb uiautomator)")
 	r.setTasks(capability("emulator/adb", r.Missing...), "boot", "deploy", "screenshot")
