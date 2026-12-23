@@ -10,10 +10,25 @@ CLIVM 让编程 Agent 在本机验证刚构建的 **macOS、Windows、iOS、Andr
 
 ![macOS 桌面和 Android 手机上并排运行的 Verify Lab](./site/assets/demos/hero-dual-poster.png)
 
+- **几秒就绪。** `clivm up` 从保存的内存接着运行已开机的系统。Windows 和 OpenHarmony 约 2.4 秒就能用上你的应用，完整开机则要 15 秒和 12 秒。
+- **接近 60 帧的远程画面。** 在分享页面拖动窗口、滚动列表依然流畅。画面由 Apple 媒体引擎硬件压缩，静止时不传输数据。
 - **五端直接读取原生语义控件树。** Agent 用 `clivm ui` 获取控件引用，按引用执行操作，无需每一步都截图交给视觉模型识别。
 - **复用预装应用。** 登录后保存快照，后续可从同一份快照并行启动独立会话，也可通过写时复制在本地克隆快照。
 - **核对实际写入的数据。** 模拟弱网或单次 HTTP 请求失败，再查询应用沙盒内的 SQLite 数据库，确认应用保存了什么。
 - **把现场交给同事。** 测试人员在浏览器中接管操作时，Agent 暂停输入。交还控制权后，Agent 可以重新读取界面，回放导出的复现步骤。
+
+## 性能
+
+| 目标系统 | 快速启动的 `clivm up` | 完整开机 | 分享页面拖动 |
+| --- | --- | --- | --- |
+| Windows 11 | **2.4 秒** | 15 秒 | 58–59 帧/秒，3.2 Mbit/s |
+| OpenHarmony | **2.4 秒** | 12 秒 | 57–58 帧/秒，0.9 Mbit/s |
+| HarmonyOS（DevEco 模拟器） | **6 秒** | 26 秒 | 58–59 帧/秒，5.9 Mbit/s |
+| Android（模拟器） | **5 秒** | 20 秒 | 45–59 帧/秒，1.5–2.7 Mbit/s |
+| Android（[apksim](skills/clivm/references/onboarding-and-templates.md#apksim)，实验功能） | **2.5 秒**，无需开机 | – | – |
+| macOS（未装应用） | 从快照恢复 **8 秒** | 18 秒 | – |
+
+2026-12-23 实测于 M5 Pro、64 GB 内存的 Mac（macOS 27.2），测试时机器上还有其他任务。时间为多次运行的典型值，从执行 `clivm up` 算起，到应用稳定运行 1 秒为止；主机繁忙时会更久。快速启动需为每个目标系统设置一次，见[快照与快速启动](#预装应用快照与零拷贝克隆)。读取一次 Android 控件树，FastUI 需 2.66 毫秒，`uiautomator dump` 需 1,904 毫秒。
 
 ## 快速安装
 
@@ -54,6 +69,8 @@ export PATH="$PWD/bin:$PATH"
 | macOS | `clivm setup --target macos --dir ~/.clivm/templates/macos` | 在 macOS 27 或更高版本上运行 `clivm template prepare --target macos --name macos --download` 生成模板。该命令安装本机支持的最新 macOS，跳过设置助理创建用户，并安装和授权[虚拟机内的辅助程序](native/macos-helper/)。默认的 `apple-vz` 通过 [VZ 运行器](native/macos-vz-runner/)在后台运行模板。使用 `unixnu-virt` 时，请将 setup 指向 UniXNU 模板 |
 | Windows | `clivm setup --target windows --dir ./templates/windows` | 安装 QEMU 和 swtpm，设置 `CLIVM_WIN_FIRMWARE`，准备装有辅助程序的 Windows ARM64 镜像。已装好的镜像可用 `clivm template prepare --target windows` [完成准备](internal/providers/qemu/README.md#prepare-a-windows-template) |
 | HarmonyOS / OpenHarmony | `clivm setup --target harmonyos` | 准备 QEMU 和 `qemu-img`。配置时会复用经验证可用的 `hdc`，可来自 DevEco Studio 或由 `CLIVM_HDC_PATH` 指定。若 SDK 下载失败，下次运行时会复用已下载的 QEMU 镜像。 |
+
+**不启动模拟器运行 Android 应用（实验功能）。** 安装 [apksim](https://github.com/aglose/apksim) 后，`clivm up --target android --provider apksim` 可在 Apple 芯片的 Mac 上直接运行单个 APK，约 3 秒就绪，适合改界面和批量运行简短的界面测试。它不显示 WebView 内容，也没有 Google 服务；应用代码以当前用户身份运行，不在虚拟机里，因此请只用于自己构建的应用，最终结果仍以模拟器为准。详见 [apksim 说明](skills/clivm/references/onboarding-and-templates.md#apksim)。
 
 测试标准 `.hap` 应用时，默认的 **`openharmony-qemu` 无需安装 DevEco Studio，也无需登录华为账号**。如需验证商业版 HMS Kits，请先在 DevEco Studio 中创建模拟器，运行 `clivm setup --target harmonyos --deveco 模拟器名称`，再用 `clivm up --target harmonyos --provider deveco-emu` 启动。详见[平台配置指南](https://lenzhang.github.io/clivm/docs.html#install)。
 
@@ -107,7 +124,7 @@ clivm net clear
 clivm net throttle normal
 ```
 
-**记录问题现场。** 执行 `clivm share --mode interactive --ttl 15m`，在浏览器中打开链接。服务默认仅监听本机回环地址，跨设备访问需[配置局域网监听或中继](https://lenzhang.github.io/clivm/docs.html#publish)。导出文件可能包含输入的文本，请使用测试数据。等同事接管、复现问题并交还控制权后，先导出操作步骤，再结束分享。
+**记录问题现场。** 执行 `clivm share --mode interactive --ttl 15m`，在浏览器中打开链接。链接默认只能在本机打开。同一局域网内的手机或同事要访问，加上 `--lan` 即可，已在运行的会话也能用，停止分享后端口随即关闭。跨网络访问请使用[中继](https://lenzhang.github.io/clivm/docs.html#publish)。导出文件可能包含输入的文本，请使用测试数据。等同事接管、复现问题并交还控制权后，先导出操作步骤，再结束分享。
 
 ```sh
 clivm share --export-repro repro.yaml
@@ -155,12 +172,15 @@ Windows（`qemu-hvf-win`）和 OpenHarmony（`openharmony-qemu`）的快照还�
 ```sh
 clivm setup --target windows --fast-start
 clivm setup --target harmonyos --fast-start
+clivm setup --target android --fast-start
 clivm up --target windows --cold      # 这一次从模板重新开机
 ```
 
 `clivm up` 和 `clivm ps --json` 会报告 `start=continued`（接着运行）或 `start=booted`（真正开机）；已设置更快的启动方式却仍然开机时，`start_note` 说明原因。测试与开机过程有关时（例如自启动）请用 `--cold`。它也能让快照从磁盘开机（`--cold --snapshot NAME`），对 DevEco 模拟器同样有效。[agent 技能](skills/clivm/SKILL.md)说明了何时用哪种启动方式。
 
-升级 QEMU 或 macOS 后请重新运行一次。更换模板后，`clivm up` 会照常开机，直到再次运行该命令。`--fast-start=false` 可关闭。
+Android 上启动时间从 13 到 35 秒缩短到 4 到 8 秒。这些会话使用 AVD 的独立副本，`clivm down` 后安装的内容不保留，多个会话可以同时运行。
+
+升级 QEMU、Android 模拟器或 macOS 后请重新运行一次。更换模板后，`clivm up` 会照常开机，直到再次运行该命令。`--fast-start=false` 可关闭。
 
 在项目配置 `clivm.yaml` 中指定 `snapshot`，以后运行 `clivm up` 即可默认从该快照启动。
 
@@ -171,7 +191,7 @@ app_id: com.clivm.verifylab
 snapshot: app-v1.2
 ```
 
-本地执行 `clone` 时，副本与原快照共享未修改的磁盘块，实现零拷贝克隆。如需复制到其他目录、NAS 或同事的电脑，先用 `export` 导出可迁移的归档文件。
+本地执行 `clone` 时，副本与原快照共享未修改的磁盘块，实现零拷贝克隆。如需复制到其他目录、NAS 或同事的电脑，先用 `export` 导出可迁移的归档文件。Android 快照不支持导出，因为模拟器把其中一部分存放在 AVD 里。
 
 ```sh
 clivm snapshot clone app-v1.2 app-v1.2-experiment

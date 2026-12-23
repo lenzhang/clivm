@@ -27,6 +27,7 @@ import (
 	p "clivm/internal/protocol"
 	"clivm/internal/providers"
 	androidprov "clivm/internal/providers/android"
+	"clivm/internal/providers/apksim"
 	"clivm/internal/providers/darwin"
 	harmonyprov "clivm/internal/providers/harmony"
 	"clivm/internal/providers/qemu"
@@ -68,6 +69,9 @@ type tieredProvider struct {
 }
 
 func (r tieredProvider) TemplateDir() string { return r.template }
+
+// Unwrap gives access to the optional interfaces that r does not forward.
+func (r tieredProvider) Unwrap() providers.RuntimeProvider { return r.RuntimeProvider }
 
 func (r tieredProvider) SaveSnapshot(ctx context.Context, id, dir string, opts providers.SnapshotSaveOptions) (providers.SnapshotArtifact, error) {
 	saver, ok := r.RuntimeProvider.(providers.SnapshotProvider)
@@ -234,6 +238,20 @@ func buildTieredRegistry(shareMgr *share.Manager, cfg unixnu.Config, tiers stora
 			appBridgeFactory,
 		)
 	}
+
+	// Single Android apps without a device, for requests that ask for it.
+	simState := filepath.Join(tiers.EphemeralRoot, "apksim")
+	if home, err := os.UserHomeDir(); err == nil {
+		simState = filepath.Join(home, ".clivm", "apksim")
+	}
+	sim := apksim.New(bootstrap.FindApksim(), simState)
+	reg.Register(
+		runtimeFor(sim, ""),
+		func(_ context.Context, h *providers.InstanceHandle) (adapters.DeviceAdapter, error) {
+			return sim.Adapter(h.InstanceID)
+		},
+		nil,
+	)
 
 	// 3. macOS Native VM (apple-vz, <=2 concurrent slot guard)
 	vzProv := darwin.NewVZProvider(nil)

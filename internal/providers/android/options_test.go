@@ -2,6 +2,7 @@ package android
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"time"
 
@@ -94,6 +95,40 @@ func TestClockSkewRetry(t *testing.T) {
 		skew, err := clockSkew(t.Context(), a)
 		if err != nil || calls != tc.calls || (max(skew, -skew) <= 1000) != tc.ok {
 			t.Errorf("%+v: skew %d, %d calls, %v", tc, skew, calls, err)
+		}
+	}
+}
+
+// A continued guest shows the time of its snapshot until someone sets it.
+func TestCatchUp(t *testing.T) {
+	defer func(d time.Duration) { clockWait = d }(clockWait)
+	clockWait = 300 * time.Millisecond
+	for _, tc := range []struct {
+		name           string
+		allowed, later bool // the command works, the emulator corrects it
+		ok             bool
+	}{{"command", true, false, true}, {"emulator", false, true, true}, {"neither", false, false, false}} {
+		offset, reads := int64(-17000), 0
+		a := &device.Adapter{Serial: "emulator-5554", Run: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			if cmd := strings.Join(args[2:], " "); strings.HasPrefix(cmd, "shell cmd alarm set-time ") {
+				if !tc.allowed {
+					return nil, errors.New("exit status 255")
+				}
+				ms, err := strconv.ParseInt(args[len(args)-1], 10, 64)
+				if err != nil {
+					t.Error(err)
+				}
+				offset = ms - time.Now().UnixMilli()
+				return nil, nil
+			}
+			if reads++; tc.later && reads > 2 {
+				offset = 0
+			}
+			return []byte(strconv.FormatInt(time.Now().UnixMilli()+offset, 10)), nil
+		}}
+		skew, err := catchUp(t.Context(), a)
+		if err != nil || (max(skew, -skew) <= 1000) != tc.ok {
+			t.Errorf("%s: skew %d, %v", tc.name, skew, err)
 		}
 	}
 }

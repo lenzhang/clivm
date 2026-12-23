@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"clivm/internal/adapters"
 	p "clivm/internal/protocol"
 )
 
@@ -251,6 +252,36 @@ func keyArgument(key string) string {
 	}
 }
 
+// HasTarget tells whether the selector names an element at all.
+func HasTarget(t p.Selector) bool {
+	return t.Ref != "" || t.Name != "" || t.TestID != "" || t.Role != "" || t.Fingerprint != nil
+}
+
+// Locate returns the center of the one element that t selects, or why an
+// action must not go ahead.
+func Locate(s *p.UISnapshot, t p.Selector) (*p.Rect, p.ExecutionStatus) {
+	var center *p.Rect
+	for _, n := range s.Nodes {
+		if t.Ref != "" && t.Ref != n.Ref || t.Name != "" && t.Name != n.Name || t.Role != "" && t.Role != n.Role || t.TestID != "" && !matchesID(t.TestID, n.TestID) || t.Within != nil && !matchesID(t.Within.TestID, n.ParentItem) {
+			continue
+		}
+		if f := t.Fingerprint; f != nil && (f.Role != "" && f.Role != n.Role || f.Label != "" && f.Label != n.Name || f.TestID != "" && !matchesID(f.TestID, n.TestID) || f.ParentItem != "" && f.ParentItem != n.ParentItem) {
+			continue
+		}
+		if !n.Enabled {
+			return nil, p.ExecBlocked
+		}
+		if center != nil {
+			return nil, p.ExecAmbiguousTarget
+		}
+		center = &p.Rect{X: n.Bounds.X + n.Bounds.W/2, Y: n.Bounds.Y + n.Bounds.H/2}
+	}
+	if center == nil {
+		return nil, p.ExecStaleRef
+	}
+	return center, ""
+}
+
 func (a *Adapter) PerformAction(ctx context.Context, epoch uint64, r p.ActionRequest) (p.ExecutionReport, error) {
 	start := time.Now()
 	report := p.ExecutionReport{Status: p.ExecFailed, InputMethod: p.InputPhysical}
@@ -262,31 +293,14 @@ func (a *Adapter) PerformAction(ctx context.Context, epoch uint64, r p.ActionReq
 		return report, nil
 	}
 	from := r.From
-	if t := r.Target; t.Ref != "" || t.Name != "" || t.TestID != "" || t.Role != "" || t.Fingerprint != nil {
+	if HasTarget(r.Target) {
 		s, err := a.InspectUI(ctx, epoch, p.UIQuery{})
 		if err != nil {
 			return report, err
 		}
-		var center *p.Rect
-		for _, n := range s.Nodes {
-			if t.Ref != "" && t.Ref != n.Ref || t.Name != "" && t.Name != n.Name || t.Role != "" && t.Role != n.Role || t.TestID != "" && !matchesID(t.TestID, n.TestID) || t.Within != nil && !matchesID(t.Within.TestID, n.ParentItem) {
-				continue
-			}
-			if f := t.Fingerprint; f != nil && (f.Role != "" && f.Role != n.Role || f.Label != "" && f.Label != n.Name || f.TestID != "" && !matchesID(f.TestID, n.TestID) || f.ParentItem != "" && f.ParentItem != n.ParentItem) {
-				continue
-			}
-			if !n.Enabled {
-				report.Status = p.ExecBlocked
-				return report, nil
-			}
-			if center != nil {
-				report.Status = p.ExecAmbiguousTarget
-				return report, nil
-			}
-			center = &p.Rect{X: n.Bounds.X + n.Bounds.W/2, Y: n.Bounds.Y + n.Bounds.H/2}
-		}
+		center, status := Locate(s, r.Target)
 		if center == nil {
-			report.Status = p.ExecStaleRef
+			report.Status = status
 			return report, nil
 		}
 		if from == nil || (r.Kind != p.ActionSwipe && r.Kind != p.ActionScroll) {
@@ -332,11 +346,22 @@ func (a *Adapter) PerformAction(ctx context.Context, epoch uint64, r p.ActionReq
 }
 
 func (a *Adapter) InjectRemoteInput(ctx context.Context, ev p.RemoteInputEvent) error {
-	r := p.ActionRequest{From: &p.Rect{X: ev.X, Y: ev.Y}}
+	r, err := RemoteAction(&a.gesture, ev)
+	if err != nil || r == nil {
+		return err
+	}
+	_, err = a.PerformAction(ctx, 0, *r)
+	return err
+}
+
+// RemoteAction turns an event of a share viewer into an action for a device
+// that takes whole gestures. It returns nil for one that is only a part.
+func RemoteAction(gesture *adapters.Gesture, ev p.RemoteInputEvent) (*p.ActionRequest, error) {
+	r := &p.ActionRequest{From: &p.Rect{X: ev.X, Y: ev.Y}}
 	switch ev.Kind {
 	case "pointer_up", "tap":
 		r.Kind = p.ActionTap
-		if x, y, drag := a.gesture.Pointer(ev); drag {
+		if x, y, drag := gesture.Pointer(ev); drag {
 			r.Kind, r.From, r.To = p.ActionSwipe, &p.Rect{X: x, Y: y}, &p.Rect{X: ev.X, Y: ev.Y}
 		}
 	case "text":
@@ -350,13 +375,12 @@ func (a *Adapter) InjectRemoteInput(ctx context.Context, ev p.RemoteInputEvent) 
 		r.Kind = p.ActionSwipe
 		r.To = &p.Rect{X: ev.X - ev.DeltaX, Y: ev.Y - ev.DeltaY}
 	case "pointer_down":
-		a.gesture.Pointer(ev)
-		return nil
+		gesture.Pointer(ev)
+		return nil, nil
 	case "pointer_move":
-		return nil
+		return nil, nil
 	default:
-		return errors.ErrUnsupported
+		return nil, errors.ErrUnsupported
 	}
-	_, err := a.PerformAction(ctx, 0, r)
-	return err
+	return r, nil
 }

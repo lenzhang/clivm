@@ -77,6 +77,8 @@
 | **Windows** | `qemu-hvf-win` (`qemu-system-aarch64 -accel hvf` + `swtpm`，Win11 ARM64 + Prism 跑 x64/x86 包) | QEMU `-display none` 后台运行；内置 VNC / `DXGI` 抓帧 + `virtio-input` 键鼠注入 | `System Service` + 登录桌面 `Interactive User Helper` (UIA) + `.pdb` 符号化 |
 | **HarmonyOS / OpenHarmony** | 默认使用 `openharmony-qemu`（QEMU-HVF + OpenHarmony 镜像），通过 `clivm setup --target harmonyos` 配置，无需 DevEco Studio 或华为账号。商业版 HMS Kits 可选 `deveco-emu`（DevEco Emulator） | 仅连接本机回环地址，通过 `hdc` 抓帧、`uitest` 注入触控与按键 | `hdc` + `uitest` 读取控件树，查询应用沙盒内的 RDB（SQLite）数据 |
 
+**按场景选择 Android 环境**。默认的 `android-avd` 提供完整系统。实验性的 `apksim` provider 在宿主机的 JVM 中用 Android 17 框架代码直接运行单个 APK，不启动客户机，约 3 秒就绪，适合界面开发和批量界面测试。它没有 WebView 内容、Google 服务、独立进程和系统权限，`clivm capabilities` 逐项列出这些缺口。这类 provider 实现 `OptIn`，只有请求用 `--provider` 指名时才会使用，不会代替缺失的模拟器；内置的测试用 provider `torture` 同样如此。应用代码以当前用户身份运行，没有虚拟机隔离，只适合可信的构建。
+
 ### 3.2 Phase 2 扩展宿主机：Linux 与 Windows 开发机本地五端矩阵
 当开发同学使用 **Linux PC** 或 **Windows PC** 时，上层 CLI、分享服务、`Device Adapter` 与 `App Bridge` 完全不变，仅切换本地 `Runtime Provider` 与 `StorageDriver`（`Btrfs/XFS reflink` / `qcow2 overlay`）：
 - **在 Linux 开发机上**：
@@ -101,11 +103,11 @@
 ### 4.1 极简分享链路（局域网直连 + 轻量无状态穿透 Relay）
 ```bash
 # 生成可交互分享链接（默认有效期 2 小时，最多允许 2 人同时在线）
-$ clivm share s1 --mode interactive --ttl 2h
-LAN URL:    http://192.0.2.42:7331/s/k9x2m?t=eyJ...
+$ clivm share s1 --mode interactive --ttl 2h --lan --relay https://share.example.org
+LAN URL:    http://192.0.2.42:7332/s/k9x2m?t=eyJ...
 Share URL:  https://share.example.org/s/k9x2m?t=eyJ...  (via clivm-relay)
 ```
-1. **办公网/VPN 同网段**：直接走开发机 `clivmd` 内置 HTTP/WebSocket 端口，点开即连，零中转延迟。
+1. **办公网/VPN 同网段**：直接走开发机 `clivmd` 内置 HTTP/WebSocket 端口，点开即连，零中转延迟。默认链接只在本机可用；`--lan` 让 `share.Manager` 在分享期间监听本机的一个局域网 IPv4 地址（不监听 `0.0.0.0`），该端口只提供以 `--lan` 开放的 `/s/*`，最后一个这样的分享结束即关闭，因此无需重启 `clivmd` 或重建会话。地址优先取默认路由所在网卡，跳过 VPN 隧道和虚拟机网桥。
 2. **跨网段 / 居家办公 / NAT 穿透**：团队只需在任意一台内网或云端小机器部署一个 **200 行 Go 代码的无状态反向隧道 `clivm-relay`**（也可直接复用 `Tailscale` / `Cloudflare Tunnel`）。开发机执行 `clivm share` 时主动向 `clivm-relay` 建一条加密 WebSocket/YAMUX 反向多路复用连接，不落盘任何业务数据，关闭分享连接即断。
 3. **按需推流（0 观众 = 0 开销）**：只有当外部浏览器真正打开分享链接时，开发机才启动针对该虚拟机后台帧缓冲的自适应编码（见 4.3）；所有人关掉网页后立刻停流。
 
@@ -171,11 +173,11 @@ clivm snapshot inspect app-v1.2
 
 - **恢复与隔离**。运行 `clivm up --snapshot app-v1.2`，或在项目配置 `clivm.yaml` 中设置 `snapshot: app-v1.2` 后运行 `clivm up`。存储层为每个会话创建独立的写时复制（CoW）克隆或 `qcow2` 增量盘。并行会话共享只读快照，写入仅对当前会话可见。macOS 例外：macOS 快照保存的是运行中的虚拟机，恢复时会带回它的机器标识，同一时间只能运行一份。因此同一快照（包括它的克隆）已在运行时，再次 `clivm up --snapshot` 会立即返回 `host_busy`。
 - **内存快照**。Windows（`qemu-hvf-win`）和 OpenHarmony（`openharmony-qemu`）的快照同时保存客户机的内存和设备状态，恢复时客户机接着运行，不再开机，恢复屏障随后校正时钟、重置网络，并重新启动应用。状态只适用于相同的 QEMU 版本、启动参数、固件和宿主机系统；不匹配、无法载入或未通过恢复屏障时，客户机改从快照的磁盘开机。`clivm snapshot save --disk-only` 只保存磁盘。
-- **快速启动**。`clivm setup --target windows|harmonyos --fast-start` 把模板启动一次并存成快照，之后不指定快照的 `clivm up` 都从它开始。守护进程核对模板文件的大小和修改时间，模板变化后照常开机。`clivm up --cold` 跳过该快照。
+- **快速启动**。`clivm setup --target windows|harmonyos|android --fast-start` 把模板启动一次并存成快照，之后不指定快照的 `clivm up` 都从它开始。守护进程核对模板文件的大小和修改时间，模板变化后照常开机。Android 没有模板目录，由 provider 的 `SnapshotFits` 核对 AVD 设置和系统镜像；恢复时沿用保存时的显卡模式（见快照的 `hardware.ini`），并用客户机内核的 `boot_id` 确认确实接着运行。从快速启动开始的 Android 会话以 `-read-only` 运行，不写入 AVD，可以并行。`clivm up --cold` 跳过该快照。
 - **启动方式**。`SessionInfo.start` 为 `continued`（从保存的内存接着运行）或 `booted`（真正开机），由恢复屏障的 `BarrierReport.Continued` 得出，只有 `reset device` 会改变它。本应接着运行却开了机时，`start_note` 说明原因。`UpRequest.cold` 经 `InstanceSpec.Cold` 传给 provider：QEMU 和 DevEco 忽略保存的内存，从磁盘开机；macOS 和 Android 的快照只能接着运行，因此拒绝该选项。
 - **应用版本**。省略 `--artifact` 时直接启动预装应用。执行 `clivm up --snapshot app-v1.2 --artifact build/new.hap` 时，先恢复快照，再在该会话中升级应用。两种启动方式都要经过恢复屏障。
 - **本地克隆**。`clivm snapshot clone app-v1.2 app-v1.2-experiment` 创建独立命名的快照副本。CoW 共享未修改的磁盘块，实现零拷贝克隆。
-- **归档迁移**。用 `clivm snapshot export app-v1.2 ./app-v1.2.tar.gz` 导出可迁移的归档。复制到其他目录、NAS 或同事的电脑后，在目标端执行 `clivm snapshot import ./app-v1.2.tar.gz --name app-v1.2`，导入时校验 SHA-256。
+- **归档迁移**。用 `clivm snapshot export app-v1.2 ./app-v1.2.tar.gz` 导出可迁移的归档。复制到其他目录、NAS 或同事的电脑后，在目标端执行 `clivm snapshot import ./app-v1.2.tar.gz --name app-v1.2`，导入时校验 SHA-256。Android 快照例外：模拟器把磁盘状态存在 AVD 的 qcow2 里，CLIVM 的目录只有内存，因此拒绝导出；以 `-read-only` 运行的会话（从快照或快速启动开始）也不能再存快照，需用 `clivm up --cold` 开始。
 - **删除**。只有当所有依赖实验快照的会话都已结束，才能执行 `clivm snapshot delete app-v1.2-experiment`。
 
 ### 5.3 恢复屏障（Restore Barrier）与会话身份

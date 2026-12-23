@@ -10,10 +10,25 @@ CLIVM lets your coding agent verify a fresh app build locally on **macOS, Window
 
 ![Verify Lab running side by side on a macOS desktop and an Android phone](./site/assets/demos/hero-dual-poster.png)
 
+- **Ready in seconds.** `clivm up` continues an already booted guest from saved memory. Windows and OpenHarmony run your app after about 2.4 seconds instead of 15 and 12.
+- **Watch and operate at close to 60 fps.** A shared screen stays smooth while you drag windows or scroll lists. Apple's media engine compresses the picture, and a still screen sends nothing.
 - **Read native UI trees on all five platforms.** `clivm ui` reads each platform’s semantic tree directly. Agents act on short references without sending a screenshot to a vision model at every step.
 - **Reuse a pre-installed app.** Save a snapshot after sign-in, then start isolated sessions in parallel or clone the snapshot locally with copy-on-write.
 - **Check what actually changed.** Simulate a weak network or a one-off HTTP failure, then query SQLite in the app sandbox to see what the app saved.
 - **Hand off a live session.** Browser takeover pauses agent input. After the tester releases control, the agent can read the updated UI and replay the exported steps.
+
+## Performance
+
+| Guest | `clivm up` with fast start | Full boot | Dragging on a shared screen |
+| --- | --- | --- | --- |
+| Windows 11 | **2.4 s** | 15 s | 58–59 fps, 3.2 Mbit/s |
+| OpenHarmony | **2.4 s** | 12 s | 57–58 fps, 0.9 Mbit/s |
+| HarmonyOS (DevEco Emulator) | **6 s** | 26 s | 58–59 fps, 5.9 Mbit/s |
+| Android (emulator) | **5 s** | 20 s | 45–59 fps, 1.5–2.7 Mbit/s |
+| Android ([apksim](skills/clivm/references/onboarding-and-templates.md#apksim), experimental) | **2.5 s**, no guest to boot | – | – |
+| macOS (no app) | **8 s** from a snapshot | 18 s | – |
+
+Measured on 2026-12-23 with a Mac with M5 Pro and 64 GB, macOS 27.2, while other work ran on it. Times are typical values of repeated runs, from `clivm up` until the app has run for 1 second. A busy host takes longer. Fast start is set up once for each target, see [snapshots and fast start](#pre-installed-app-snapshots-and-zero-copy-cloning). Reading an Android UI tree takes 2.66 ms with FastUI and 1,904 ms with `uiautomator dump`.
 
 ## Install
 
@@ -54,6 +69,8 @@ export PATH="$PWD/bin:$PATH"
 | macOS | `clivm setup --target macos --dir ~/.clivm/templates/macos` | A template from `clivm template prepare --target macos --name macos --download`, on macOS 27 or later. Prepare installs the newest macOS, creates its user without Setup Assistant, and installs and authorizes the [guest helper](native/macos-helper/). The default `apple-vz` runs it headlessly with the [VZ runner](native/macos-vz-runner/). For `unixnu-virt`, point setup at a UniXNU template |
 | Windows | `clivm setup --target windows --dir ./templates/windows` | QEMU, swtpm, `CLIVM_WIN_FIRMWARE` and a Windows ARM64 image with the guest helper. [Prepare an installed image](internal/providers/qemu/README.md#prepare-a-windows-template) with `clivm template prepare --target windows` |
 | HarmonyOS / OpenHarmony | `clivm setup --target harmonyos` | QEMU and `qemu-img`. Setup reuses a verified `hdc` from DevEco Studio or `CLIVM_HDC_PATH`. If the SDK download fails, setup keeps the downloaded QEMU images for the next run. |
+
+**Android without an emulator (experimental).** With [apksim](https://github.com/aglose/apksim) installed, `clivm up --target android --provider apksim` runs a single APK directly on an Apple silicon Mac and has it ready in about 3 seconds. It suits UI work and batches of short UI tests. WebViews stay blank, there are no Google services, and the app's code runs as your user rather than in a VM, so use it for your own builds and make the final check on the emulator. See [apksim](skills/clivm/references/onboarding-and-templates.md#apksim).
 
 For standard `.hap` builds, **`openharmony-qemu` needs neither DevEco Studio nor a Huawei ID**. To test commercial HMS Kits, create a device in DevEco Studio, run `clivm setup --target harmonyos --deveco DEVICE` and use `clivm up --target harmonyos --provider deveco-emu`. See the [platform guide](https://lenzhang.github.io/clivm/docs.html#install) for configuration details.
 
@@ -107,7 +124,7 @@ clivm net clear
 clivm net throttle normal
 ```
 
-**Capture a bug.** Run `clivm share --mode interactive --ttl 15m` and open the link. The listener defaults to loopback. For another device, [configure a LAN listener or relay](https://lenzhang.github.io/clivm/docs.html#publish). Use test data because the export can include typed text. After the tester takes over, reproduces the issue and releases control, export the steps before stopping the share.
+**Capture a bug.** Run `clivm share --mode interactive --ttl 15m` and open the link. Only this computer can open it. For a phone or a teammate on the same network, add `--lan`, also in a session that already runs. The port closes when the share stops. For other networks, use a [relay](https://lenzhang.github.io/clivm/docs.html#publish). Use test data because the export can include typed text. After the tester takes over, reproduces the issue and releases control, export the steps before stopping the share.
 
 ```sh
 clivm share --export-repro repro.yaml
@@ -155,12 +172,15 @@ Plain `clivm up` can start as fast. This boots the template once, saves the runn
 ```sh
 clivm setup --target windows --fast-start
 clivm setup --target harmonyos --fast-start
+clivm setup --target android --fast-start
 clivm up --target windows --cold      # boot the template this time
 ```
 
 `clivm up` and `clivm ps --json` report `start=continued` or `start=booted`, and a `start_note` if a guest booted although a faster start is set up. Use `--cold` when a test depends on the boot itself, such as one of autostart. It also boots a snapshot from its disk (`--cold --snapshot NAME`) and works for DevEco's emulator. The [agent skill](skills/clivm/SKILL.md) tells agents when to use which start.
 
-Run it again after an update of QEMU or macOS. After a change of the template, `clivm up` boots until you do. `--fast-start=false` turns it off.
+On Android this takes 4 to 8 seconds instead of 13 to 35. Those sessions work on their own copy of the AVD, so what they install is gone after `clivm down`, and several can run at once.
+
+Run it again after an update of QEMU, the Android emulator or macOS. After a change of the template, `clivm up` boots until you do. `--fast-start=false` turns it off.
 
 To make the snapshot the default for `clivm up`, set `snapshot` in `clivm.yaml`.
 
@@ -171,7 +191,7 @@ app_id: com.clivm.verifylab
 snapshot: app-v1.2
 ```
 
-The local `clone` command creates a zero-copy snapshot by sharing unchanged disk blocks. To move the snapshot to another directory, a NAS or a teammate’s machine, export a portable archive.
+The local `clone` command creates a zero-copy snapshot by sharing unchanged disk blocks. To move the snapshot to another directory, a NAS or a teammate’s machine, export a portable archive. Android snapshots can’t be exported, because the emulator keeps part of them in the AVD.
 
 ```sh
 clivm snapshot clone app-v1.2 app-v1.2-experiment

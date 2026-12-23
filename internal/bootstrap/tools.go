@@ -2,8 +2,10 @@ package bootstrap
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"clivm/internal/providers/android"
@@ -53,6 +55,20 @@ func discoverHDC(ctx context.Context, root, explicit string) string {
 	bin, err := harmony.DiscoverHDC(explicit)
 	if err != nil || !verifyHDC(ctx, bin) {
 		return ""
+	}
+	return bin
+}
+
+// FindApksim returns the launcher of an apksim release, or "".
+func FindApksim() string {
+	if bin := strings.TrimSpace(os.Getenv("CLIVM_APKSIM_BIN")); bin != "" {
+		return bin
+	}
+	home, _ := os.UserHomeDir()
+	bin := executable("apksim")
+	if bin == "" {
+		// clivmd may have been started without the user's PATH.
+		bin = file(filepath.Join(home, ".local", "bin", "apksim"), "/opt/homebrew/bin/apksim")
 	}
 	return bin
 }

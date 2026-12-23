@@ -23,6 +23,7 @@ import (
 	"clivm/internal/format"
 	"clivm/internal/onboard"
 	p "clivm/internal/protocol"
+	"clivm/internal/share"
 	"clivm/skills"
 )
 
@@ -35,7 +36,7 @@ Session precedence is explicit ID or --session, CLIVM_SESSION, .clivm/current_se
   setup [--target all|OS] [--download] [--avd NAME] [--dir PATH] [--dry-run] [--force]
       [--emulator-url URL --sdk-url URL | --from-emulator-zip PATH --from-sdk-archive PATH]
   setup --target harmonyos --deveco DEVICE [--dir PATH] [--force]  (DevEco Studio's emulator)
-  setup --target windows|harmonyos --fast-start[=false]  (clivm up continues a booted guest)
+  setup --target windows|harmonyos|android --fast-start[=false]  (clivm up continues a booted guest)
   setup --interactive-daemon[=false]  (macOS: launchd starts clivmd, at normal priority)
   init [--dir PATH --overwrite]
   skill list | skill install (--all | --agent NAME) [--project | --global]
@@ -74,7 +75,7 @@ Session precedence is explicit ID or --session, CLIVM_SESSION, .clivm/current_se
   state roots | state sql --db PATH QUERY
   fixture apply|verify NAME [--params JSON]
   clock freeze RFC3339 | clock advance DURATION
-  share [--mode view-only|interactive --ttl 2h] | share --stop
+  share [--mode view-only|interactive --ttl 2h --lan[=IP]] | share --stop
   share --export-repro FILE | share --clear-repro
   preview [--focus]                   control agent|human|view|resync
 Run clivm COMMAND --help for command flags.`
@@ -216,6 +217,22 @@ func (c *command) operands(pos []string, n int) (string, []string, error) {
 	return id, pos, err
 }
 
+// lanFlag is --lan, --lan=IP or --lan=false.
+type lanFlag string
+
+func (l *lanFlag) String() string { return string(*l) }
+func (*lanFlag) IsBoolFlag() bool { return true }
+func (l *lanFlag) Set(v string) error {
+	switch v {
+	case "true":
+		v = share.LANAuto
+	case "false":
+		v = ""
+	}
+	*l = lanFlag(v)
+	return nil
+}
+
 func (c *command) execute(name string) (any, error) {
 	f, d, ctx := c.flags, c.daemon, c.ctx
 	switch name {
@@ -243,7 +260,7 @@ func (c *command) execute(name string) (any, error) {
 				opts.InteractiveDaemon = &on
 				return err
 			})
-			f.BoolFunc("fast-start", "windows or harmonyos: boot the template once and have clivm up continue that guest from its saved memory, within seconds. Run it again after a change of the template or an update of QEMU or macOS. =false boots every time again", func(v string) error {
+			f.BoolFunc("fast-start", "windows, harmonyos or android: boot the template once and have clivm up continue that guest from its saved memory, within seconds. Run it again after a change of the template or an update of the emulator or macOS. =false boots every time again", func(v string) error {
 				on, err := strconv.ParseBool(v)
 				fastStart = &on
 				return err
@@ -326,7 +343,8 @@ func (c *command) execute(name string) (any, error) {
 	var focus, stop, clearRepro bool
 	var repro string
 	var ttl time.Duration
-	var viewers int
+	var viewers, lanPort int
+	var lan lanFlag
 	switch name {
 	case "ui":
 		f.StringVar(&ui.Scope, "scope", "focused", "focused, app or all")
@@ -350,6 +368,8 @@ func (c *command) execute(name string) (any, error) {
 		f.IntVar(&viewers, "max-viewers", 2, "viewer limit")
 		f.StringVar(&relay, "relay-url", "", "relay URL")
 		f.StringVar(&relay, "relay", "", "relay URL alias")
+		f.Var(&lan, "lan", "open the link to the local network while the share lasts, at this computer's address or at the one named with --lan=IP. Without it only this computer can open the link. The connection is not encrypted")
+		f.IntVar(&lanPort, "lan-port", 0, "with --lan: port to open (default 7332, or a free one if that is taken)")
 		f.BoolVar(&stop, "stop", false, "revoke active share")
 		f.StringVar(&repro, "export-repro", "", "write human actions as a replayable batch")
 		f.BoolVar(&clearRepro, "clear-repro", false, "discard recorded input")
@@ -424,7 +444,10 @@ func (c *command) execute(name string) (any, error) {
 		if (mode != "view-only" && mode != "interactive") || ttl < time.Second || viewers < 1 {
 			return nil, errors.New("invalid share mode, ttl or viewer count")
 		}
-		return d.Share(ctx, sid, p.ShareRequest{Mode: p.ShareMode(mode), TTLSeconds: int(ttl / time.Second), MaxViewers: viewers, RelayURL: relay})
+		if lanPort != 0 && lan == "" {
+			return nil, errors.New("--lan-port requires --lan")
+		}
+		return d.Share(ctx, sid, p.ShareRequest{Mode: p.ShareMode(mode), TTLSeconds: int(ttl / time.Second), MaxViewers: viewers, RelayURL: relay, LAN: string(lan), LANPort: lanPort})
 	case "preview":
 		if focus {
 			return d.PreviewFocus(ctx, sid)
@@ -438,7 +461,7 @@ func (c *command) execute(name string) (any, error) {
 				return map[string]string{"preview_url": s.PreviewURL}, nil
 			}
 		}
-		return nil, fmt.Errorf("preview unavailable for %s", sid)
+		return nil, fmt.Errorf("session %s has no preview page. clivm share makes a link to its screen", sid)
 	case "control":
 		owners := map[string]p.ControlOwner{"agent": p.OwnerAgentControl, "human": p.OwnerHumanControl, "view": p.OwnerHumanViewOnly, "resync": p.OwnerResyncUI}
 		owner := owners[value]

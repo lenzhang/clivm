@@ -41,11 +41,15 @@ func route(r *http.Request) (id, action string) {
 	return "", ""
 }
 
-func (m *Manager) serve(w http.ResponseWriter, r *http.Request) {
+func (m *Manager) serve(w http.ResponseWriter, r *http.Request) { m.route(w, r, nil) }
+
+// route finds the share of the request. A server for the local network has
+// only the shares that were opened to it.
+func (m *Manager) route(w http.ResponseWriter, r *http.Request, lan *lanServer) {
 	id, _ := route(r)
 	m.mu.Lock()
 	for _, s := range m.shares {
-		if s.lease.ShareID == id {
+		if s.lease.ShareID == id && (lan == nil || s.lan == lan) {
 			m.mu.Unlock()
 			s.ServeHTTP(w, r)
 			return

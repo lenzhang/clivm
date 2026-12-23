@@ -2,7 +2,7 @@
 
 const $ = selector => document.querySelector(selector);
 const all = selector => [...document.querySelectorAll(selector)];
-const icon = name => "./assets/icons.svg?v=20261213c#" + name;
+const icon = name => "./assets/icons.svg?v=20261223a#" + name;
 let english = false;
 try { english = localStorage.getItem("clivm-lang") === "en"; } catch {}
 const t = (zh, en) => english ? en : zh;
@@ -216,7 +216,7 @@ const picker = all("#picker button");
 const chapters = all("#chapters button");
 let current = 0;
 let blobURL, loadingBlob, pendingChapter;
-const asset = suffix => "./assets/demos/" + demos[current].file + suffix + "?v=20261213c";
+const asset = suffix => "./assets/demos/" + demos[current].file + suffix + "?v=20261223a";
 function playbackState() {
   const button = $("#demo-play");
   label(button, player.paused ? t("播放录屏", "Play recording") : t("暂停录屏", "Pause recording"));

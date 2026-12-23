@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -13,8 +14,8 @@ import (
 
 // settle is how long a guest runs before its memory is saved. Windows works
 // through its start jobs in the first minute, which every session would
-// otherwise repeat.
-var settle = map[p.TargetOS]time.Duration{p.TargetWindows: time.Minute, p.TargetHarmonyOS: 20 * time.Second}
+// otherwise repeat. Android's services report a hang after 20 seconds.
+var settle = map[p.TargetOS]time.Duration{p.TargetWindows: time.Minute, p.TargetHarmonyOS: 20 * time.Second, p.TargetAndroid: 40 * time.Second}
 
 // fastStart boots the target's template once, saves the running guest as a
 // snapshot and has clivm up start from it.
@@ -22,7 +23,7 @@ func (c *command) fastStart(target p.TargetOS, on, dryRun bool) (r bootstrap.Set
 	r = bootstrap.SetupReport{Target: target, DryRun: dryRun}
 	wait, ok := settle[target]
 	if !ok {
-		return r, errors.New("--fast-start requires --target windows or harmonyos")
+		return r, errors.New("--fast-start requires --target windows, harmonyos or android")
 	}
 	cfg, err := bootstrap.LoadHostConfig()
 	if err != nil {
@@ -113,8 +114,8 @@ func (c *command) fastStart(target p.TargetOS, on, dryRun bool) (r bootstrap.Set
 	guest, warm, err := up(p.UpRequest{})
 	if err == nil {
 		err = down(guest.Identity.SessionID)
-		if guest.Snapshot != name {
-			err = errors.Join(err, errors.New("clivmd did not use the snapshot. See its log"))
+		if guest.Snapshot != name || guest.Start != p.StartContinued {
+			err = errors.Join(err, errors.New(cmp.Or(guest.StartNote, "clivmd did not use the snapshot. See its log")))
 		}
 	}
 	if err != nil {

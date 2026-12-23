@@ -42,6 +42,23 @@ local files and caches. Add `--dry-run` to preview changes.
   See [desktop template setup](references/onboarding-and-templates.md) for
   macOS and Windows templates and first-boot steps.
 
+## Choose where an Android or iOS app runs
+
+| The task is about | Run it on |
+| --- | --- |
+| Layout, text, navigation and input of one Android app, many short UI tests | `clivm up --target android --provider apksim`, if `clivm doctor --target android` lists `apksim` as ready |
+| Web pages in the app, several processes, permissions, notifications, sign-in through another app, Google services, other Android versions, performance | `clivm up --target android` (the emulator) |
+| iOS apps | `clivm up --target ios` (Simulator, needs a simulator build) |
+| Camera, sensors, push, payment, a release build, the last check before a release | the emulator or Simulator first, then ask the user to check on a real device |
+
+apksim (experimental) runs an APK on Android 17's framework code in a process
+on the Mac, without a guest system. The app is ready in about 3 seconds. Run
+`clivm capabilities` to see what it lacks. A pass there does not prove that the
+app works on a device: repeat the final check on the emulator and name the
+provider in your report. If an app fails only on apksim, take that as a limit
+of apksim, and go on with the emulator. Do not install apksim yourself unless
+the user asks. See [apksim](references/onboarding-and-templates.md#apksim).
+
 ## Choose how the guest starts
 
 `clivm up` takes the fastest start that this host has set up. Keep that
@@ -71,7 +88,8 @@ Read `start` in the output of `up` or `ps --json` before you draw conclusions:
   session is as good as any other. Go on with the task, do not retry, and
   pass the command it names on to the user.
 
-Continued guests need about 3 seconds (Windows, OpenHarmony) or 7 (DevEco). A
+Continued guests need about 3 seconds (Windows, OpenHarmony) or 4 to 8 (Android,
+DevEco). A
 boot takes 10 to 30 seconds, and minutes on a busy host, so allow `clivm up`
 at least 5 minutes before you call it stuck. If boots time out, look for the
 low priority warning of `clivm doctor` and tell the user about its fix.
@@ -81,7 +99,7 @@ such as a wrong time, a dead service or a lost connection, repeat it once with
 `--cold` and report both results. Use `--cold` too when several sessions must
 not share random state, as in tests of generated keys or IDs.
 
-`clivm doctor --target windows` (or `harmonyos`) shows whether `fast start` is
+`clivm doctor --target windows` (or `harmonyos`, `android`) shows whether `fast start` is
 on. If it is off or not usable and the task needs many starts, suggest
 `clivm setup --target windows --fast-start`. It boots a guest once, takes about
 2 minutes and 3 GB, and changes the default for every project on the host, so
@@ -117,6 +135,8 @@ On all five platforms, save a prepared session with
 Before reuse, run `clivm snapshot list` and `clivm snapshot inspect app-v1.2`.
 Confirm the target and app match the task.
 
+- On Android, start the session that you save with `clivm up --cold`. Part of
+  the snapshot stays in the AVD, so it works only there and has no export.
 - Run `clivm up --snapshot app-v1.2` or set `snapshot: app-v1.2` in `clivm.yaml`
   to use the pre-installed app directly. Each session gets a fresh CoW clone
   or qcow2 overlay and runs the Restore Barrier. Concurrent sessions leave
@@ -179,7 +199,8 @@ SQLite with WAL support. Check the reported consistency before asserting.
 For expiry tests, use `clivm clock freeze 2026-01-01T00:00:00Z` then
 `clivm clock advance 1h`. Check `clivm proc` and event evidence on crashes.
 
-`clivm preview` prints a URL. Share only when authorized, e.g.
+To let a person watch or operate the screen, share it. Share only when
+authorized, e.g.
 `clivm share --mode view-only --ttl 15m`. Keep lease URLs private.
 Pause during `HUMAN_CONTROL` and `RESYNC_UI`. Refresh UI after release. Revoke with
 `clivm share --stop` and release a disposable session with `clivm down`

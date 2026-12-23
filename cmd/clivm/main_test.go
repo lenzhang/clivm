@@ -63,6 +63,9 @@ func TestCLI(t *testing.T) {
 		{[]string{"clock", "advance", "1h"}, "POST " + path + "clock", `"advance_ms":3600000`, `{"current_time":"2026-01-01T01:00:00Z"}`, "01:00", 0},
 		{[]string{"--json", "proc"}, "GET " + path + "proc", "", `{"app_id":"demo","members":[]}`, `{"app_id":"demo","members":[]}`, 0},
 		{[]string{"share", "s1", "--mode", "interactive", "--ttl", "2h"}, "POST " + path + "share", `"mode":"interactive","ttl_seconds":7200`, `{"lan_url":"http://test/share"}`, "http://test/share", 0},
+		{[]string{"share", "--lan", "s1"}, "POST " + path + "share", `"lan":"auto"`, `{"lan_url":"http://192.168.4.2:7332/s/x"}`, "http://192.168.4.2:7332/s/x", 0},
+		{[]string{"share", "--lan=192.168.4.2", "--lan-port", "7400"}, "POST " + path + "share", `"lan":"192.168.4.2","lan_port":7400`, `{"lan_url":"http://192.168.4.2:7400/s/x"}`, "http://192.168.4.2:7400/s/x", 0},
+		{[]string{"share"}, "POST " + path + "share", `"mode":"view-only"`, `{"lan_url":"http://127.0.0.1:5000/s/x"}`, "clivm share --lan", 0},
 		{[]string{"share", "--stop"}, "DELETE " + path + "share", "", "", "OK", 0},
 		{[]string{"preview"}, "GET /v1/sessions", "", "[" + session + "]", "http://test/preview", 0},
 		{[]string{"preview", "--focus"}, "POST " + path + "preview/focus", "", "", "OK", 0},
@@ -104,7 +107,7 @@ func TestInvalidCommands(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("unexpected RPC") }))
 	defer server.Close()
 	t.Setenv("CLIVM_HOST", server.URL)
-	for _, args := range []string{"act type @e1", "act tap", "act key enter --wait until", "act back --key Enter", "act swipe a b", "act swipe --to 1,2", "act scroll --ref @e1", "clock advance today", "clock freeze now", "state sql", "fixture apply abc --params bad", "share --mode typo", "reset bad", "do -", "deploy --bad", "deploy test.apk --wait-stable -1s", "up --wait-stable 1ns"} {
+	for _, args := range []string{"act type @e1", "act tap", "act key enter --wait until", "act back --key Enter", "act swipe a b", "act swipe --to 1,2", "act scroll --ref @e1", "clock advance today", "clock freeze now", "state sql", "fixture apply abc --params bad", "share --mode typo", "share --lan-port 7400", "reset bad", "do -", "deploy --bad", "deploy test.apk --wait-stable -1s", "up --wait-stable 1ns"} {
 		var stderr bytes.Buffer
 		if code := run(t.Context(), append([]string{"--json"}, strings.Fields(args)...), strings.NewReader(""), io.Discard, &stderr); code != 1 || !json.Valid(stderr.Bytes()) {
 			t.Errorf("%q: %d %s", args, code, &stderr)

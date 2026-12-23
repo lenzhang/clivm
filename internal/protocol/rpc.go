@@ -163,6 +163,11 @@ type ShareRequest struct {
 	TTLSeconds int       `json:"ttl_seconds,omitempty"`
 	MaxViewers int       `json:"max_viewers,omitempty"`
 	RelayURL   string    `json:"relay_url,omitempty"`
+	// LAN opens the share to the local network at this address of the
+	// computer. "auto" chooses one.
+	LAN string `json:"lan,omitempty"`
+	// LANPort is 7332 or, if that is taken, any free port by default.
+	LANPort int `json:"lan_port,omitempty"`
 }
 
 type ControlRequest struct {

@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -15,6 +16,8 @@ import (
 	"text/tabwriter"
 
 	"clivm/internal/protocol"
+	"clivm/internal/providers/android"
+	"clivm/internal/providers/apksim"
 	"clivm/internal/providers/darwin"
 	"clivm/internal/providers/harmony"
 	"clivm/internal/providers/qemu"
@@ -222,6 +225,19 @@ func (r *TargetReport) inspectAndroid(ctx context.Context, cfg HostConfig) {
 	if a.emulatorSource != "" {
 		r.Optional["emulator source"] = a.emulatorSource
 	}
+	if a.avdPath != "" {
+		r.Optional["fast start"] = fastStartNote(protocol.TargetAndroid, cfg, func(_ protocol.SnapshotInfo, dir string) error {
+			return android.SnapshotFits(dir, a.avd)
+		})
+	}
+	if apksim.Supported() {
+		sim := apksim.New(FindApksim(), "")
+		if err := sim.Available(); err != nil {
+			r.Optional["apksim"] = err.Error()
+		} else {
+			r.Optional["apksim"] = sim.Binary + ": runs single apps without an emulator (experimental), with clivm up --target android --provider apksim"
+		}
+	}
 	r.Optional["clivm-fastui.jar"] = first(a.jar, "not installed (fallback: adb uiautomator)")
 	r.setTasks(capability("emulator/adb", r.Missing...), "boot", "deploy", "screenshot")
 	backend := "adb uiautomator (slower; build clivm-fastui.jar for FastUI)"
@@ -263,7 +279,7 @@ func inspect(ctx context.Context, target protocol.TargetOS, cfg HostConfig) (Tar
 		r.setTasks(capability("hdc / uitest", r.Missing...), "deploy", "screenshot", "interact")
 		r.sqliteTask("hdc")
 		if err == nil {
-			r.Optional["fast start"] = fastStartNote(target, cfg, cfg.OpenHarmonyDir)
+			r.Optional["fast start"] = fastStartNote(target, cfg, fitsTemplate(cfg.OpenHarmonyDir))
 		}
 		inspectDevEco(&r, cfg, img, err)
 	case protocol.TargetAndroid:
@@ -345,7 +361,7 @@ func inspect(ctx context.Context, target protocol.TargetOS, cfg HostConfig) (Tar
 			}
 			r.Optional["display"], r.Optional["disk bus"] = windowsDevices()
 			if dir != "" {
-				r.Optional["fast start"] = fastStartNote(target, cfg, dir)
+				r.Optional["fast start"] = fastStartNote(target, cfg, fitsTemplate(dir))
 			}
 			r.Tasks["boot"] = capability("QEMU / swtpm", r.Missing...)
 			// The Windows helper runs inside the guest. Only a template that
@@ -385,20 +401,31 @@ func inspect(ctx context.Context, target protocol.TargetOS, cfg HostConfig) (Tar
 	return r, ctx.Err()
 }
 
-// fastStartNote tells how plain clivm up starts the target's guest. template
-// has its images.
-func fastStartNote(target protocol.TargetOS, cfg HostConfig, template string) string {
+// fitsTemplate checks a snapshot against the images in the directory template.
+func fitsTemplate(template string) func(protocol.SnapshotInfo, string) error {
+	return func(snap protocol.SnapshotInfo, _ string) error {
+		if !snapshot.FitsTemplate(snap, template) {
+			return errors.New("the template has changed since")
+		}
+		return nil
+	}
+}
+
+// fastStartNote tells how plain clivm up starts the target's guest. fits
+// tells why a snapshot and its directory do not go with the target's images.
+func fastStartNote(target protocol.TargetOS, cfg HostConfig, fits func(protocol.SnapshotInfo, string) error) string {
 	setup := "clivm setup --target " + string(target) + " --fast-start"
 	name := *cfg.FastStart(target)
 	if name == "" {
 		return "off: clivm up boots the template every time. " + setup + " has it continue a booted guest within seconds"
 	}
-	snap, err := snapshot.NewStore(snapshot.ResolveRoot()).Inspect(name)
-	switch {
-	case err != nil:
+	root := snapshot.ResolveRoot()
+	snap, err := snapshot.NewStore(root).Inspect(name)
+	if err == nil {
+		err = fits(snap, filepath.Join(root, name))
+	}
+	if err != nil {
 		return fmt.Sprintf("not usable, so clivm up boots the template: %v. Repeat %s", err, setup)
-	case !snapshot.FitsTemplate(snap, template):
-		return "not usable, so clivm up boots the template: that has changed since. Repeat " + setup
 	}
 	return fmt.Sprintf("on: clivm up continues a guest booted on %s. clivm up --cold boots the template", snap.CreatedAt.Local().Format("2006-01-02"))
 }

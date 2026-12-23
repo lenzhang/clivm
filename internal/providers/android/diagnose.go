@@ -73,6 +73,24 @@ func (l *outputLog) tail() string {
 	return "    " + strings.ReplaceAll(text, "\n", "\n    ")
 }
 
+// snapshotRefused returns why the emulator boots although it was told to load a
+// snapshot. It returns "" while nothing tells so.
+func (l *outputLog) snapshotRefused() string {
+	data, err := os.ReadFile(l.path)
+	if err != nil {
+		return ""
+	}
+	for line := range strings.Lines(string(data)) {
+		if _, reason, ok := strings.Cut(line, "starting from scratch. Reason: "); ok {
+			return strings.TrimSpace(reason)
+		}
+		if strings.Contains(line, "ignoring -snapshot option") {
+			return "the emulator runs without snapshots (" + strings.TrimSpace(line[strings.Index(line, "ignoring"):]) + ")"
+		}
+	}
+	return ""
+}
+
 func (l *outputLog) Close() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,9 +31,12 @@ type Manager struct {
 	FPS         int
 	IdleTimeout time.Duration // Controller inactivity, default two minutes
 
-	mu       sync.Mutex
-	shares   map[string]*session
-	encoding atomic.Int64
+	mu     sync.Mutex
+	shares map[string]*session
+	lan    []*lanServer
+	// resolveLAN replaces the search for this computer's address in tests.
+	resolveLAN func(string) (netip.Addr, error)
+	encoding   atomic.Int64
 }
 
 func NewManager(lanBaseURL ...string) *Manager {
@@ -48,6 +52,7 @@ func (m *Manager) ActiveEncodingCount() int { return int(m.encoding.Load()) }
 
 type session struct {
 	lease          protocol.ShareLease
+	lan            *lanServer // open to the local network there
 	epoch          uint64
 	device         adapters.DeviceAdapter
 	control        ControlCallback
@@ -144,7 +149,17 @@ func (m *Manager) StartShare(ctx context.Context, sess protocol.SessionInfo, ada
 	if !time.Now().Before(expires) {
 		return nil, errors.New("session expired")
 	}
-	base := strings.TrimRight(m.LANBaseURL, "/")
+	base := m.LANBaseURL
+	var lan *lanServer
+	if cfg.LAN != "" {
+		var err error
+		if base, lan, err = m.openLAN(cfg.LAN, cfg.LANPort); err != nil {
+			return nil, err
+		}
+	} else if cfg.LANPort != 0 {
+		return nil, errors.New("a LAN port requires a share to the local network")
+	}
+	base = strings.TrimRight(base, "/")
 	if base == "" {
 		base = fmt.Sprintf("http://127.0.0.1:%d", protocol.DefaultHTTPPort)
 	}
@@ -168,7 +183,7 @@ func (m *Manager) StartShare(ctx context.Context, sess protocol.SessionInfo, ada
 	}
 	life, cancel := context.WithDeadline(context.Background(), expires)
 	s := &session{
-		lease: lease, epoch: sess.Identity.Epoch, device: adapter, control: onControl,
+		lease: lease, lan: lan, epoch: sess.Identity.Epoch, device: adapter, control: onControl,
 		interval: time.Second / time.Duration(min(fps, 60)), fixedRate: m.FPS > 0, idle: idle,
 		ctx: life, cancel: cancel, done: make(chan struct{}),
 		wake: make(chan struct{}, 1), viewers: make(map[string]*viewer), encoding: &m.encoding,
@@ -182,6 +197,7 @@ func (m *Manager) StartShare(ctx context.Context, sess protocol.SessionInfo, ada
 	if m.shares[sid] != nil {
 		m.mu.Unlock()
 		cancel()
+		m.closeLAN(lan)
 		return nil, errors.New("session already shared")
 	}
 	m.shares[sid] = s
@@ -199,6 +215,7 @@ func (m *Manager) StartShare(ctx context.Context, sess protocol.SessionInfo, ada
 			<-done
 		}
 		s.encoders.Wait()
+		m.closeLAN(lan)
 		m.mu.Lock()
 		delete(m.shares, sid)
 		close(s.done)

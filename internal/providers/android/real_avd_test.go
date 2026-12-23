@@ -91,6 +91,9 @@ func bootReal(t *testing.T, r *Provider) *device.Adapter {
 		t.Fatal(err)
 	}
 	t.Logf("ready after %s: %+v", time.Since(start).Round(100*time.Millisecond), b)
+	if b.Continued != (r.saved != nil) {
+		t.Fatalf("continued %t, snapshot %+v", b.Continued, r.saved)
+	}
 	a, err := r.Adapter("real")
 	if err != nil {
 		t.Fatal(err)
@@ -182,7 +185,37 @@ func TestRealEmulatorSnapshot(t *testing.T) {
 		}
 		r := NewProvider(name, port)
 		createReal(t, r, providers.InstanceSpec{CheckpointPath: dir})
-		captureReal(t, bootReal(t, r))
+		if r.saved.BootID == "" {
+			t.Fatal("the snapshot does not tell which kernel it holds")
+		}
+		captureReal(t, bootReal(t, r)) // the barrier compares the boot ID
+	})
+	t.Run("refused", func(t *testing.T) {
+		if _, err := os.Stat(filepath.Join(dir, "android_snapshot.json")); err != nil {
+			t.Skip("no snapshot")
+		}
+		r := NewProvider(name, port)
+		createReal(t, r, providers.InstanceSpec{CheckpointPath: dir})
+		// Another renderer than the one the snapshot was saved with.
+		ini := filepath.Join(tag, "hardware.ini")
+		b, err := os.ReadFile(ini)
+		if err != nil {
+			t.Fatal(err)
+		}
+		other := map[bool]string{true: "swiftshader_indirect", false: "host"}[savedGPU(tag) == "host"]
+		if err := os.WriteFile(ini, []byte(strings.Replace(string(b), savedGPU(tag), "auto", 1)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		r.GPU = other
+		if err := r.Start(t.Context(), "real"); err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		_, err = r.VerifyRestoreBarrier(t.Context(), "real")
+		if err == nil || !strings.Contains(err.Error(), "did not load snapshot") {
+			t.Fatal(err)
+		}
+		t.Logf("refused after %s: %v", time.Since(start).Round(100*time.Millisecond), err)
 	})
 }
 

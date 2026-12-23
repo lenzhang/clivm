@@ -495,6 +495,8 @@ type ShareConfig struct {
 	TTL        time.Duration `json:"ttl"`
 	MaxViewers int           `json:"max_viewers"`
 	RelayURL   string        `json:"relay_url,omitempty"`
+	LAN        string        `json:"lan,omitempty"` // see ShareRequest
+	LANPort    int           `json:"lan_port,omitempty"`
 }
 
 type ShareLease struct {

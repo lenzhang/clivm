@@ -5,19 +5,20 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#07090e">
   <title data-en="CLIVM · Test cross-platform apps locally">CLIVM · 在本地测试跨平台应用</title>
-  <link rel="icon" href="./assets/mark.svg?v=20261213c">
-  <link rel="stylesheet" href="./assets/styles.css?v=20261213c">
+  <link rel="icon" href="./assets/mark.svg?v=20261223a">
+  <link rel="stylesheet" href="./assets/styles.css?v=20261223a">
   <style>
     .run-state, #architecture h3 { text-wrap: balance }
     #architecture h3:lang(zh) { word-break: keep-all; overflow-wrap: anywhere }
   </style>
-  <script defer src="./assets/app.js?v=20261213c"></script>
+  <script defer src="./assets/app.js?v=20261223a"></script>
 </head>
 <body>
 <header>
   <div class="wrap bar">
-    <a class="brand" href="./index.html"><img src="./assets/mark.svg?v=20261213c" alt="" width="36" height="36">CLIVM</a>
+    <a class="brand" href="./index.html"><img src="./assets/mark.svg?v=20261223a" alt="" width="36" height="36">CLIVM</a>
     <nav id="nav">
+      <a href="./index.html#performance" data-en="Performance">性能</a>
       <a href="./index.html#demos" data-en="Demos">演示</a>
       <a href="./index.html#architecture" data-en="Why CLIVM">产品特点</a>
       <a href="./index.html#platforms" data-en="Platforms">支持平台</a>
@@ -25,20 +26,20 @@
       <a href="./docs.html" data-en="Docs">文档</a>
     </nav>
     <button id="language" aria-label="切换到英文"><span>中文</span> / <span>EN</span></button>
-    <a class="github" href="https://github.com/lenzhang/clivm" aria-label="GitHub"><svg><use href="./assets/icons.svg?v=20261213c#github"/></svg><span>GitHub</span><svg><use href="./assets/icons.svg?v=20261213c#out"/></svg></a>
-    <button id="menu" aria-expanded="false" aria-controls="nav" aria-label="导航菜单"><svg><use href="./assets/icons.svg?v=20261213c#menu"/></svg></button>
+    <a class="github" href="https://github.com/lenzhang/clivm" aria-label="GitHub"><svg><use href="./assets/icons.svg?v=20261223a#github"/></svg><span>GitHub</span><svg><use href="./assets/icons.svg?v=20261223a#out"/></svg></a>
+    <button id="menu" aria-expanded="false" aria-controls="nav" aria-label="导航菜单"><svg><use href="./assets/icons.svg?v=20261223a#menu"/></svg></button>
   </div>
 </header>
 <main>
   <div class="hero">
     <div class="wrap hero-grid">
       <div class="intro">
-        <div class="release"><i></i> v0.4 <b>•</b> <span data-en="Agent-friendly cross-platform app verification">Agent 友好的跨平台应用验证环境</span></div>
+        <div class="release"><i></i> v0.7 <b>•</b> <span data-en="Agent-friendly cross-platform app verification">Agent 友好的跨平台应用验证环境</span></div>
         <h1><span data-en="An agent-friendly test environment">Agent 友好的多端验证环境，</span><br><em data-en="that boots, installs and verifies your app.">自动拉起系统、安装应用并完成验证。</em></h1>
         <p data-en="Hand environment startup, app installation and UI regression directly to your coding agent. CLIVM runs macOS, Windows, iOS, Android and HarmonyOS NEXT environments headlessly in the background: your agent boots the target OS, installs the fresh build, drives the UI, mocks weak networks and checks sandbox SQLite data while leaving your mouse, keyboard and screen untouched. Need a human look? Run clivm share to open or take over the live session in a browser.">写完代码后，启动环境、安装测试包和界面回归都可以直接交给 Agent。CLIVM 在本机后台提供面向 Agent 的 macOS、Windows、iOS、Android 与 HarmonyOS NEXT 验证环境：Agent 自动拉起目标系统并安装新构建的应用，完成界面操作、弱网模拟与沙盒 SQLite 数据校验，全程不占用你的鼠标、键盘和屏幕。需要人工体验或团队协作时，通过 clivm share 生成浏览器链接即可随时查看画面或接管操作。</p>
         <div class="actions">
-          <a class="primary" href="./index.html#demos"><svg><use href="./assets/icons.svg?v=20261213c#play"/></svg><span data-en="Watch demos">查看演示录屏</span></a>
-          <a class="secondary" href="./docs.html"><svg><use href="./assets/icons.svg?v=20261213c#book"/></svg><span data-en="Documentation">阅读文档</span></a>
+          <a class="primary" href="./index.html#demos"><svg><use href="./assets/icons.svg?v=20261223a#play"/></svg><span data-en="Watch demos">查看演示录屏</span></a>
+          <a class="secondary" href="./docs.html"><svg><use href="./assets/icons.svg?v=20261223a#book"/></svg><span data-en="Documentation">阅读文档</span></a>
         </div>
         <div class="install">
           <div id="tabs">
@@ -53,10 +54,10 @@
       <div class="visual">
         <div class="titlebar">
           <div class="run-state"><i></i><span data-en="Testing in background">后台自动测试中</span><span data-en="Mouse, keyboard &amp; screen stay free">不占用键鼠与屏幕</span></div>
-          <button id="pause" aria-label="暂停自动验证演示"><svg><use href="./assets/icons.svg?v=20261213c#pause"/></svg></button>
-          <button id="replay" aria-label="重播自动验证演示"><svg><use href="./assets/icons.svg?v=20261213c#replay"/></svg></button>
+          <button id="pause" aria-label="暂停自动验证演示"><svg><use href="./assets/icons.svg?v=20261223a#pause"/></svg></button>
+          <button id="replay" aria-label="重播自动验证演示"><svg><use href="./assets/icons.svg?v=20261223a#replay"/></svg></button>
         </div>
-        <video id="hero-video" width="1280" height="800" autoplay loop muted playsinline webkit-playsinline preload="auto" poster="./assets/demos/hero-dual-poster.png?v=20261213c" src="./assets/demos/hero-dual-verify.mp4?v=20261213c" aria-label="macOS 与 Android 同步验证演示"></video>
+        <video id="hero-video" width="1280" height="800" autoplay loop muted playsinline webkit-playsinline preload="auto" poster="./assets/demos/hero-dual-poster.png?v=20261223a" src="./assets/demos/hero-dual-verify.mp4?v=20261223a" aria-label="macOS 与 Android 同步验证演示"></video>
         <div class="run-progress">
           <div class="caption">
             <span class="step-number"></span>
@@ -67,6 +68,30 @@
       </div>
     </div>
   </div>
+  <section id="performance" class="wrap">
+    <div class="kicker" data-en="Performance">性能</div>
+    <h2 data-en="Ready in seconds, smooth at close to 60 fps">几秒就绪，画面接近 60 帧</h2>
+    <p data-en="clivm up continues an already booted guest from saved memory instead of booting it again. Shared screens are compressed by Apple’s media engine, and a still screen sends nothing.">clivm up 从保存的内存接着运行已开机的系统，不必每次重新开机。分享画面由 Apple 媒体引擎硬件压缩，静止时不传输数据。</p>
+    <div class="figures">
+      <div class="panel"><strong class="stat" data-en="2.4 s">2.4 秒</strong><span data-en="Windows 11 ready with your app, instead of 15 s for a full boot">Windows 11 带应用就绪，完整开机需 15 秒</span></div>
+      <div class="panel"><strong class="stat" data-en="58 fps">58 帧/秒</strong><span data-en="while dragging a Windows window in the browser">在浏览器里拖动 Windows 窗口</span></div>
+      <div class="panel"><strong class="stat" data-en="2.66 ms">2.66 毫秒</strong><span data-en="to read an Android UI tree, instead of 1,904 ms with uiautomator">读取一次 Android 控件树，uiautomator 需 1,904 毫秒</span></div>
+    </div>
+    <div class="scroll panel">
+      <table>
+        <thead><tr><th data-en="Guest">目标系统</th><th data-en="Fast start">快速启动</th><th data-en="Full boot">完整开机</th><th data-en="Dragging, fps">拖动帧率</th></tr></thead>
+        <tbody>
+          <tr><th>Windows 11</th><td data-en="2.4 s">2.4 秒</td><td data-en="15 s">15 秒</td><td>58–59</td></tr>
+          <tr><th>OpenHarmony</th><td data-en="2.4 s">2.4 秒</td><td data-en="12 s">12 秒</td><td>57–58</td></tr>
+          <tr><th data-en="HarmonyOS (DevEco Emulator)">HarmonyOS（DevEco 模拟器）</th><td data-en="6 s">6 秒</td><td data-en="26 s">26 秒</td><td>58–59</td></tr>
+          <tr><th data-en="Android emulator">Android 模拟器</th><td data-en="5 s">5 秒</td><td data-en="20 s">20 秒</td><td>45–59</td></tr>
+          <tr><th data-en="Android (apksim, experimental)">Android（apksim，实验功能）</th><td data-en="2.5 s">2.5 秒</td><td data-en="No boot">无需开机</td><td>–</td></tr>
+          <tr><th data-en="macOS (no app)">macOS（未装应用）</th><td data-en="8 s">8 秒</td><td data-en="18 s">18 秒</td><td>–</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <small data-en="Measured on 2026-12-23 with a Mac with M5 Pro and 64 GB, macOS 27.2, while other work ran on it. Times run from clivm up until the app has run for 1 second. The macOS fast start restores a snapshot. A busy host takes longer.">2026-12-23 实测于 M5 Pro、64 GB 内存的 Mac（macOS 27.2），测试时机器上还有其他任务。时间从执行 clivm up 算起，到应用稳定运行 1 秒为止。macOS 的快速启动指从快照恢复。主机繁忙时会更久。</small>
+  </section>
   <section id="demos" class="wrap">
     <div class="kicker" data-en="Demos">演示</div>
     <h2 data-en="One verification workflow across all five platforms">同一套验证流程，覆盖五大系统平台</h2>
@@ -110,13 +135,13 @@
     <div class="showcase panel">
       <div class="stage">
         <div class="device">
-          <video width="720" height="1440" playsinline webkit-playsinline muted loop autoplay controls preload="metadata" poster="./assets/demos/android-emulator-poster.png?v=20261213c" data-src="./assets/demos/android-emulator-verify.mp4?v=20261213c" aria-label="Android · Verify Lab"></video>
+          <video width="720" height="1440" playsinline webkit-playsinline muted loop autoplay controls preload="metadata" poster="./assets/demos/android-emulator-poster.png?v=20261223a" data-src="./assets/demos/android-emulator-verify.mp4?v=20261223a" aria-label="Android · Verify Lab"></video>
         </div>
         <div class="playback" hidden>
-          <button id="demo-play"><svg><use href="./assets/icons.svg?v=20261213c#play"/></svg></button>
+          <button id="demo-play"><svg><use href="./assets/icons.svg?v=20261223a#play"/></svg></button>
           <input id="seek" type="range" min="0" step="0.1" value="0" disabled>
           <span id="elapsed"></span>
-          <button id="expand"><svg><use href="./assets/icons.svg?v=20261213c#expand"/></svg></button>
+          <button id="expand"><svg><use href="./assets/icons.svg?v=20261223a#expand"/></svg></button>
         </div>
       </div>
       <div class="steps">
@@ -137,9 +162,9 @@
       </div>
     </div>
     <details class="panel">
-      <summary><svg><use href="./assets/icons.svg?v=20261213c#film"/></svg><span data-en="View 8 key frames">查看 8 帧关键画面</span><svg><use href="./assets/icons.svg?v=20261213c#down"/></svg></summary>
+      <summary><svg><use href="./assets/icons.svg?v=20261223a#film"/></svg><span data-en="View 8 key frames">查看 8 帧关键画面</span><svg><use href="./assets/icons.svg?v=20261223a#down"/></svg></summary>
       <div class="scroll strip" tabindex="0"><img alt="Verify Lab" loading="lazy"></div>
-      <a id="original" href="./assets/demos/android-emulator-strip.png?v=20261213c" target="_blank" rel="noopener" data-en="Open full image ↗">打开原图 ↗</a>
+      <a id="original" href="./assets/demos/android-emulator-strip.png?v=20261223a" target="_blank" rel="noopener" data-en="Open full image ↗">打开原图 ↗</a>
     </details>
   </section>
   <section class="wrap" id="architecture">
@@ -147,7 +172,7 @@
     <h2 data-en="Why verify apps with CLIVM">为什么选择 CLIVM</h2>
     <div class="cards">
       <article class="panel">
-        <svg><use href="./assets/icons.svg?v=20261213c#speed"/></svg>
+        <svg><use href="./assets/icons.svg?v=20261223a#speed"/></svg>
         <h3 data-en="Read native UI trees in milliseconds across five platforms">毫秒级读取控件树，无需依赖截图识图</h3>
         <p data-en="On all five platforms, clivm ui reads the native semantic UI tree directly. Agents can find controls by role and name without sending a screenshot to a vision model at every step.">clivm ui 在五个平台上都能直接读取原生语义控件树。Agent 可按角色和名称定位控件，无需每一步都截图交给视觉模型识别。</p>
         <dl class="tree-sources">
@@ -164,7 +189,7 @@
         <div class="metric">uiautomator dump <b>1,904 ms</b></div><div class="meter legacy"><i></i></div>
       </article>
       <article class="panel">
-        <svg><use href="./assets/icons.svg?v=20261213c#branch"/></svg>
+        <svg><use href="./assets/icons.svg?v=20261223a#branch"/></svg>
         <h3 data-en="Hybrid UI control, sandbox SQLite checks and network mocking">打通混合界面交互、沙盒数据校验与网络模拟</h3>
         <h4 data-en="Inspect native, WebView and Flutter controls in one tree">统一读取原生、WebView 与 Flutter 控件</h4>
         <p data-en="With debug endpoints configured, clivm ui includes WebView DOM and Flutter Semantics nodes alongside native controls. CLIVM checks the UI version before each tap to catch stale references.">接入调试端点后，clivm ui 会将 WebView DOM、Flutter Semantics 节点和原生控件合并到同一棵树中。点击前会校验界面版本，避免误触已失效的控件。</p>
@@ -181,7 +206,7 @@
         <a class="guide" href="./docs.html#state" data-en="Check the rendered UI and saved data →">核对界面与应用数据 →</a>
       </article>
       <article class="panel">
-        <svg><use href="./assets/icons.svg?v=20261213c#layers"/></svg>
+        <svg><use href="./assets/icons.svg?v=20261223a#layers"/></svg>
         <h3 data-en="UI automation never takes over your mouse, keyboard or screen">UI 自动化测试不抢鼠标、键盘和屏幕</h3>
         <p data-en="CLIVM captures the guest framebuffer and sends input only to virtual devices. On macOS, apple-vz runs up to two VMs per host. UniXNU-Virt can run more VMs on a shared read-only image.">CLIVM 从虚拟帧缓冲采集画面，只向虚拟设备发送输入。测试 macOS 应用时，apple-vz 每台主机最多并行运行两台虚拟机。UniXNU-Virt 支持更多实例共用只读镜像。</p>
         <h4 data-en="Pre-installed app snapshots and zero-copy cloning">五端预装应用快照与零拷贝克隆</h4>
@@ -191,7 +216,7 @@
         <a class="guide" href="./docs.html#template" data-en="Save, clone and transfer snapshots →">保存、克隆与迁移快照 →</a>
       </article>
       <article class="panel">
-        <svg><use href="./assets/icons.svg?v=20261213c#share"/></svg>
+        <svg><use href="./assets/icons.svg?v=20261223a#share"/></svg>
         <h3 data-en="Instant browser previews for fast team collaboration">方便团队协作与快速体验应用</h3>
         <p data-en="Run clivm share --mode interactive to generate a browser link. Developers, product managers and testers can view the live session and interact with the app without configuring an environment or installing a build.">无需为团队成员单独配置运行环境或分发安装包，执行 clivm share --mode interactive 即可生成浏览器访问链接，研发、产品与测试成员打开网页就能实时查看画面并上手体验应用交互。</p>
         <div class="diagram">AGENT_CONTROL ↔ HUMAN_CONTROL<br>↓<br>RESYNC_UI</div>
@@ -271,10 +296,10 @@ clivm do bug-repro.yaml
 clivm record stop run.mp4 --strip strip.png</code></pre>
       </article>
     </div>
-    <a class="primary" href="./docs.html#install"><span data-en="Installation guide">安装指南</span><svg><use href="./assets/icons.svg?v=20261213c#arrow"/></svg></a>
+    <a class="primary" href="./docs.html#install"><span data-en="Installation guide">安装指南</span><svg><use href="./assets/icons.svg?v=20261223a#arrow"/></svg></a>
   </section>
 </main>
-<footer class="wrap"><a class="brand" href="./index.html"><img src="./assets/mark.svg?v=20261213c" width="28" height="28" alt="">CLIVM</a><a href="./docs.html" data-en="Documentation →">使用文档 →</a></footer>
+<footer class="wrap"><a class="brand" href="./index.html"><img src="./assets/mark.svg?v=20261223a" width="28" height="28" alt="">CLIVM</a><a href="./docs.html" data-en="Documentation →">使用文档 →</a></footer>
 <div id="toast" role="status"></div>
 </body>
 </html>

@@ -2,12 +2,14 @@
 package android
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"os/exec"
@@ -55,10 +57,17 @@ type Provider struct {
 	readyWait time.Duration
 	warmBoot  bool
 	readOnly  bool
-	mu        sync.Mutex
-	name      string
-	port      int
-	grpcPort  int
+	// saved describes the snapshot this instance continues. It is nil for
+	// one that CLIVM did not save.
+	saved *androidSnapshot
+	// bootInstead accepts a boot if the snapshot does not load, and
+	// startNote then tells why.
+	bootInstead bool
+	startNote   string
+	mu          sync.Mutex
+	name        string
+	port        int
+	grpcPort    int
 	// ports assigns a console port in Create and takes it back in Destroy.
 	// A nil pool keeps the fixed port from NewProvider.
 	ports *PortPool
@@ -168,7 +177,14 @@ func (r *Provider) emulatorArgs() ([]string, error) {
 	if r.envErr != nil {
 		return nil, r.envErr
 	}
-	return EmulatorCommand(r.name, r.port, EmulatorOptions{Snapshot: r.Snapshot, ReadOnly: r.readOnly, GPU: r.GPU, GRPCPort: r.grpcPort, ExtraArgs: r.ExtraArgs})
+	gpu := r.GPU
+	if r.Snapshot != "" {
+		// The emulator refuses a snapshot that another renderer saved.
+		if path, err := r.tagDir(r.Snapshot); err == nil {
+			gpu = cmp.Or(savedGPU(path), gpu)
+		}
+	}
+	return EmulatorCommand(r.name, r.port, EmulatorOptions{Snapshot: r.Snapshot, ReadOnly: r.readOnly, GPU: gpu, GRPCPort: r.grpcPort, ExtraArgs: r.ExtraArgs})
 }
 
 func (*Provider) Name() string { return "android-avd" }
@@ -224,12 +240,17 @@ func (r *Provider) Create(ctx context.Context, s providers.InstanceSpec) (*provi
 			os.RemoveAll(dir)
 			return nil, errors.New("an Android snapshot holds a running guest and cannot boot: leave out --cold, or start without --snapshot")
 		}
-		tag, err := r.restoreSnapshot(ctx, s.CheckpointPath)
-		if err != nil {
+		saved, err := r.restoreSnapshot(ctx, s.CheckpointPath)
+		switch {
+		case err == nil:
+			r.Snapshot, r.readOnly, r.saved = saved.SnapshotTag, true, saved
+		case s.BootInstead && ctx.Err() == nil:
+			r.startNote = "the emulator cannot load the saved guest: " + err.Error()
+		default:
 			os.RemoveAll(dir)
 			return nil, err
 		}
-		r.Snapshot, r.readOnly = tag, true
+		r.bootInstead = s.BootInstead
 	}
 	r.id, r.dir = s.InstanceID, dir
 	a.AutoInject = s.Recipe.AutoInject
@@ -355,7 +376,9 @@ func (r *Provider) VerifyRestoreBarrier(ctx context.Context, id string) (provide
 		return b, err
 	}
 	r.mu.Lock()
-	emu, warm, wait := r.emu, r.warmBoot, r.readyWait
+	emu, warm, wait, saved := r.emu, r.warmBoot, r.readyWait, r.saved
+	name, bootInstead := r.Snapshot, r.bootInstead
+	b.StartNote = r.startNote
 	r.mu.Unlock()
 	if emu == nil {
 		return b, errors.New("AVD not started")
@@ -363,12 +386,32 @@ func (r *Provider) VerifyRestoreBarrier(ctx context.Context, id string) (provide
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
+	// The emulator boots if it cannot load the snapshot. That guest lacks
+	// what the snapshot held, so it does only where a boot does too.
+	booted := func(reason string) error {
+		if !bootInstead {
+			return fmt.Errorf("the emulator did not load snapshot %s but booted, without what the snapshot holds: %s", name, reason)
+		}
+		warm, b.StartNote = false, fmt.Sprintf("the emulator did not load snapshot %s: %s", name, reason)
+		return nil
+	}
 	var w bootWait
+	pause := 250 * time.Millisecond
+	if warm {
+		pause = 50 * time.Millisecond // it is up within seconds
+	}
 	for {
 		select {
 		case <-emu.done:
 			return b, emu.exitError()
 		default:
+		}
+		if warm {
+			if reason := emu.out.snapshotRefused(); reason != "" {
+				if err := booted(reason); err != nil {
+					return b, err
+				}
+			}
 		}
 		w.probes++
 		step := stepDevice
@@ -403,12 +446,29 @@ func (r *Provider) VerifyRestoreBarrier(ctx context.Context, id string) (provide
 			return b, w.timeout(a.Serial, emu, time.Since(start), ctx.Err())
 		case <-emu.done:
 			return b, emu.exitError()
-		case <-time.After(250 * time.Millisecond):
+		case <-time.After(pause):
 		}
 	}
 	b.ChannelOK = true
+	if warm && saved != nil && saved.BootID != "" {
+		// The same kernel runs on only if the memory was loaded.
+		id, err := a.BootID(ctx)
+		if err != nil {
+			return b, err
+		}
+		if id != saved.BootID {
+			if err := booted("another kernel runs than the one saved"); err != nil {
+				return b, err
+			}
+		}
+	}
 	b.Continued, b.KeepApp = warm, warm // ended below
-	if b.ClockSkewMS, err = clockSkew(ctx, a); err != nil {
+	if warm {
+		b.ClockSkewMS, err = catchUp(ctx, a)
+	} else {
+		b.ClockSkewMS, err = clockSkew(ctx, a)
+	}
+	if err != nil {
 		return b, err
 	}
 	// Discard any restored app sockets before the daemon launches the target.
@@ -417,6 +477,12 @@ func (r *Provider) VerifyRestoreBarrier(ctx context.Context, id string) (provide
 			return b, err
 		}
 	}
+	// A late system process is no reason to refuse the guest.
+	calm, done := context.WithTimeout(ctx, 10*time.Second)
+	if err := a.AnswerHangs(calm); err != nil {
+		log.Printf("Android guest %s: %v", a.Serial, err)
+	}
+	done()
 	r.mu.Lock()
 	if r.emu == emu {
 		r.warmBoot = false
@@ -444,6 +510,31 @@ func clockSkew(ctx context.Context, a *device.Adapter) (int64, error) {
 	}
 	return a.ClockSkew(ctx)
 }
+
+// catchUp sets the clock of a guest that goes on from its saved memory. It
+// still shows the time of the save, and the emulator corrects that only some
+// seconds later. That is also what is left if the guest refuses the command.
+func catchUp(ctx context.Context, a *device.Adapter) (int64, error) {
+	skew, err := a.ClockSkew(ctx)
+	if err != nil || max(skew, -skew) <= 1000 {
+		return skew, err
+	}
+	_ = a.SetClock(ctx)
+	for wait := time.Now().Add(clockWait); ; {
+		skew, err = a.ClockSkew(ctx)
+		if err != nil || max(skew, -skew) <= 1000 || time.Now().After(wait) {
+			return skew, err
+		}
+		select {
+		case <-ctx.Done():
+			return skew, nil
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+// clockWait bounds the wait for the emulator to correct the guest's clock.
+var clockWait = 20 * time.Second
 
 func (*Provider) FocusNativeWindow(context.Context, string) error { return errors.ErrUnsupported }
 
@@ -488,6 +579,7 @@ func (r *Provider) Destroy(ctx context.Context, id string) error {
 		r.Snapshot = os.Getenv("CLIVM_ANDROID_SNAPSHOT")
 		r.readOnly = false
 	}
+	r.saved, r.bootInstead, r.startNote = nil, false, ""
 	err := os.RemoveAll(r.dir)
 	r.id, r.dir = "", ""
 	r.emu = nil
@@ -502,6 +594,10 @@ type androidSnapshot struct {
 	// SnapshotID identifies the archived tag directory so a restore does not
 	// reuse a stale local tag with the same name.
 	SnapshotID string `json:"snapshot_id,omitempty"`
+	// BootID is the running kernel's. A guest that continues still has it.
+	BootID string `json:"boot_id,omitempty"`
+	// AVDStamp changes with the AVD's settings and its system image.
+	AVDStamp string `json:"avd_stamp,omitempty"`
 }
 
 const snapshotIDFile = ".clivm_snapshot_id"
@@ -581,11 +677,35 @@ func readSnapshotID(dir string) string {
 func (r *Provider) SaveSnapshot(ctx context.Context, id, dir string, opts providers.SnapshotSaveOptions) (providers.SnapshotArtifact, error) {
 	out := providers.SnapshotArtifact{Provider: r.Name(), Target: p.TargetAndroid}
 	tag := sanitizeAVDSnapshotTag(opts.Name)
-	if err := r.SaveWarmSnapshot(ctx, id, tag); err != nil {
+	a, err := r.Adapter(id)
+	if err != nil {
 		return out, err
+	}
+	r.mu.Lock()
+	readOnly := r.readOnly
+	r.mu.Unlock()
+	if readOnly {
+		// The emulator keeps the disk's part of a snapshot in the AVD, which
+		// this session does not write to.
+		return out, errors.New("this session goes on from a saved guest on its own copy of the AVD's disk, which the emulator cannot save: start with clivm up --cold, prepare the app there and save that session")
 	}
 	path, err := r.tagDir(tag)
 	if err != nil {
+		return out, err
+	}
+	avd := filepath.Dir(filepath.Dir(path))
+	if err = loadsSnapshots(avd); err != nil {
+		return out, err
+	}
+	// Every guest that goes on from here would show such a dialog.
+	if err = a.AnswerHangs(ctx); err != nil {
+		return out, fmt.Errorf("a snapshot would keep this: %w. Close it or restart the session, then save again", err)
+	}
+	bootID, err := a.BootID(ctx)
+	if err != nil {
+		return out, fmt.Errorf("identify the running guest: %w", err)
+	}
+	if err = a.SaveWarmSnapshot(ctx, tag); err != nil {
 		return out, err
 	}
 	// The store keeps the portable copy; the AVD tag holds a RAM-sized
@@ -613,7 +733,8 @@ func (r *Provider) SaveSnapshot(ctx context.Context, id, dir string, opts provid
 	if err = os.WriteFile(filepath.Join(archived, snapshotIDFile), []byte(snapshotID), 0600); err != nil {
 		return out, err
 	}
-	b, err := json.Marshal(androidSnapshot{r.name, tag, snapshotID})
+	out.Metadata = map[string]string{"memory": "saved"}
+	b, err := json.Marshal(androidSnapshot{r.name, tag, snapshotID, bootID, avdStamp(avd)})
 	if err != nil {
 		return out, err
 	}
@@ -623,57 +744,55 @@ func (r *Provider) SaveSnapshot(ctx context.Context, id, dir string, opts provid
 // Concurrent restores of an imported snapshot must not observe a half-copied tag.
 var tagMu sync.Mutex
 
-func (r *Provider) restoreSnapshot(ctx context.Context, dir string) (string, error) {
-	b, err := os.ReadFile(filepath.Join(dir, "android_snapshot.json"))
+func (r *Provider) restoreSnapshot(ctx context.Context, dir string) (*androidSnapshot, error) {
+	meta, err := readSaved(dir)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	var meta androidSnapshot
-	if err = json.Unmarshal(b, &meta); err != nil {
-		return "", err
-	}
-	tag := meta.SnapshotTag
-	if !avdName.MatchString(tag) || !avdName.MatchString(meta.AVDName) {
-		return "", errors.New("invalid snapshot tag or AVD name")
-	}
-	path, err := r.tagDir(tag)
+	path, err := r.tagDir(meta.SnapshotTag)
 	if err != nil {
-		return "", err
+		return nil, err
+	}
+	if err = loadsSnapshots(filepath.Dir(filepath.Dir(path))); err != nil {
+		return nil, err
 	}
 	src := filepath.Join(dir, "avd_snapshot")
 	_, srcErr := os.Stat(src)
 	if srcErr != nil && !os.IsNotExist(srcErr) {
-		return "", srcErr
+		return nil, srcErr
 	}
 	archived := srcErr == nil
 	tagMu.Lock()
 	defer tagMu.Unlock()
 	if st, err := os.Lstat(path); err == nil {
 		if !st.IsDir() {
-			return "", errors.New("invalid AVD snapshot directory")
+			return nil, errors.New("invalid AVD snapshot directory")
 		}
 		if !archived {
-			return tag, nil
+			return meta, nil
 		}
 		// Reuse only the copy made for this stored snapshot. A leaked or
 		// modified tag is replaced by the archived one.
 		if meta.SnapshotID != "" && readSnapshotID(path) == meta.SnapshotID {
-			return tag, nil
+			markUsed(path)
+			return meta, nil
 		}
 		if err = os.RemoveAll(path); err != nil {
-			return "", err
+			return nil, err
 		}
 	} else if !os.IsNotExist(err) {
-		return "", err
+		return nil, err
 	}
 	if !archived {
-		return "", fmt.Errorf("snapshot has no AVD snapshot data and tag %s is missing from the AVD", tag)
+		return nil, fmt.Errorf("snapshot has no AVD snapshot data and tag %s is missing from the AVD", meta.SnapshotTag)
 	}
 	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return "", err
+		return nil, err
 	}
+	dropCopies(filepath.Dir(path))
 	if _, err = storage.NewDriver().CloneDir(ctx, src, path); err != nil {
-		return "", err
+		return nil, err
 	}
-	return tag, nil
+	markUsed(path)
+	return meta, nil
 }

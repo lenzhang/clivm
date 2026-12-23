@@ -34,6 +34,9 @@ func NewProvider() *Provider { return &Provider{instances: make(map[string]*Inst
 
 func (*Provider) Name() string { return "torture" }
 
+// OptIn keeps its made-up screens from standing in for a missing emulator.
+func (*Provider) OptIn() bool { return true }
+
 func (*Provider) SupportedTargets() []p.TargetOS {
 	return []p.TargetOS{p.TargetAndroid, p.TargetIOS, p.TargetMacOS, p.TargetWindows, p.TargetHarmonyOS}
 }

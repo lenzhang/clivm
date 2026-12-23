@@ -203,6 +203,9 @@ func (d *Daemon) Up(parent context.Context, req p.UpRequest) (p.SessionInfo, err
 		if req.Provider != "" && req.Provider != provider.Name() {
 			continue
 		}
+		if o, ok := inner(provider).(providers.OptIn); ok && req.Provider == "" && o.OptIn() {
+			continue
+		}
 		targets := provider.SupportedTargets()
 		// Try the next provider for the target rather than fail in Start.
 		if a, ok := provider.(providers.Availability); ok {
@@ -232,7 +235,7 @@ func (d *Daemon) Up(parent context.Context, req p.UpRequest) (p.SessionInfo, err
 				}
 			}
 		}
-		spec := providers.InstanceSpec{InstanceID: rand.Text(), CheckpointPath: checkpoint, Recipe: recipe, Cold: req.Cold, Headless: req.Headless == nil || *req.Headless}
+		spec := providers.InstanceSpec{InstanceID: rand.Text(), CheckpointPath: checkpoint, Recipe: recipe, Cold: req.Cold, BootInstead: checkpoint != "" && recipe.Snapshot == "", Headless: req.Headless == nil || *req.Headless}
 		s := &session{arch: recipe.Arch, provider: provider, share: d.registry.Share, done: make(chan struct{})}
 		identity := p.IdentityTuple{SessionID: rand.Text(), InstanceID: spec.InstanceID, EnvironmentID: recipe.Name}
 		if identity.EnvironmentID == "" {
@@ -265,6 +268,13 @@ func (d *Daemon) Up(parent context.Context, req p.UpRequest) (p.SessionInfo, err
 				s.info.StartNote += ". " + repeatFastStart(recipe.Target)
 			}
 		}
+		if spec.BootInstead && s.info.Start == p.StartBooted && snapshotFitter(provider) != nil {
+			// That guest has the provider's own disk, not the snapshot's.
+			s.info.Snapshot = ""
+			if s.info.StartNote != "" {
+				s.info.StartNote += ". " + repeatFastStart(recipe.Target)
+			}
+		}
 		if s.info.AppBuildID == "" && recipe.ArtifactPath == "" {
 			s.info.AppBuildID = snap.AppBuildID
 		}
@@ -286,7 +296,31 @@ func (d *Daemon) Up(parent context.Context, req p.UpRequest) (p.SessionInfo, err
 	if len(unavailable) > 0 {
 		return p.SessionInfo{}, unsupported(strings.Join(unavailable, "; "))
 	}
-	return p.SessionInfo{}, unsupported("no registered provider for requested target")
+	return p.SessionInfo{}, d.noProvider(recipe.Target, req.Provider)
+}
+
+// noProvider says what to do when no provider serves a request. Providers are
+// registered from the saved configuration when the daemon starts.
+func (d *Daemon) noProvider(target p.TargetOS, name string) error {
+	var known []string
+	for _, f := range d.registry.entries {
+		provider := f.runtime()
+		if target == "" || slices.Contains(provider.SupportedTargets(), target) {
+			known = append(known, provider.Name())
+		}
+	}
+	what, option := "a guest", ""
+	if target != "" {
+		what, option = string(target), " --target "+string(target)
+	}
+	msg := "nothing is set up to run " + what
+	if name != "" {
+		msg = fmt.Sprintf("provider %s is not set up to run %s", name, what)
+		if len(known) > 0 {
+			msg += fmt.Sprintf(" (this clivmd has %s)", strings.Join(known, ", "))
+		}
+	}
+	return unsupported(fmt.Sprintf("%s. Run clivm doctor%s, then clivm setup%s. If that is done, end the other sessions and restart clivmd, which reads the configuration when it starts", msg, option, option))
 }
 
 func repeatFastStart(target p.TargetOS) string {
@@ -306,10 +340,35 @@ func (d *Daemon) fastStart(ctx context.Context, name string, provider providers.
 		return snap, "", fmt.Errorf("it is for %s", snap.Target)
 	case recipe.Arch != "" && snap.Arch != "" && recipe.Arch != snap.Arch:
 		return snap, "", fmt.Errorf("it is for %s", snap.Arch)
-	case !snapshot.FitsTemplate(snap, templateDir(provider)):
+	}
+	if fitter := snapshotFitter(provider); fitter != nil {
+		if err := fitter.SnapshotFits(dir); err != nil {
+			return snap, "", err
+		}
+	} else if !snapshot.FitsTemplate(snap, templateDir(provider)) {
 		return snap, "", errors.New("the template has changed since")
 	}
 	return snap, dir, nil
+}
+
+// snapshotFitter returns nil when a snapshot is compared with the provider's
+// template directory instead.
+func snapshotFitter(provider providers.RuntimeProvider) providers.SnapshotFitter {
+	fitter, _ := inner(provider).(providers.SnapshotFitter)
+	return fitter
+}
+
+// inner returns the provider in a wrapper that does not forward every
+// optional interface.
+func inner(provider providers.RuntimeProvider) providers.RuntimeProvider {
+	if w, ok := provider.(unwrapper); ok {
+		return w.Unwrap()
+	}
+	return provider
+}
+
+type unwrapper interface {
+	Unwrap() providers.RuntimeProvider
 }
 
 func templateDir(provider providers.RuntimeProvider) string {

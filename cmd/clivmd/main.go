@@ -83,23 +83,14 @@ func startShareListener(shareListen, sharePublicURL string) (net.Listener, *shar
 	if baseURL == "" {
 		host, port, _ := net.SplitHostPort(ln.Addr().String())
 		if host == "" || host == "0.0.0.0" || host == "::" {
-			host = detectLANIP()
+			host = "127.0.0.1"
+			if ip, err := share.LANAddress(); err == nil {
+				host = ip.String()
+			}
 		}
 		baseURL = fmt.Sprintf("http://%s:%s", host, port)
 	}
 	return ln, share.NewManager(baseURL), nil
-}
-
-func detectLANIP() string {
-	addrs, err := net.InterfaceAddrs()
-	if err == nil {
-		for _, a := range addrs {
-			if ipnet, ok := a.(*net.IPNet); ok && !ipnet.IP.IsLoopback() && ipnet.IP.To4() != nil {
-				return ipnet.IP.String()
-			}
-		}
-	}
-	return "127.0.0.1"
 }
 
 func run(ctx context.Context, socket, listen string, reg daemon.Registry) error {

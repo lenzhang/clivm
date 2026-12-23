@@ -94,7 +94,7 @@ func TestLaunchCLI(t *testing.T) {
 		t.Helper()
 		return workspaceCLI(t, bin, root, socket, code, args...)
 	}
-	out := cli(2, "up", "--target", "ios", "--app-id", "example.app", "--wait-stable", "200ms")
+	out := cli(2, "up", "--target", "ios", "--provider", "torture", "--app-id", "example.app", "--wait-stable", "200ms")
 	b, err := os.ReadFile(filepath.Join(root, ".clivm", "current_session"))
 	if err != nil || len(bytes.TrimSpace(b)) == 0 {
 		t.Fatal(err)
