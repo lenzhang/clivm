@@ -54,6 +54,7 @@ local files and caches. Add `--dry-run` to preview changes.
 | Layout, text, navigation and input of one Android app, many short UI tests | `clivm up --target android --provider apksim`, if `clivm doctor --target android` lists `apksim` as ready |
 | Web pages in the app, several processes, permissions, notifications, sign-in through another app, Google services, other Android versions, performance | `clivm up --target android` (the emulator) |
 | iOS apps | `clivm up --target ios` (Simulator, needs a simulator build) |
+| An iOS device build (`.ipa`, or an `.app` built for `iphoneos`), a library that has no simulator version, several separate iPhones at once | `clivm up --target ios --provider vphone`, if `clivm doctor --target ios` lists `vphone` as ready |
 | Camera, sensors, push, payment, a release build, the last check before a release | the emulator or Simulator first, then ask the user to check on a real device |
 
 apksim (experimental) runs an APK on Android 17's framework code in a process
@@ -63,6 +64,19 @@ app works on a device: repeat the final check on the emulator and name the
 provider in your report. If an app fails only on apksim, take that as a limit
 of apksim, and go on with the emulator. Do not install apksim yourself unless
 the user asks. See [apksim](references/onboarding-and-templates.md#apksim).
+
+vphone (experimental) is the real iOS in a virtual machine. Every session is a
+new phone with its own UDID, network and data, so equal phones can run side by
+side: start one `clivm up` for each, and address each by its session ID. It
+installs a build without checking its signature, profile or entitlements, and
+has no App Store, push from Apple's servers, camera or Face ID. Say so in your
+report, and leave those checks and the speed of the app to an iPhone. A phone
+takes 4 processors while it starts and several GB until it ends, on a Mac that
+its user works on: start no more than the test needs, end each as soon as it
+is done, and take the Simulator when a simulator build will do. If `clivm up`
+says `host_busy`, end one of yours and do not raise the limit. Do not set
+vphone up yourself unless the user asks, as it downloads 13 GB. See
+[vphone](references/onboarding-and-templates.md#vphone).
 
 ## Choose how the guest starts
 
@@ -168,7 +182,8 @@ Confirm the target and app match the task.
    Substitute the observed epoch and ref. Use `--wait ack` for input confirmation
    or `--wait settle --budget 300ms` for bounded observation. When the UI tree
    lacks a target, such as an unlabeled button in a screenshot, tap guest
-   screen pixels with `clivm act tap 180,400`.
+   screen pixels with `clivm act tap 180,400`. On iOS positions are points, as
+   in `clivm ui`: divide the pixels of a screenshot by its `scale` (2 or 3).
 4. For known flows, prefer one fail-fast batch using semantic selectors.
    Use JSON or the same fields in indented YAML. Set a unique action ID for
    each new intent and preserve it if recovering that intent.

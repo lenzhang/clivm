@@ -244,6 +244,62 @@ clivm up --target android --provider apksim --app-id com.example.app --artifact 
 - The app's code runs as your user on the Mac, not in a virtual machine. Use
   apksim only for apps you trust, such as your own builds.
 
+## vphone
+
+`--provider vphone` runs iOS itself in a virtual machine and installs device
+builds, on a Mac with an M2 or newer and macOS 15.2 or newer. It is
+experimental, and only used when named. It needs no change to the security
+settings of the Mac and no administrator password.
+
+Unpack a release of <https://github.com/Lakr233/vphone-cli> (tested with 3.2.2)
+where it can stay, such as `~/.clivm/vphone`. Then build the phone that
+sessions are copies of. This takes about 20 minutes and 20 GB of disk (40 GB
+while it runs), and downloads 13 GB from Apple if you do not name the files:
+
+```sh
+clivm setup --target ios --vphone ~/.clivm/vphone/VPhone.bundle
+clivm setup --target ios --vphone ~/.clivm/vphone/VPhone.bundle --iphone-ipsw iPhone17,3_27.2_24B119_Restore.ipsw --cloudos-ipsw cloudOS-27.2-24B115.ipsw
+clivm up --target ios --provider vphone --artifact Demo.ipa
+```
+
+vphone-cli changes Apple's firmware so that it runs in a virtual machine.
+Whether you may use it that way is for you to decide.
+
+- Works: `deploy` of an `.ipa` or an `.app` built for `iphoneos`, `ui`, `act`,
+  `screenshot`, `share`, `state sql` on `@sandbox`, `proc`, crash events,
+  `snapshot save`, `reset process` and `reset app-data`.
+- The app is signed again as it is installed. Its signature, profile and
+  entitlements are not checked, and a wrong one goes unnoticed. An app from the
+  App Store is encrypted and does not run.
+- Missing: App Store, Apple Pay, iCloud sign-in, push from Apple's servers, camera,
+  Face ID, NFC, mobile network, `clock`, `snapshot export`. Speed says nothing
+  about an iPhone's.
+
+### Several phones at once
+
+Each `clivm up` starts a phone with its own UDID, network and data, and a copy
+takes little disk. Start several together, and address each by its session ID:
+
+```sh
+for n in 1 2 3; do clivm up --target ios --provider vphone --artifact Demo.ipa --json > phone$n.json & done; wait
+```
+
+- Start only as many as the test needs. A phone keeps about 3.4 GB of memory
+  (6 GB at most) until `clivm down`, and 4 processors busy while it boots.
+- By default the phones get half of the Mac's memory, and no more processors
+  than it has: 4 phones on a Mac with 18 cores and 64 GB. `clivm doctor` shows
+  the number, and one more ends with `host_busy`. Half of the processors boot
+  phones, and further phones wait for their turn.
+- `CLIVM_VPHONE_MAX` sets another limit, `CLIVM_VPHONE_MEMORY_MIB` (6144) and
+  `CLIVM_VPHONE_CPUS` (4) another size. Set them before `clivmd` starts. Eight
+  phones ran at once on that Mac, each with its own data, but nothing else
+  could be done on it meanwhile. Use that on a Mac that only runs tests, with
+  2 processors for each phone, which has all eight ready sooner.
+- The app is open 20 to 28 seconds after `clivm up`, also with two at once.
+- Phones of one snapshot start with the same app data: the same sign-in,
+  keychain and `identifierForVendor`. If a server must tell them apart, start
+  them without the snapshot and deploy the app to each.
+
 ## Fast starts and real boots
 
 `start` in the session is `booted` or `continued`. This is what each command
@@ -255,7 +311,7 @@ does:
 | HarmonyOS (`deveco-emu`) | continues the copy that `clivm setup --deveco` prepared | boots | boots |
 | Android | continues with fast start on, else boots | continues, or fails with the reason | boots; refused with `--snapshot` |
 | macOS (`apple-vz`) | boots | continues, with the app still running | boots; refused with `--snapshot` |
-| iOS | boots | boots | boots |
+| iOS (Simulator, `vphone`) | boots | boots | boots |
 
 `clivm reset device` reboots a Windows, OpenHarmony or DevEco guest with the
 disk of this session. On macOS it goes back to the template or snapshot, and on
