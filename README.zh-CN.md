@@ -12,7 +12,7 @@ CLIVM 让编程 Agent 在本机验证刚构建的 **macOS、Windows、iOS、Andr
 
 - **几秒就绪。** `clivm up` 从保存的内存接着运行已开机的系统。Windows 和 OpenHarmony 约 2.4 秒就能用上你的应用，完整开机则要 15 秒和 12 秒。
 - **接近 60 帧的远程画面。** 在分享页面拖动窗口、滚动列表依然流畅。画面由 Apple 媒体引擎硬件压缩，静止时不传输数据。
-- **不接 iPhone 也能测真机包（实验功能）。** 在虚拟机里的 iOS 上直接安装 `.ipa`，临时签名（ad hoc）的包即可。每台手机都有自己的 UDID、网络和数据，可以同时运行多台相同配置的手机。详见[测试 iOS 真机包](#不接-iphone-测试-ios-真机包实验功能)。
+- **不接 iPhone 也能测真机包（实验功能）。** 在虚拟机里的 iOS 上直接安装 `.ipa`，临时签名（ad hoc）的包即可。每台手机都有自己的网络和数据，可以同时运行多台相同配置的手机。详见[测试 iOS 真机包](#不接-iphone-测试-ios-真机包实验功能)。
 - **五端直接读取原生语义控件树。** Agent 用 `clivm ui` 获取控件引用，按引用执行操作，无需每一步都截图交给视觉模型识别。
 - **复用预装应用。** 登录后保存快照，后续可从同一份快照并行启动独立会话，也可通过写时复制在本地克隆快照。
 - **核对实际写入的数据。** 模拟弱网或单次 HTTP 请求失败，再查询应用沙盒内的 SQLite 数据库，确认应用保存了什么。
@@ -28,10 +28,10 @@ CLIVM 让编程 Agent 在本机验证刚构建的 **macOS、Windows、iOS、Andr
 | Android（模拟器） | **5 秒** | 20 秒 | 45–59 帧/秒，1.5–2.7 Mbit/s |
 | Android（[apksim](skills/clivm/references/onboarding-and-templates.md#apksim)，实验功能） | **2.5 秒**，无需开机 | – | – |
 | iOS 模拟器（配合 [baguette](https://github.com/tddworks/baguette)） | – | 15 秒 | 57–59 帧/秒，2.4–2.8 Mbit/s |
-| 虚拟机里的 iOS，用于真机包（[vphone](skills/clivm/references/onboarding-and-templates.md#vphone)，实验功能） | – | 25 秒 | 42 帧/秒，2.4 Mbit/s |
+| 虚拟机里的 iOS，用于真机包（[vphone](skills/clivm/references/onboarding-and-templates.md#vphone)，实验功能） | **5–7 秒** | 25 秒 | 42 帧/秒，2.4 Mbit/s |
 | macOS（未装应用） | 从快照恢复 **8 秒** | 18 秒 | – |
 
-2026-12-23 实测于 M5 Pro、64 GB 内存的 Mac（macOS 27.2），测试时机器上还有其他任务。时间为多次运行的典型值，从执行 `clivm up` 算起，到应用稳定运行 1 秒为止；主机繁忙时会更久。快速启动需为每个目标系统设置一次，见[快照与快速启动](#预装应用快照与零拷贝克隆)。读取一次 Android 控件树，FastUI 需 2.66 毫秒，`uiautomator dump` 需 1,904 毫秒。
+2026-12-23 至 24 日实测于 M5 Pro、64 GB 内存的 Mac（macOS 27.2），测试时机器上还有其他任务。时间为多次运行的典型值，从执行 `clivm up` 算起，到应用稳定运行 1 秒为止；主机繁忙时会更久。快速启动需为每个目标系统设置一次，见[快照与快速启动](#预装应用快照与零拷贝克隆)。读取一次 Android 控件树，FastUI 需 2.66 毫秒，`uiautomator dump` 需 1,904 毫秒。
 
 ## 快速安装
 
@@ -97,7 +97,13 @@ clivm up --target ios --provider vphone --artifact Demo.ipa
 clivm up --target ios --provider vphone --artifact Demo.ipa --as sender,receiver
 ```
 
-每台约占 3.4 GB 内存，20 到 28 秒后应用就绪，两台一起启动也是如此。默认上限会给 Mac 留出余量，18 核、64 GB 内存的机器上是 4 台。`clivm doctor --target ios` 会显示本机的上限，专用测试机可以用 `CLIVM_VPHONE_MAX` 调高。从同一份快照启动的手机会保留登录状态，但 `identifierForVendor` 也相同。
+**快速启动。** 执行 `clivm up` 后 20 到 28 秒应用就绪；运行一次下面的命令后，只要 5 到 7 秒。设置约需 2 分钟和 7 GB 磁盘空间。
+
+```sh
+clivm setup --target ios --fast-start
+```
+
+每台约占 3.4 GB 内存，快速启动的约占 6 GB。默认上限会给 Mac 留出余量，18 核、64 GB 内存的机器上是 4 台。`clivm doctor --target ios` 会显示本机的上限，专用测试机可以用 `CLIVM_VPHONE_MAX` 调高。从同一份快照启动的手机会保留登录状态，但 `identifierForVendor` 也相同。快速启动的手机各有自己的数据、网络和随机数，但 UDID 相同，安全隔区（Secure Enclave）生成的密钥也相同；需要这些也各不相同时，请用 `clivm up --cold`。
 
 **以下项目仍需用真实 iPhone 检查。** 应用安装时会重新签名，签名、描述文件或权限配置有误也不会报错。没有 App Store、Apple 推送、相机和 Face ID，运行速度也不代表真机。vphone-cli 会修改 Apple 固件，使其能在虚拟机里运行，是否允许这样使用请自行判断。详见 [vphone 说明](skills/clivm/references/onboarding-and-templates.md#vphone)。
 
@@ -216,7 +222,7 @@ clivm up --snapshot app-v1.2
 clivm up --snapshot app-v1.2 --artifact build/new.hap
 ```
 
-Windows（`qemu-hvf-win`）和 OpenHarmony（`openharmony-qemu`）的快照还会保存客户机的内存。在保存快照的这台 Mac 上恢复时，客户机直接接着运行，不再重新开机，约 3 秒后应用即可使用；应用本身会重新启动。内存最多让快照多占几 GB。`clivm snapshot save --disk-only` 不保存内存，导出的归档也不含内存。
+Windows（`qemu-hvf-win`）、OpenHarmony（`openharmony-qemu`）和虚拟 iPhone（`vphone`）的快照还会保存客户机的内存。在保存快照的这台 Mac 上恢复时，客户机直接接着运行，不再重新开机，约 3 秒后应用即可使用，虚拟 iPhone 为 6 到 8 秒；应用本身会重新启动。内存最多让快照多占几 GB，iPhone 为 6.5 GB。`clivm snapshot save --disk-only` 不保存内存，导出的归档也不含内存。
 
 不指定快照的 `clivm up` 也能这么快。下面的命令把模板启动一次，将运行中的客户机存成快照，以后的会话都从它开始：
 
@@ -224,6 +230,7 @@ Windows（`qemu-hvf-win`）和 OpenHarmony（`openharmony-qemu`）的快照还�
 clivm setup --target windows --fast-start
 clivm setup --target harmonyos --fast-start
 clivm setup --target android --fast-start
+clivm setup --target ios --fast-start      # 用于 clivm up --provider vphone
 clivm up --target windows --cold      # 这一次从模板重新开机
 ```
 
@@ -231,7 +238,7 @@ clivm up --target windows --cold      # 这一次从模板重新开机
 
 Android 上启动时间从 13 到 35 秒缩短到 4 到 8 秒。这些会话使用 AVD 的独立副本，`clivm down` 后安装的内容不保留，多个会话可以同时运行。
 
-升级 QEMU、Android 模拟器或 macOS 后请重新运行一次。更换模板后，`clivm up` 会照常开机，直到再次运行该命令。`--fast-start=false` 可关闭。
+升级 QEMU、Android 模拟器、vphone-cli 或 macOS 后请重新运行一次。更换模板后，`clivm up` 会照常开机，直到再次运行该命令。`--fast-start=false` 可关闭。
 
 在项目配置 `clivm.yaml` 中指定 `snapshot`，以后运行 `clivm up` 即可默认从该快照启动。
 
@@ -242,7 +249,7 @@ app_id: com.clivm.verifylab
 snapshot: app-v1.2
 ```
 
-本地执行 `clone` 时，副本与原快照共享未修改的磁盘块，实现零拷贝克隆。如需复制到其他目录、NAS 或同事的电脑，先用 `export` 导出可迁移的归档文件。Android 快照不支持导出，因为模拟器把其中一部分存放在 AVD 里。虚拟 iPhone 的快照保存在 vphone 的虚拟机库中，同样不能导出。
+本地执行 `clone` 时，副本与原快照共享未修改的磁盘块，实现零拷贝克隆。如需复制到其他目录、NAS 或同事的电脑，先用 `export` 导出可迁移的归档文件。Android 快照不支持导出，因为模拟器把其中一部分存放在 AVD 里。虚拟 iPhone 的快照包含整台手机和 Apple 的软件，同样不能导出。
 
 ```sh
 clivm snapshot clone app-v1.2 app-v1.2-experiment

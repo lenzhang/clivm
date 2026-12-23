@@ -12,7 +12,7 @@ CLIVM lets your coding agent verify a fresh app build locally on **macOS, Window
 
 - **Ready in seconds.** `clivm up` continues an already booted guest from saved memory. Windows and OpenHarmony run your app after about 2.4 seconds instead of 15 and 12.
 - **Watch and operate at close to 60 fps.** A shared screen stays smooth while you drag windows or scroll lists. Apple's media engine compresses the picture, and a still screen sends nothing.
-- **Test iOS device builds without an iPhone (experimental).** Install an `.ipa` on iOS in a virtual machine. An ad hoc signed build is enough, and each phone you start has its own UDID, network and data, so several equal phones run side by side. See [iOS device builds](#ios-device-builds-without-an-iphone-experimental).
+- **Test iOS device builds without an iPhone (experimental).** Install an `.ipa` on iOS in a virtual machine. An ad hoc signed build is enough, and each phone you start has its own network and data, so several equal phones run side by side. See [iOS device builds](#ios-device-builds-without-an-iphone-experimental).
 - **Read native UI trees on all five platforms.** `clivm ui` reads each platform’s semantic tree directly. Agents act on short references without sending a screenshot to a vision model at every step.
 - **Reuse a pre-installed app.** Save a snapshot after sign-in, then start isolated sessions in parallel or clone the snapshot locally with copy-on-write.
 - **Check what actually changed.** Simulate a weak network or a one-off HTTP failure, then query SQLite in the app sandbox to see what the app saved.
@@ -28,10 +28,10 @@ CLIVM lets your coding agent verify a fresh app build locally on **macOS, Window
 | Android (emulator) | **5 s** | 20 s | 45–59 fps, 1.5–2.7 Mbit/s |
 | Android ([apksim](skills/clivm/references/onboarding-and-templates.md#apksim), experimental) | **2.5 s**, no guest to boot | – | – |
 | iOS Simulator (with [baguette](https://github.com/tddworks/baguette)) | – | 15 s | 57–59 fps, 2.4–2.8 Mbit/s |
-| iOS in a virtual machine, for device builds ([vphone](skills/clivm/references/onboarding-and-templates.md#vphone), experimental) | – | 25 s | 42 fps, 2.4 Mbit/s |
+| iOS in a virtual machine, for device builds ([vphone](skills/clivm/references/onboarding-and-templates.md#vphone), experimental) | **5–7 s** | 25 s | 42 fps, 2.4 Mbit/s |
 | macOS (no app) | **8 s** from a snapshot | 18 s | – |
 
-Measured on 2026-12-23 with a Mac with M5 Pro and 64 GB, macOS 27.2, while other work ran on it. Times are typical values of repeated runs, from `clivm up` until the app has run for 1 second. A busy host takes longer. Fast start is set up once for each target, see [snapshots and fast start](#pre-installed-app-snapshots-and-zero-copy-cloning). Reading an Android UI tree takes 2.66 ms with FastUI and 1,904 ms with `uiautomator dump`.
+Measured on 2026-12-23 and 24 with a Mac with M5 Pro and 64 GB, macOS 27.2, while other work ran on it. Times are typical values of repeated runs, from `clivm up` until the app has run for 1 second. A busy host takes longer. Fast start is set up once for each target, see [snapshots and fast start](#pre-installed-app-snapshots-and-zero-copy-cloning). Reading an Android UI tree takes 2.66 ms with FastUI and 1,904 ms with `uiautomator dump`.
 
 ## Install
 
@@ -97,7 +97,13 @@ clivm up --target ios --provider vphone --artifact Demo.ipa
 clivm up --target ios --provider vphone --artifact Demo.ipa --as sender,receiver
 ```
 
-A phone uses about 3.4 GB of memory and has your app open after 20 to 28 seconds, also with two starting together. The default limit keeps the Mac usable: 4 phones with 18 cores and 64 GB. `clivm doctor --target ios` shows yours, and `CLIVM_VPHONE_MAX` raises it on a Mac that only runs tests. Phones started from one snapshot keep its sign-in, but also share `identifierForVendor`.
+**Fast start.** Your app is open 20 to 28 seconds after `clivm up`, or after 5 to 7 seconds once you have run this. It takes 2 minutes and 7 GB of disk.
+
+```sh
+clivm setup --target ios --fast-start
+```
+
+A phone uses about 3.4 GB of memory, or 6 GB after a fast start. The default limit keeps the Mac usable: 4 phones with 18 cores and 64 GB. `clivm doctor --target ios` shows yours, and `CLIVM_VPHONE_MAX` raises it on a Mac that only runs tests. Phones started from one snapshot keep its sign-in, but also share `identifierForVendor`. After a fast start each phone has its own data, network and random numbers, but all have the same UDID and their Secure Enclaves make the same keys. `clivm up --cold` starts phones that differ in these too.
 
 **Check these on a real iPhone.** The app is signed again as it is installed, so a wrong signature, profile or entitlement goes unnoticed. There is no App Store, push from Apple's servers, camera or Face ID, and speed says nothing about an iPhone's. vphone-cli changes Apple's firmware to run it in a virtual machine. Whether you may use it that way is for you to decide. See [vphone](skills/clivm/references/onboarding-and-templates.md#vphone) for details.
 
@@ -216,7 +222,7 @@ clivm up --snapshot app-v1.2
 clivm up --snapshot app-v1.2 --artifact build/new.hap
 ```
 
-A snapshot of Windows (`qemu-hvf-win`) or OpenHarmony (`openharmony-qemu`) also keeps the memory of the running guest. On the Mac that saved it, a restore continues that guest instead of booting, about 3 seconds until the app runs, and the app itself starts anew. The memory adds up to a few GB to the snapshot. `clivm snapshot save --disk-only` leaves it out, and exports never contain it.
+A snapshot of Windows (`qemu-hvf-win`), OpenHarmony (`openharmony-qemu`) or a virtual iPhone (`vphone`) also keeps the memory of the running guest. On the Mac that saved it, a restore continues that guest instead of booting, and the app itself starts anew. It runs after about 3 seconds, or 6 to 8 on a virtual iPhone. The memory adds up to a few GB to the snapshot, and 6.5 GB for an iPhone. `clivm snapshot save --disk-only` leaves it out, and exports never contain it.
 
 Plain `clivm up` can start as fast. This boots the template once, saves the running guest as a snapshot and starts later sessions from it:
 
@@ -224,6 +230,7 @@ Plain `clivm up` can start as fast. This boots the template once, saves the runn
 clivm setup --target windows --fast-start
 clivm setup --target harmonyos --fast-start
 clivm setup --target android --fast-start
+clivm setup --target ios --fast-start      # for clivm up --provider vphone
 clivm up --target windows --cold      # boot the template this time
 ```
 
@@ -231,7 +238,7 @@ clivm up --target windows --cold      # boot the template this time
 
 On Android this takes 4 to 8 seconds instead of 13 to 35. Those sessions work on their own copy of the AVD, so what they install is gone after `clivm down`, and several can run at once.
 
-Run it again after an update of QEMU, the Android emulator or macOS. After a change of the template, `clivm up` boots until you do. `--fast-start=false` turns it off.
+Run it again after an update of QEMU, the Android emulator, vphone-cli or macOS. After a change of the template, `clivm up` boots until you do. `--fast-start=false` turns it off.
 
 To make the snapshot the default for `clivm up`, set `snapshot` in `clivm.yaml`.
 
@@ -242,7 +249,7 @@ app_id: com.clivm.verifylab
 snapshot: app-v1.2
 ```
 
-The local `clone` command creates a zero-copy snapshot by sharing unchanged disk blocks. To move the snapshot to another directory, a NAS or a teammate’s machine, export a portable archive. Android snapshots can’t be exported, because the emulator keeps part of them in the AVD. Neither can those of virtual iPhones, which stay in the vphone library.
+The local `clone` command creates a zero-copy snapshot by sharing unchanged disk blocks. To move the snapshot to another directory, a NAS or a teammate’s machine, export a portable archive. Android snapshots can’t be exported, because the emulator keeps part of them in the AVD. Neither can those of virtual iPhones, which hold a copy of the whole phone with Apple’s software.
 
 ```sh
 clivm snapshot clone app-v1.2 app-v1.2-experiment
