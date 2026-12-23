@@ -176,20 +176,10 @@ seconds for a 64 GB disk; later restores reuse them while the files stay
 unchanged.
 
 Windows (`qemu-hvf-win`) and OpenHarmony (`openharmony-qemu`) snapshots also
-hold the memory of the running guest. On the host that saved it, a restore
-continues the guest within about 3 seconds and starts the app anew. After an
-update of QEMU, the host's system or the guest's settings, the same snapshot
-boots from its disk. The memory can hold secrets that the guest had in use. It
-stays in the snapshot directory and out of exports. `--disk-only` leaves it
-out, for a smaller snapshot. An older Windows helper cannot set the clock of
-such a guest, so its snapshots boot too: prepare the template again.
-
-`clivm setup --target windows --fast-start` (or `harmonyos`) boots the template
-once, saves that guest as the snapshot `fast-start-...` and has plain
-`clivm up` start from it. `clivm ps` and the JSON of `up` name the snapshot.
-Use `clivm up --cold` for a test that needs a real boot, such as one of
-autostart. Repeat the setup after an update of QEMU or the host's system. If
-the template has changed, clivmd logs that and boots it.
+hold the memory of the running guest, so a restore continues it. See
+[fast starts and real boots](#fast-starts-and-real-boots). The memory can hold
+secrets that the guest had in use. It stays in the snapshot directory and out
+of exports. `--disk-only` leaves it out, for a smaller snapshot.
 
 After the Restore Barrier completes, check `clivm capabilities` and `clivm proc`,
 then read fresh UI refs. Use explicit session IDs when switching between runs.
@@ -226,6 +216,43 @@ that depend on it have ended.
 ```sh
 clivm snapshot delete app-v1.2-experiment
 ```
+
+## Fast starts and real boots
+
+`start` in the session is `booted` or `continued`. This is what each command
+does:
+
+| Target (provider) | `clivm up` | `clivm up --snapshot NAME` | `--cold` |
+| --- | --- | --- | --- |
+| Windows (`qemu-hvf-win`), OpenHarmony (`openharmony-qemu`) | continues with fast start on, else boots | continues on the host that saved it, else boots | boots the template or the snapshot's disk |
+| HarmonyOS (`deveco-emu`) | continues the copy that `clivm setup --deveco` prepared | boots | boots |
+| Android | boots | continues | boots; refused with `--snapshot` |
+| macOS (`apple-vz`) | boots | continues, with the app still running | boots; refused with `--snapshot` |
+| iOS | boots | boots | boots |
+
+`clivm reset device` reboots a Windows, OpenHarmony or DevEco guest with the
+disk of this session. On macOS it goes back to the template or snapshot, and on
+iOS it erases the simulator with its apps and data. Android refuses it.
+
+`clivm setup --target windows --fast-start` (or `harmonyos`) boots the template
+once, lets it settle, saves that guest as the snapshot `fast-start-...` and has
+plain `clivm up` start from it. It holds no app and no data of a project.
+`--fast-start=false` turns it off and deletes the snapshot. For DevEco, repeat
+`clivm setup --target harmonyos --deveco NAME --force` instead.
+
+A saved memory state only fits the QEMU, guest settings, template and system
+version of the host it was made with. Otherwise the guest boots, and
+`start_note` gives the reason and the command that makes a new state:
+
+- The template has changed, or the snapshot is gone: repeat the setup.
+- The memory did not fit or failed: usual after an update of QEMU or the host's
+  system. Repeat the setup, or save the app snapshot again. Until then the
+  snapshot boots from its disk, with its app and data.
+- An older Windows helper cannot set the guest's clock forward: run
+  `clivm template prepare` again.
+
+Guests continued from one state start with the same random state and the same
+running processes. Their disks, ports and networks are separate.
 
 ## Incremental loop
 

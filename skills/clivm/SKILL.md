@@ -1,6 +1,6 @@
 ---
 name: clivm
-description: Run headless app verification through clivm. Use for app snapshots, guest UI actions, fixture and database checks, app-clock tests, crash evidence, and authorized preview sharing.
+description: Run headless app verification through clivm. Use for app snapshots, guest UI actions, fixture and database checks, app-clock tests, crash evidence, authorized preview sharing, and choosing between a fast start and a real boot of the guest.
 ---
 
 # Verify an app in a headless guest
@@ -21,6 +21,8 @@ Use `CLIVM_HOST` to select a remote daemon.
 
 Run `clivm doctor` on the daemon host to check readiness and missing
 prerequisites for `boot`, `deploy`, `screenshot`, `interact` and `sqlite`.
+If it reports that this skill is from another version, install the current one
+with the command it names and read it again.
 Read `targets[].tasks` in `clivm doctor --json`. Use `clivm setup --target <os>`
 for the affected platform. Plain `clivm setup` checks all targets and uses
 local files and caches. Add `--dry-run` to preview changes.
@@ -39,6 +41,51 @@ local files and caches. Add `--dry-run` to preview changes.
 - `windows` locates QEMU and UEFI firmware.
   See [desktop template setup](references/onboarding-and-templates.md) for
   macOS and Windows templates and first-boot steps.
+
+## Choose how the guest starts
+
+`clivm up` takes the fastest start that this host has set up. Keep that
+default. Choose another start only if the result depends on it:
+
+| The task is about | Start with |
+| --- | --- |
+| The app itself: UI, a new build, data, a crash | `clivm up` |
+| An app that needs login, onboarding or test data | `clivm up --snapshot NAME` |
+| The boot: autostart, services, login items, boot time, the first launch after a boot | `clivm up --cold` |
+| The boot of a guest that already has the app and its data | `clivm up --cold --snapshot NAME` |
+| A reboot that keeps what this session did (Windows, OpenHarmony, DevEco) | `clivm reset device` |
+| A restart of only the app | `clivm reset process` |
+
+Keep a live session for more work on the same build or a new one
+(`clivm deploy`). It is faster than any start.
+
+Read `start` in the output of `up` or `ps --json` before you draw conclusions:
+
+- `continued`: the guest goes on from a saved memory state, on its own copy of
+  the disk. It booted before that was saved, so boot-time programs have
+  already run, uptime is not the session's age, and the clock has just been
+  set forward. On Windows, OpenHarmony and DevEco the app starts anew from
+  its saved data. This session is no evidence about booting.
+- `booted`: a real boot for this session.
+- `start_note` says why a guest booted although a faster start is set up. The
+  session is as good as any other. Go on with the task, do not retry, and
+  pass the command it names on to the user.
+
+Continued guests need about 3 seconds (Windows, OpenHarmony) or 7 (DevEco). A
+boot takes 10 to 30 seconds, and minutes on a busy host, so allow `clivm up`
+at least 5 minutes before you call it stuck. If boots time out, look for the
+low priority warning of `clivm doctor` and tell the user about its fix.
+
+If a failure in a continued guest may come from the guest rather than the app,
+such as a wrong time, a dead service or a lost connection, repeat it once with
+`--cold` and report both results. Use `--cold` too when several sessions must
+not share random state, as in tests of generated keys or IDs.
+
+`clivm doctor --target windows` (or `harmonyos`) shows whether `fast start` is
+on. If it is off or not usable and the task needs many starts, suggest
+`clivm setup --target windows --fast-start`. It boots a guest once, takes about
+2 minutes and 3 GB, and changes the default for every project on the host, so
+ask the user first. See [starts in detail](references/onboarding-and-templates.md#fast-starts-and-real-boots).
 
 ## Check startup before sending input
 
