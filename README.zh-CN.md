@@ -26,6 +26,7 @@ CLIVM 让编程 Agent 在本机验证刚构建的 **macOS、Windows、iOS、Andr
 | HarmonyOS（DevEco 模拟器） | **6 秒** | 26 秒 | 58–59 帧/秒，5.9 Mbit/s |
 | Android（模拟器） | **5 秒** | 20 秒 | 45–59 帧/秒，1.5–2.7 Mbit/s |
 | Android（[apksim](skills/clivm/references/onboarding-and-templates.md#apksim)，实验功能） | **2.5 秒**，无需开机 | – | – |
+| iOS 模拟器（配合 [baguette](https://github.com/tddworks/baguette)） | – | 15 秒 | 57–59 帧/秒，2.4–2.8 Mbit/s |
 | macOS（未装应用） | 从快照恢复 **8 秒** | 18 秒 | – |
 
 2026-12-23 实测于 M5 Pro、64 GB 内存的 Mac（macOS 27.2），测试时机器上还有其他任务。时间为多次运行的典型值，从执行 `clivm up` 算起，到应用稳定运行 1 秒为止；主机繁忙时会更久。快速启动需为每个目标系统设置一次，见[快照与快速启动](#预装应用快照与零拷贝克隆)。读取一次 Android 控件树，FastUI 需 2.66 毫秒，`uiautomator dump` 需 1,904 毫秒。
@@ -136,7 +137,7 @@ clivm down
 
 ## 何时需要截图补充控件树
 
-`clivm ui` 在 macOS 上使用 AXUIElement，在 Windows 上使用 UI Automation，在 Android 上使用常驻 FastUI 服务，在 iOS 上使用 baguette，无需 WebDriverAgent 或测试程序，在 HarmonyOS / OpenHarmony 上使用 ArkUI uitest。以 Android 15 ARM64 模拟器为例，FastUI 省去了每次启动进程和导出 XML 的开销，单次读取耗时从 `uiautomator dump` 的 **1,904 ms** 降至 **2.66 ms**，速度提升约 **715 倍**。
+`clivm ui` 在 macOS 上使用 AXUIElement，在 Windows 上使用 UI Automation，在 Android 上使用常驻 FastUI 服务，在 iOS 上使用 baguette（客户机内无需测试程序），在 HarmonyOS / OpenHarmony 上使用 ArkUI uitest。以 Android 15 ARM64 模拟器为例，FastUI 省去了每次启动进程和导出 XML 的开销，单次读取耗时从 `uiautomator dump` 的 **1,904 ms** 降至 **2.66 ms**，速度提升约 **715 倍**。
 
 以下四种情况可用 `clivm screenshot screen.png` 核对实际画面。
 

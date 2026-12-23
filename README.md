@@ -26,6 +26,7 @@ CLIVM lets your coding agent verify a fresh app build locally on **macOS, Window
 | HarmonyOS (DevEco Emulator) | **6 s** | 26 s | 58–59 fps, 5.9 Mbit/s |
 | Android (emulator) | **5 s** | 20 s | 45–59 fps, 1.5–2.7 Mbit/s |
 | Android ([apksim](skills/clivm/references/onboarding-and-templates.md#apksim), experimental) | **2.5 s**, no guest to boot | – | – |
+| iOS Simulator (with [baguette](https://github.com/tddworks/baguette)) | – | 15 s | 57–59 fps, 2.4–2.8 Mbit/s |
 | macOS (no app) | **8 s** from a snapshot | 18 s | – |
 
 Measured on 2026-12-23 with a Mac with M5 Pro and 64 GB, macOS 27.2, while other work ran on it. Times are typical values of repeated runs, from `clivm up` until the app has run for 1 second. A busy host takes longer. Fast start is set up once for each target, see [snapshots and fast start](#pre-installed-app-snapshots-and-zero-copy-cloning). Reading an Android UI tree takes 2.66 ms with FastUI and 1,904 ms with `uiautomator dump`.
@@ -136,7 +137,7 @@ Review the YAML, restore the initial state in a new session and run `clivm do re
 
 ## When to use a screenshot
 
-Start with `clivm ui`. It uses AXUIElement on macOS, UI Automation on Windows, a resident FastUI service on Android, baguette on iOS, without WebDriverAgent or a test runner and ArkUI uitest on HarmonyOS / OpenHarmony. On an Android 15 ARM64 emulator, FastUI took **2.66 ms** per read versus **1,904 ms** for `uiautomator dump` (about **715×** faster) by skipping the process launch and XML export on each read.
+Start with `clivm ui`. It uses AXUIElement on macOS, UI Automation on Windows, a resident FastUI service on Android, baguette on iOS (no test runner in the guest) and ArkUI uitest on HarmonyOS / OpenHarmony. On an Android 15 ARM64 emulator, FastUI took **2.66 ms** per read versus **1,904 ms** for `uiautomator dump` (about **715×** faster) by skipping the process launch and XML export on each read.
 
 Use `clivm screenshot screen.png` when the tree leaves a question open.
 
