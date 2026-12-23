@@ -34,7 +34,8 @@ type Phone struct {
 	mu     sync.Mutex
 	app    string // bundle ID of the session's app
 	screen phoneScreen
-	hands  bool // the guest has its touchscreen
+	held   phoneScreen // when the finger of a live touch went down
+	hands  bool        // the guest has its touchscreen
 	pid    int
 	last   struct {
 		nodes []*wdaNode
@@ -47,8 +48,35 @@ type Phone struct {
 	read     map[string]phoneCrash // the reports read before, by path
 }
 
-// phoneScreen is the size in points, which touches use, and pixels per point.
-type phoneScreen struct{ Width, Height, Scale float64 }
+// phoneScreen is the size in points as the app shows now, the pixels per
+// point, and how far the app has turned from upright, in degrees.
+type phoneScreen struct {
+	Width, Height, Scale float64
+	Orientation          int
+}
+
+func (s phoneScreen) turn(degrees int) phoneScreen {
+	if (s.Orientation-degrees)%180 != 0 {
+		s.Width, s.Height = s.Height, s.Width
+	}
+	s.Orientation = degrees
+	return s
+}
+
+// touch returns a position as parts of the touchscreen, which does not turn
+// with the app.
+func (s phoneScreen) touch(x, y float64) (float64, float64) {
+	x, y = min(max(x/s.Width, 0), 1), min(max(y/s.Height, 0), 1)
+	switch s.Orientation {
+	case 90:
+		return y, 1 - x
+	case 180:
+		return 1 - x, 1 - y
+	case 270:
+		return 1 - y, x
+	}
+	return x, y
+}
 
 var (
 	_ adapters.DeviceAdapter = (*Phone)(nil)
@@ -169,13 +197,15 @@ func (a *Phone) ClockSkew(ctx context.Context) (int64, error) {
 	return int64(clock.Time*1000) - host.UnixMilli(), nil
 }
 
-// size returns the screen. It asks once.
+// size returns the screen. What never changes it asks once.
 func (a *Phone) size(ctx context.Context) (phoneScreen, error) {
 	a.mu.Lock()
 	s := a.screen
 	a.mu.Unlock()
 	if s.Scale > 0 {
-		return s, nil
+		var now struct{ Degrees int } // null while no app shows
+		err := a.Socket.Call(ctx, "display.orientation", nil, &now)
+		return s.turn(now.Degrees), err
 	}
 	if err := a.Socket.Call(ctx, "device.screen", nil, &s); err != nil {
 		return s, err
@@ -523,18 +553,29 @@ func (a *Phone) touches(ctx context.Context, steps ...phoneTouch) error {
 	}
 	events := make([]map[string]any, len(steps))
 	for i, t := range steps {
-		events[i] = map[string]any{"phase": t.phase, "x": min(max(t.x/s.Width, 0), 1), "y": min(max(t.y/s.Height, 0), 1), "delay_ms": t.delayMS}
+		x, y := s.touch(t.x, t.y)
+		events[i] = map[string]any{"phase": t.phase, "x": x, "y": y, "delay_ms": t.delayMS}
 	}
 	return a.input(ctx, "input.touch_sequence", map[string]any{"events": events})
 }
 
-// touch sends one step of a touch that a person makes.
+// touch sends one step of a touch that a person makes. It looks at how the
+// app has turned only when the finger goes down.
 func (a *Phone) touch(ctx context.Context, phase string, x, y float64) error {
-	s, err := a.size(ctx)
-	if err != nil {
-		return err
+	a.mu.Lock()
+	s := a.held
+	a.mu.Unlock()
+	if phase == "down" || s.Scale == 0 {
+		var err error
+		if s, err = a.size(ctx); err != nil {
+			return err
+		}
+		a.mu.Lock()
+		a.held = s
+		a.mu.Unlock()
 	}
-	return a.input(ctx, "input.touch", map[string]any{"phase": phase, "x": min(max(x/s.Width, 0), 1), "y": min(max(y/s.Height, 0), 1)})
+	x, y = s.touch(x, y)
+	return a.input(ctx, "input.touch", map[string]any{"phase": phase, "x": x, "y": y})
 }
 
 // phoneInput touches the guest, in points.

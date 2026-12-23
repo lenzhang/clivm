@@ -407,3 +407,34 @@ func TestPhoneTouchscreen(t *testing.T) {
 		t.Error("asked again for the touchscreen", err)
 	}
 }
+
+// The touchscreen does not turn with the app.
+func TestPhoneTurned(t *testing.T) {
+	g := newGuest(t, map[string]any{"device.screen": map[string]any{"width": 400, "height": 800, "scale": 3}})
+	if _, err := g.size(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for degrees, want := range map[int]string{0: `"x":0.5,"y":0.25`, 90: `"x":0.25,"y":0.5`, 180: `"x":0.5,"y":0.75`, 270: `"x":0.75,"y":0.5`} {
+		g.mu.Lock()
+		g.answer["display.orientation"], g.calls = map[string]any{"degrees": degrees}, nil
+		g.mu.Unlock()
+		w, h := 400, 800
+		if degrees%180 != 0 {
+			w, h = h, w
+		}
+		if _, err := g.PerformAction(t.Context(), 1, p.ActionRequest{Kind: p.ActionTap, From: &p.Rect{X: w / 2, Y: h / 4}}); err != nil {
+			t.Error(degrees, err)
+		}
+		if err := errors.Join(g.touch(t.Context(), "down", float64(w/2), float64(h/4)), g.touch(t.Context(), "up", float64(w/2), float64(h/4))); err != nil {
+			t.Error(degrees, err)
+		}
+		for _, call := range g.called("input.") {
+			if strings.Count(call, want) != strings.Count(call, `"x"`) {
+				t.Errorf("%d degrees: %s", degrees, call)
+			}
+		}
+		if _, err := g.PerformAction(t.Context(), 1, p.ActionRequest{Kind: p.ActionTap, From: &p.Rect{X: w + 1, Y: 1}}); err == nil {
+			t.Error(degrees, "tapped beside the screen")
+		}
+	}
+}
