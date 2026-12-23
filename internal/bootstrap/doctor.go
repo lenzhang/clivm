@@ -22,6 +22,7 @@ import (
 	"clivm/internal/providers/darwin"
 	"clivm/internal/providers/harmony"
 	"clivm/internal/providers/qemu"
+	"clivm/internal/providers/vphone"
 	"clivm/internal/snapshot"
 )
 
@@ -299,6 +300,14 @@ func inspect(ctx context.Context, target protocol.TargetOS, cfg HostConfig) (Tar
 			r.Tasks["interact"] = capability("baguette")
 		} else {
 			r.Tasks["interact"] = capability("baguette", "baguette (brew install baguette), or a WebDriverAgent (set CLIVM_IOS_WDA_URL)")
+		}
+		if vphone.Supported() {
+			phones := vphone.New(VPhoneConfig(cfg))
+			if err := phones.Available(); err != nil {
+				r.Optional["vphone"] = err.Error()
+			} else {
+				r.Optional["vphone"] = fmt.Sprintf("%s: virtual iPhones that run device builds, up to %d at once, with clivm up --target ios --provider vphone", phones.Binary, phones.Limit())
+			}
 		}
 	case protocol.TargetMacOS, protocol.TargetWindows:
 		dir, staged := findTemplate(target, cfg)
