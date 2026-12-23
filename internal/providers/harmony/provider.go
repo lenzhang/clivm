@@ -717,9 +717,6 @@ func (e *exitedError) Unwrap() error { return e.cause }
 
 func (*HarmonyProvider) Pause(context.Context, string) error  { return errors.ErrUnsupported }
 func (*HarmonyProvider) Resume(context.Context, string) error { return errors.ErrUnsupported }
-func (*HarmonyProvider) FocusNativeWindow(context.Context, string) error {
-	return errors.ErrUnsupported
-}
 
 func (p *HarmonyProvider) live(id string) (HDC, error) {
 	p.mu.Lock()

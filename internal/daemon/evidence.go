@@ -153,12 +153,6 @@ func (s *session) stopRecording(ctx context.Context, q p.RecordStopRequest) (p.R
 	return p.RecordStopResponse(report), err
 }
 
-func (s *session) discardRecording() {
-	if s.recorder != nil {
-		_, _ = s.stopRecording(context.Background(), p.RecordStopRequest{})
-	}
-}
-
 type reproProvider interface {
 	ExportReproYAML(string) ([]byte, error)
 	ClearRecordedSteps(string)

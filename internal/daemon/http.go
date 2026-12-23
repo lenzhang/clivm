@@ -6,7 +6,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
+	"slices"
 	"strconv"
+	"time"
 
 	p "clivm/internal/protocol"
 	"clivm/internal/version"
@@ -71,36 +74,41 @@ func (d *Daemon) List() []p.SessionInfo {
 			continue
 		}
 		if info := s.published.Load(); info != nil {
-			out = append(out, *info)
+			listed := *info
+			listed.ExpiresAt, _ = s.lease.expires()
+			out = append(out, listed)
 		}
 	}
+	slices.SortStableFunc(out, func(a, b p.SessionInfo) int { return a.CreatedAt.Compare(b.CreatedAt) })
 	return out
 }
 
 // publishLocked copies s.info for lock-free listing. Hold s.mu, or call
 // before the session is visible to other goroutines.
 func (s *session) publishLocked() {
+	s.showLeaseLocked()
 	info := s.info
 	s.published.Store(&info)
 }
 
 func (d *Daemon) Down(id string) error {
-	return d.DownContext(context.Background(), id)
+	_, err := d.DownContext(context.Background(), id, "")
+	return err
 }
 
 // DownContext requests session teardown and waits for it until ctx ends.
 // Cancelling ctx does not cancel the teardown itself.
-func (d *Daemon) DownContext(ctx context.Context, id string) error {
-	s := d.lookup(id)
-	if s == nil {
-		return missing
+func (d *Daemon) DownContext(ctx context.Context, id, workspace string) (p.DownResponse, error) {
+	s, err := d.find(id, workspace)
+	if err != nil {
+		return p.DownResponse{}, err
 	}
 	s.cancel()
 	select {
 	case <-s.done:
-		return s.err
+		return p.DownResponse{OK: s.err == nil, SessionID: s.info.Identity.SessionID, SavedRecording: s.info.SavedRecording}, s.err
 	case <-ctx.Done():
-		return &apiError{504, "teardown_pending", "session teardown is still running"}
+		return p.DownResponse{}, &apiError{504, "teardown_pending", "session teardown is still running"}
 	}
 }
 
@@ -120,7 +128,21 @@ func (s *session) run(parent context.Context, op func(context.Context) (any, err
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	return op(ctx)
+	s.showLeaseLocked()
+	result, err := op(ctx)
+	if err != nil && context.Cause(s.ctx) == errLeaseOver {
+		err = &apiError{missing.status, missing.code, "the session's lease ran out during this command. clivm extend keeps a session longer"}
+	}
+	return result, err
+}
+
+// workspace is the directory that the caller works in, if it says so.
+func workspace(r *http.Request) string {
+	dir, err := url.PathUnescape(r.Header.Get(p.HeaderWorkspace))
+	if err != nil {
+		return ""
+	}
+	return dir
 }
 
 const sessionRoute = p.RouteSessionByID + "{sid}"
@@ -133,9 +155,9 @@ func route[T any](mux *http.ServeMux, d *Daemon, method, path string, op func(*s
 		pattern += "/" + path
 	}
 	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-		s := d.lookup(r.PathValue("sid"))
-		if s == nil {
-			respond(w, nil, missing)
+		s, err := d.find(r.PathValue("sid"), workspace(r))
+		if err != nil {
+			respond(w, nil, err)
 			return
 		}
 		epoch := s.generation.Load()
@@ -158,6 +180,11 @@ func route[T any](mux *http.ServeMux, d *Daemon, method, path string, op func(*s
 			}
 			return op(s, ctx, req, r)
 		})
+		if err == missing {
+			err = d.gone(r.PathValue("sid"), workspace(r))
+		} else if end, soon := s.lease.expires(); soon {
+			w.Header().Set(p.HeaderSessionEnds, end.UTC().Format(time.RFC3339))
+		}
 		respond(w, result, err)
 	})
 }
@@ -178,8 +205,19 @@ func (d *Daemon) Handler() http.Handler {
 		respond(w, info, err)
 	})
 	down := func(w http.ResponseWriter, r *http.Request) {
-		respond(w, nil, d.DownContext(r.Context(), r.PathValue("sid")))
+		result, err := d.DownContext(r.Context(), r.PathValue("sid"), workspace(r))
+		respond(w, result, err)
 	}
+	// This must not wait for a long operation, which it may be meant to save.
+	mux.HandleFunc("POST "+sessionRoute+"/"+p.SubExtend, func(w http.ResponseWriter, r *http.Request) {
+		var req p.ExtendRequest
+		if err := decode(w, r, &req); err != nil {
+			respond(w, nil, err)
+			return
+		}
+		info, err := d.Extend(r.PathValue("sid"), workspace(r), req)
+		respond(w, info, err)
+	})
 	mux.HandleFunc("POST "+sessionRoute+"/"+p.SubDown, down)
 	mux.HandleFunc("DELETE "+sessionRoute, down)
 	route(mux, d, "GET", "", func(s *session, _ context.Context, _ struct{}, _ *http.Request) (any, error) { return s.info, nil })
@@ -190,6 +228,7 @@ func (d *Daemon) Handler() http.Handler {
 		return s.exec.InspectUI(ctx, q)
 	})
 	route(mux, d, "POST", p.SubAct, func(s *session, ctx context.Context, q p.ActionRequest, _ *http.Request) (any, error) {
+		s.ownID(&q.SessionID)
 		return s.exec.Execute(ctx, q), nil
 	})
 	route(mux, d, "POST", p.SubDo, func(s *session, ctx context.Context, q p.BatchRequest, _ *http.Request) (any, error) {
@@ -236,9 +275,6 @@ func (d *Daemon) Handler() http.Handler {
 	})
 	route(mux, d, "POST", p.SubControl, func(s *session, ctx context.Context, q p.ControlRequest, _ *http.Request) (any, error) {
 		return s.control(ctx, q.TargetOwner)
-	})
-	route(mux, d, "POST", p.SubPreviewFocus, func(s *session, ctx context.Context, _ struct{}, _ *http.Request) (any, error) {
-		return nil, s.provider.FocusNativeWindow(ctx, s.info.Identity.InstanceID)
 	})
 	d.snapshotRoutes(mux)
 	d.evidenceRoutes(mux)

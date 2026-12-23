@@ -266,8 +266,6 @@ func (*VZProvider) Pause(context.Context, string) error { return errors.ErrUnsup
 
 func (*VZProvider) Resume(context.Context, string) error { return errors.ErrUnsupported }
 
-func (*VZProvider) FocusNativeWindow(context.Context, string) error { return errors.ErrUnsupported }
-
 // ResetScopes lists the resets the guest helper performs, and device,
 // which returns the whole VM to its template or snapshot.
 func (*VZProvider) ResetScopes() []p.ResetScope {

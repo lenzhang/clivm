@@ -44,8 +44,8 @@ func (c *command) screenshot() (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	out.SavedPath = args[0]
-	return out, saveEvidence(args[0], out.Data)
+	out.SavedPath = c.outFile(args[0])
+	return out, saveEvidence(out.SavedPath, out.Data)
 }
 
 func (c *command) record() (any, error) {
@@ -73,11 +73,11 @@ func (c *command) record() (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		mp4, err := daemonPath(args[0])
+		mp4, err := daemonPath(c.outFile(args[0]))
 		if err != nil {
 			return nil, err
 		}
-		png, err := daemonPath(*strip)
+		png, err := daemonPath(c.outFile(*strip))
 		if err != nil {
 			return nil, err
 		}
@@ -140,7 +140,7 @@ func (c *command) network() (any, error) {
 	case "record":
 		q := p.NetCassetteRequest{Operation: args[0]}
 		if len(args) > 1 {
-			q.Path, err = daemonPath(args[1])
+			q.Path, err = daemonPath(c.outFile(args[1]))
 			if err != nil {
 				return nil, err
 			}

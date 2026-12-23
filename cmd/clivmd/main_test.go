@@ -17,6 +17,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	os.Setenv("CLIVM_HOST_CONFIG", filepath.Join(dir, "host.json"))
+	os.Setenv("CLIVM_RECORDINGS_DIR", filepath.Join(dir, "recordings"))
 	for _, key := range []string{"CLIVM_WINDOWS_TEMPLATE_DIR", "CLIVM_QEMU_TEMPLATE_DIR", "CLIVM_QEMU_DISABLE_TPM"} {
 		os.Unsetenv(key)
 	}

@@ -23,7 +23,7 @@ func TestCLI(t *testing.T) {
 	if err := os.WriteFile("clivm.yaml", []byte("name: demo\ntarget: ios\napp_id: example"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	const session = `{"identity":{"session_id":"s1","epoch":5},"preview_url":"http://test/preview","phase":"LEASED"}`
+	const session = `{"identity":{"session_id":"s1","epoch":5},"phase":"LEASED"}`
 	const action = `{"identity":{"action_id":"save"},"execution":{"status":"applied"},"assertion":{"status":"passed"}}`
 	const path = "/v1/sessions/s1/"
 	for _, tc := range []struct {
@@ -67,9 +67,10 @@ func TestCLI(t *testing.T) {
 		{[]string{"share", "--lan=192.168.1.2", "--lan-port", "7400"}, "POST " + path + "share", `"lan":"192.168.1.2","lan_port":7400`, `{"lan_url":"http://192.168.1.2:7400/s/x"}`, "http://192.168.1.2:7400/s/x", 0},
 		{[]string{"share"}, "POST " + path + "share", `"mode":"view-only"`, `{"lan_url":"http://127.0.0.1:5000/s/x"}`, "clivm share --lan", 0},
 		{[]string{"share", "--stop"}, "DELETE " + path + "share", "", "", "OK", 0},
-		{[]string{"preview"}, "GET /v1/sessions", "", "[" + session + "]", "http://test/preview", 0},
-		{[]string{"preview", "--focus"}, "POST " + path + "preview/focus", "", "", "OK", 0},
+		{[]string{"extend", "s1", "--ttl", "30m"}, "POST " + path + "extend", `"ttl_seconds":1800`, session, "s1", 0},
+		{[]string{"extend"}, "POST " + path + "extend", "{}", session, "s1", 0},
 		{[]string{"control", "resync"}, "POST " + path + "control", `"target_owner":"RESYNC_UI"`, session, "s1", 0},
+		{[]string{"down", "s2"}, "POST /v1/sessions/s2/down", "", `{"ok":true,"saved_recording":"/r/a.mp4"}`, "/r/a.mp4", 0},
 		{[]string{"down"}, "POST " + path + "down", "", "", "OK", 0},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
@@ -98,6 +99,27 @@ func TestCLI(t *testing.T) {
 	}
 	if _, err := os.Stat(".clivm/current_session"); !os.IsNotExist(err) {
 		t.Fatal("binding not cleared")
+	}
+}
+
+// The reminder goes to stderr, and not to callers that parse the output.
+func TestSessionEndsSoon(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Clivm-Session-Ends", "2030-01-02T03:04:05Z")
+		if strings.HasSuffix(r.URL.Path, "ui") {
+			w.WriteHeader(500)
+		}
+		fmt.Fprint(w, `{}`)
+	}))
+	defer srv.Close()
+	t.Setenv("CLIVM_HOST", srv.URL)
+	t.Setenv("CLIVM_SOCKET", "")
+	for args, want := range map[string]bool{"proc s1": true, "ui s1": true, "--json proc s1": false, "--json ui s1": false} {
+		var stdout, stderr bytes.Buffer
+		run(t.Context(), strings.Fields(args), strings.NewReader(""), &stdout, &stderr)
+		if got := strings.Contains(stderr.String(), "clivm extend s1"); got != want {
+			t.Errorf("%s: stderr %q", args, &stderr)
+		}
 	}
 }
 

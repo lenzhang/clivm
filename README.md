@@ -91,13 +91,10 @@ clivm setup --target ios --vphone ~/.clivm/vphone/VPhone.bundle
 clivm up --target ios --provider vphone --artifact Demo.ipa
 ```
 
-**Several equal phones.** Every `clivm up` starts a new phone, so start one for each device your test needs and address it by its session ID.
+**Several equal phones.** Name one for each device your test needs. They start at the same time, and [one batch can drive them all](#tests-with-several-devices).
 
 ```sh
-for n in 1 2; do
-  clivm up --target ios --provider vphone --artifact Demo.ipa --json > phone$n.json &
-done
-wait
+clivm up --target ios --provider vphone --artifact Demo.ipa --as sender,receiver
 ```
 
 A phone uses about 3.4 GB of memory and has your app open after 20 to 28 seconds, also with two starting together. The default limit keeps the Mac usable: 4 phones with 18 cores and 64 GB. `clivm doctor --target ios` shows yours, and `CLIVM_VPHONE_MAX` raises it on a Mac that only runs tests. Phones started from one snapshot keep its sign-in, but also share `identifierForVendor`.
@@ -128,6 +125,8 @@ In `SessionInfo`, `LEASED` means the device lease is active. Read `app_status` f
 If the app crashes on launch or a startup check fails, **the command exits with code 2 and keeps the session live**. Check `app_check` in the JSON output for the failure stage and reason, plus a sanitized crash summary and diagnostic screenshot path when available. Run `clivm proc` and `clivm screenshot launch.png` before deploying a fix with `clivm deploy`.
 
 **Find a session.** `clivm ps --all` lists active sessions across working directories and local `clivmd` sockets. Each row shows the target, workspace directory, app status, shortened SHA-256 digest, source and lease expiry. Add `--json` for full values and socket paths.
+
+**Keep a session.** A session ends 2 hours after `clivm up`. `clivm extend` gives it as much time again, `clivm extend --ttl 6h` at least 6 more hours, and commands remind you in the last 15 minutes. A recording that still runs when a session ends or is reset is saved in `~/.clivm/recordings`.
 
 **Verify a write.** Refresh references with `clivm ui --interactive` after deployment. In [Android Verify Lab](apps/verify-lab/android/), enter a task and tap **Add Task**. Replace `@e1` and `@e3` with the field and button references from each fresh UI read. The last query should return `Demo`. This example uses a debuggable APK, `sqlite3` on the host and emulator, and FFmpeg with libx264 for MP4 output.
 
@@ -163,6 +162,28 @@ clivm down
 ```
 
 Review the YAML, restore the initial state in a new session and run `clivm do repro.yaml` to replay it.
+
+### Tests with several devices
+
+`clivm up --as` starts one equal guest for each name, on every platform. If one cannot start, the others end again, so a test never runs with half of its devices.
+
+```sh
+clivm up --as sender,receiver
+clivm ui sender --interactive
+clivm deploy all build/app.apk
+clivm screenshot sender,receiver shot.png   # shot-sender.png, shot-receiver.png
+clivm down all
+```
+
+Use a name wherever a command takes a session ID. A list such as `sender,receiver` runs the command for each at the same time, and `all` means every session started in this directory. In a batch for `clivm do`, `on` says where a step runs, so you can act on one device and check another:
+
+```yaml
+steps:
+  - on: sender
+    action: {kind: tap, target: {name: Send}}
+  - on: receiver
+    expect: {kind: visible, expr: Hello, timeout_ms: 10000}
+```
 
 ## When to use a screenshot
 

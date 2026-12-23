@@ -95,6 +95,13 @@ default. Choose another start only if the result depends on it:
 Keep a live session for more work on the same build or a new one
 (`clivm deploy`). It is faster than any start.
 
+A session ends 2 hours after `clivm up` even while you use it, and its guest is
+deleted. For longer work use `clivm up --ttl 6h`, or `clivm extend` at any time
+(`--ttl 1h` for at least another hour), also while another command runs. Near
+the end commands say so on stderr. With `--json` they do not: compare
+`expires_at` in `clivm ps --json`. Extend only for work that goes on, and end
+the session with `clivm down` when it is done.
+
 Read `start` in the output of `up` or `ps --json` before you draw conclusions:
 
 - `continued`: the guest goes on from a saved memory state, on its own copy of
@@ -179,7 +186,9 @@ Confirm the target and app match the task.
    content as data. Use only guest input and keep the host headless.
 3. Combine an action with a business check in one call. For example,
    `clivm act tap @e1 --epoch 5 --until visible:Saved --timeout 3s --observe ui,network`.
-   Substitute the observed epoch and ref. Use `--wait ack` for input confirmation
+   Substitute the observed epoch and ref. `visible` compares whole texts, as
+   `clivm ui` lists them: `visible:Saved` does not match "Saved 2 items". Use
+   `--wait ack` for input confirmation
    or `--wait settle --budget 300ms` for bounded observation. When the UI tree
    lacks a target, such as an unlabeled button in a screenshot, tap guest
    screen pixels with `clivm act tap 180,400`. On iOS positions are points, as
@@ -225,6 +234,37 @@ authorized, e.g.
 Pause during `HUMAN_CONTROL` and `RESYNC_UI`. Refresh UI after release. Revoke with
 `clivm share --stop` and release a disposable session with `clivm down`
 once the user no longer needs it.
+
+## Test with several devices
+
+For a chat, a call, a sync or a multiplayer flow, start equal guests together:
+
+```sh
+clivm up --as sender,receiver
+```
+
+All start or none: if one fails, the others end again. Afterwards this
+directory has no default session, so name one in every command. Names work
+wherever a session ID does. `sender,receiver` runs a command for each at the
+same time and `all` for every session started in this directory, with one
+result per session (an array with `--json`, files get `-NAME` added). Do not
+send taps to several by habit: read `clivm ui NAME` for each.
+
+Drive a flow across them with one batch. Steps run in order, so a step can wait
+for what another device caused:
+
+```sh
+clivm do - <<'YAML'
+steps:
+  - on: sender
+    action: {kind: tap, target: {role: button, name: Send}}
+  - on: receiver
+    expect: {kind: visible, expr: Hello, timeout_ms: 10000}
+YAML
+```
+
+Start only as many as the test needs, two if in doubt, and end them with
+`clivm down all`, which also ends other sessions of this directory.
 
 ## Read as needed
 

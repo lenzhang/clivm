@@ -176,9 +176,8 @@ func (r *Provider) Reset(ctx context.Context, id string, scope p.ResetScope) err
 	return errors.ErrUnsupported
 }
 
-func (*Provider) Pause(context.Context, string) error             { return errors.ErrUnsupported }
-func (*Provider) Resume(context.Context, string) error            { return errors.ErrUnsupported }
-func (*Provider) FocusNativeWindow(context.Context, string) error { return errors.ErrUnsupported }
+func (*Provider) Pause(context.Context, string) error  { return errors.ErrUnsupported }
+func (*Provider) Resume(context.Context, string) error { return errors.ErrUnsupported }
 
 func (r *Provider) Destroy(ctx context.Context, id string) error {
 	i, err := r.instance(id)

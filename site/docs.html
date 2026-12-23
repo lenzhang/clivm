@@ -161,8 +161,23 @@ clivm deploy build/verify-lab.apk --artifact-source fix-42 --wait-visible "Add T
       <p data-en="clivm ps queries the selected daemon. clivm ps --all lists active sessions across working directories and local clivmd sockets. Each row shows the target, workspace directory, app status, SHA-256 prefix, source and lease expiry. Use --json for full values and socket paths.">clivm ps 查询当前守护进程。clivm ps --all 汇总不同工作目录和本机各个 clivmd 套接字上的活跃会话，列出目标平台、工作目录、应用状态、SHA-256 摘要前缀、构建来源和租约到期时间。添加 --json 可查看完整字段和套接字路径。</p>
       <pre><code>clivm ps --all
 clivm ps --all --json</code></pre>
+      <h3 data-en="Keep a session longer">延长会话</h3>
+      <p data-en="A session ends 2 hours after clivm up, or after the time set with --ttl or lease_ttl_seconds, and its guest is deleted. clivm extend gives it as much time again. With --ttl it lasts at least that long from now. Commands remind you in the last 15 minutes.">会话在 clivm up 后 2 小时结束，也可以用 --ttl 或 lease_ttl_seconds 指定时长，结束后虚拟机随即删除。clivm extend 再续同样长的时间，加上 --ttl 则保证从现在起至少还有这么久。最后 15 分钟内执行命令时会有提醒。</p>
+      <pre><code>clivm extend
+clivm extend --ttl 6h</code></pre>
       <p data-en="To test iOS alongside Android, start another session. It becomes the directory default. An explicit ID or --session takes precedence over CLIVM_SESSION, which in turn overrides the saved ID.">如需同时测试 iOS，可启动另一个会话。新会话将成为当前目录的默认会话。命令中直接指定的 ID 或 --session 优先级最高，其次为环境变量 CLIVM_SESSION，最后为当前目录保存的 ID。</p>
       <pre><code>clivm up recipes/ios.yaml</code></pre>
+      <h3 data-en="Test with several devices">多设备测试</h3>
+      <p data-en="clivm up --as starts one equal guest for each name at the same time. If one cannot start, the others end again. Use a name wherever a command takes a session ID, a list such as sender,receiver to run the command for each, or all for every session started in this directory.">clivm up --as 按名字同时启动多台配置相同的设备。只要有一台启动失败，其余的也会结束。命令中需要会话 ID 的地方都可以写名字，写 sender,receiver 会对每台执行，all 表示在当前目录启动的全部会话。</p>
+      <pre><code>clivm up --as sender,receiver
+clivm ui sender --interactive
+clivm down all</code></pre>
+      <p data-en="In a batch for clivm do, on says where a step runs. You can act on one device and check another.">在 clivm do 的批处理文件中，用 on 指定步骤在哪台设备上执行，可以在一台上操作、在另一台上检查。</p>
+      <pre><code>steps:
+  - on: sender
+    action: {kind: tap, target: {name: Send}}
+  - on: receiver
+    expect: {kind: visible, expr: Hello, timeout_ms: 10000}</code></pre>
       <p data-en="On the default local socket, clivm starts clivmd on first use. Set CLIVM_NO_AUTOSTART=1 to manage the service yourself. If you set a custom CLIVM_SOCKET, enable automatic startup explicitly with CLIVM_AUTOSTART=1.">默认情况下，clivm 首次连接本机套接字时会自动启动 clivmd。若需手动管理后台服务，可设置 CLIVM_NO_AUTOSTART=1。通过 CLIVM_SOCKET 自定义套接字路径后，需显式设置 CLIVM_AUTOSTART=1 才能启用自动启动。</p>
       <h3 data-en="Find the text field and Save button">定位输入框和保存按钮</h3>
       <p data-en="This example enters Demo, taps Save and waits for Saved to appear. Run clivm ui --interactive to list actionable controls. If a system dialog blocks the form, dismiss it and read the tree again. Omit --interactive to include static text. You can also search by label or inspect a single container.">本例在表单中输入 Demo，点击 Save 并等待 Saved 提示。先用 clivm ui --interactive 列出可操作控件。若系统弹窗遮挡表单，请先处理弹窗，再读取控件树。查询静态提示文字时，省略 --interactive。也可按文本搜索或限定查询范围为某个容器。</p>
@@ -226,7 +241,7 @@ clivm clock advance 1h</code></pre>
       <pre><code>clivm screenshot screen.png --som</code></pre>
       <p data-en="The numbered boxes correspond to nodes in the current tree. Read the #1 and #2 entries in the command output to find the matching refs, for example [1] → @e1 and [2] → @e2. Refresh the tree after navigation.">编号框对应当前控件树中的节点。查看命令输出中 #1、#2 对应的控件引用，例如 [1] → @e1、[2] → @e2。页面跳转后请重新读取控件树。</p>
       <h3 data-en="Record a run">录制验证过程</h3>
-      <p data-en="Run clivm record start to begin recording. Run clivm record stop even if the test fails to preserve the frames leading up to the failure. MP4 output requires FFmpeg with libx264. Without FFmpeg, --strip still saves a PNG contact sheet.">运行 clivm record start 开始录屏。即使测试中途失败，也需执行 clivm record stop 才能保存失败前的画面。生成 MP4 需要支持 libx264 的 FFmpeg。未安装 FFmpeg 时，仍可通过 --strip 保存 PNG 拼图。</p>
+      <p data-en="Run clivm record start to begin recording. Run clivm record stop even if the test fails to preserve the frames leading up to the failure. If the session ends or is reset first, CLIVM saves the recording in ~/.clivm/recordings and names the file. MP4 output requires FFmpeg with libx264. Without FFmpeg, --strip still saves a PNG contact sheet.">运行 clivm record start 开始录屏。即使测试中途失败，也请执行 clivm record stop，保存失败前的画面。如果会话先结束或重置，录屏会自动保存到 ~/.clivm/recordings，并给出文件路径。生成 MP4 需要支持 libx264 的 FFmpeg。未安装 FFmpeg 时，仍可通过 --strip 保存 PNG 拼图。</p>
       <pre><code>clivm record start --fps 15
 clivm do bug-repro.yaml
 clivm record stop run.mp4 --strip strip.png</code></pre>

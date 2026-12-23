@@ -143,7 +143,7 @@ func (c *command) act() (any, error) {
 	default:
 		return nil, errors.New("unknown wait mode")
 	}
-	sid, err := client.ResolveSession(c.session)
+	sid, err := c.resolve()
 	if err != nil {
 		return nil, err
 	}
@@ -180,6 +180,7 @@ func (c *command) batch() (any, error) {
 		return nil, errors.New("do requires a batch file or - for stdin")
 	case *file == "-":
 		data, err = io.ReadAll(c.stdin)
+		c.input = data
 	case strings.HasPrefix(*file, "{") || strings.HasPrefix(*file, "["):
 		data = []byte(*file)
 	default:
@@ -195,8 +196,22 @@ func (c *command) batch() (any, error) {
 	if c.session == "" {
 		c.session = b.SessionID
 	}
-	sid, err := client.ResolveSession(c.session)
-	if err != nil {
+	sid, err := c.resolve()
+	directed := slices.ContainsFunc(b.Steps, func(s p.BatchStep) bool { return s.On != "" })
+	if directed {
+		var many *several
+		if c.fanned || errors.As(err, &many) {
+			return nil, errors.New("these steps name their sessions with on, so give do no more than one session, for the steps without")
+		}
+		for i, step := range b.Steps {
+			if step.On == "" && err != nil {
+				return nil, fmt.Errorf("step %d needs on: NAME, as there is no default session", i+1)
+			}
+			if step.On == p.AllSessions || strings.Contains(step.On, ",") {
+				return nil, fmt.Errorf("step %d can run on one session only", i+1)
+			}
+		}
+	} else if err != nil {
 		return nil, err
 	}
 	c.flags.Visit(func(f *flag.Flag) {
@@ -218,7 +233,11 @@ func (c *command) batch() (any, error) {
 			}
 		}
 	}
-	result, err := c.daemon.Do(c.ctx, sid, b)
+	do := func() (p.BatchResult, error) { return c.daemon.Do(c.ctx, sid, b) }
+	if directed {
+		do = func() (p.BatchResult, error) { return c.doSeveral(b, sid) }
+	}
+	result, err := do()
 	if err != nil {
 		return nil, err
 	}

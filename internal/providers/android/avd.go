@@ -537,8 +537,6 @@ func catchUp(ctx context.Context, a *device.Adapter) (int64, error) {
 // clockWait bounds the wait for the emulator to correct the guest's clock.
 var clockWait = 20 * time.Second
 
-func (*Provider) FocusNativeWindow(context.Context, string) error { return errors.ErrUnsupported }
-
 // Give the emulator time to release its AVD locks before forcing exit.
 func (r *Provider) shutdown(ctx context.Context) error {
 	select {

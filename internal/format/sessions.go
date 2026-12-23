@@ -13,6 +13,9 @@ import (
 
 func sessionDetail(s p.SessionInfo) string {
 	line := fmt.Sprintf("%s %s %s %s epoch=%d owner=%s rev=%d cursor=%d", s.Identity.SessionID, s.Target, s.Provider, s.Phase, s.Identity.Epoch, s.ControlOwner, s.UIRevision, s.EventCursor)
+	if s.Name != "" {
+		line += " name=" + s.Name
+	}
 	if s.Start != "" {
 		line += " start=" + string(s.Start)
 	}
@@ -30,6 +33,9 @@ func sessionDetail(s p.SessionInfo) string {
 	}
 	if s.ArtifactSHA256 != "" || s.ArtifactSource != "" {
 		lines = append(lines, clean(fmt.Sprintf("ARTIFACT=%s SOURCE=%s", s.ArtifactSHA256, s.ArtifactSource)))
+	}
+	if s.SavedRecording != "" {
+		lines = append(lines, "SAVED_RECORDING="+clean(s.SavedRecording))
 	}
 	if c := s.AppCheck; c != nil {
 		info := fmt.Sprintf("APP_CHECK STAGE=%s ALIVE=%t STABLE_MS=%d", c.Stage, c.Alive, c.StableMS)
@@ -67,7 +73,7 @@ func SessionTable(sessions []p.SessionInfo) string {
 	}
 	var b strings.Builder
 	w := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "SESSION\tTARGET\tPROVIDER\tPHASE\tAPP_STATUS\tAPP\tARTIFACT\tWORKSPACE\tEXPIRES")
+	fmt.Fprintln(w, "SESSION\tTARGET\tPROVIDER\tPHASE\tAPP_STATUS\tAPP\tARTIFACT\tWORKSPACE\tEXPIRES\tNAME")
 	for _, s := range sessions {
 		digest := s.ArtifactSHA256
 		if len(digest) == 64 {
@@ -81,7 +87,7 @@ func SessionTable(sessions []p.SessionInfo) string {
 		row := []string{
 			s.Identity.SessionID, string(s.Target), s.Provider, string(s.Phase),
 			string(cmp.Or(s.AppStatus, p.AppStatusUnknown)), cmp.Or(s.AppID, "-"),
-			artifact, cmp.Or(s.WorkspaceDir, "-"), expiry(s),
+			artifact, cmp.Or(s.WorkspaceDir, "-"), expiry(s), cmp.Or(s.Name, "-"),
 		}
 		for i, cell := range row {
 			row[i] = clean(cell)

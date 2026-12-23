@@ -156,6 +156,8 @@ const (
 )
 
 type SessionInfo struct {
+	// Name can stand for the session ID in the directory WorkspaceDir.
+	Name     string    `json:"name,omitempty"`
 	Snapshot string    `json:"snapshot,omitempty"`
 	Start    StartMode `json:"start,omitempty"`
 	// StartNote tells why a guest that was to continue booted instead.
@@ -177,10 +179,12 @@ type SessionInfo struct {
 	UIRevision     uint64           `json:"ui_revision"`
 	EventCursor    uint64           `json:"event_cursor"`
 	ClockSkewMS    int64            `json:"clock_skew_ms"`
-	PreviewURL     string           `json:"preview_url,omitempty"`
 	ShareURL       string           `json:"share_url,omitempty"`
-	CreatedAt      time.Time        `json:"created_at"`
-	ExpiresAt      time.Time        `json:"expires_at"`
+	// SavedRecording is the last recording that a reset or the end of the
+	// session cut off. The daemon keeps it there.
+	SavedRecording string    `json:"saved_recording,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+	ExpiresAt      time.Time `json:"expires_at"`
 }
 
 // OverlayStatus highlights system-level dialogs or focus blockers at the top of UI inspection.

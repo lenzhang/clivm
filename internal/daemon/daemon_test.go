@@ -50,7 +50,6 @@ func (rt *runtimeStub) Reset(context.Context, string, p.ResetScope) error {
 	rt.resets.Add(1)
 	return nil
 }
-func (*runtimeStub) FocusNativeWindow(context.Context, string) error { return nil }
 func (rt *runtimeStub) Destroy(ctx context.Context, _ string) error {
 	rt.destroyed.Add(1)
 	return ctx.Err()
@@ -215,7 +214,7 @@ func TestDownContextLeavesTeardownRunning(t *testing.T) {
 	<-dev.entered
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	err = d.DownContext(ctx, sid)
+	_, err = d.DownContext(ctx, sid, "")
 	var api *apiError
 	if !errors.As(err, &api) || api.status != 504 || api.code != "teardown_pending" {
 		t.Fatal(err)
@@ -342,7 +341,6 @@ func TestHTTP(t *testing.T) {
 	}
 	post(p.SubDeploy, `{"artifact_path":"demo"}`, nil)
 	post(p.SubStateSQL, `{"query":"SELECT 1"}`, nil)
-	post(p.SubPreviewFocus, "", nil)
 	for _, route := range []string{p.SubFixture, p.SubClock} {
 		rpc(t, h, "POST", path+route, "{}", 501, nil)
 	}

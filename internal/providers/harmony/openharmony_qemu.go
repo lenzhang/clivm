@@ -1003,9 +1003,6 @@ func (p *OpenHarmonyQEMUProvider) Pause(ctx context.Context, id string) error {
 func (p *OpenHarmonyQEMUProvider) Resume(ctx context.Context, id string) error {
 	return p.control(ctx, id, "cont")
 }
-func (*OpenHarmonyQEMUProvider) FocusNativeWindow(context.Context, string) error {
-	return errors.ErrUnsupported
-}
 
 // ResetScopes reports that only the device resets. The daemon restarts the
 // app through hdc for a process reset.

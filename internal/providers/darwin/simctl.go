@@ -202,8 +202,6 @@ func (*SimctlProvider) Pause(context.Context, string) error { return errors.ErrU
 
 func (*SimctlProvider) Resume(context.Context, string) error { return errors.ErrUnsupported }
 
-func (*SimctlProvider) FocusNativeWindow(context.Context, string) error { return errors.ErrUnsupported }
-
 func (r *SimctlProvider) VerifyRestoreBarrier(ctx context.Context, id string) (providers.BarrierReport, error) {
 	var b providers.BarrierReport
 	r.mu.Lock()

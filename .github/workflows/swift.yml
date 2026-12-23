@@ -1,0 +1,23 @@
+name: Swift tools
+
+# Only the Xcode 27 image has the macOS 27 SDK that the VZ runner needs, and
+# its runners are scarce. Release builds use the same image.
+on:
+  push:
+    branches: [main]
+    paths: ['native/macos-*/**', '.github/workflows/swift.yml']
+  pull_request:
+    paths: ['native/macos-*/**', '.github/workflows/swift.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  swift:
+    name: Swift tools (Xcode 27)
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v7
+      - run: swift build -c release --package-path native/macos-helper
+      - run: swift build -c release --package-path native/macos-vz-runner
+      - run: swift build -c release --package-path native/macos-encoder

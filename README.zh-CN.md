@@ -91,13 +91,10 @@ clivm setup --target ios --vphone ~/.clivm/vphone/VPhone.bundle
 clivm up --target ios --provider vphone --artifact Demo.ipa
 ```
 
-**同时运行多台相同配置的手机。** 每次 `clivm up` 都会启动一台新手机。测试需要几台就启动几台，用会话 ID 区分。
+**同时运行多台相同配置的手机。** 测试需要几台就起几个名字，这些手机会同时启动，还可以[用一份脚本操作所有手机](#多设备测试)。
 
 ```sh
-for n in 1 2; do
-  clivm up --target ios --provider vphone --artifact Demo.ipa --json > phone$n.json &
-done
-wait
+clivm up --target ios --provider vphone --artifact Demo.ipa --as sender,receiver
 ```
 
 每台约占 3.4 GB 内存，20 到 28 秒后应用就绪，两台一起启动也是如此。默认上限会给 Mac 留出余量，18 核、64 GB 内存的机器上是 4 台。`clivm doctor --target ios` 会显示本机的上限，专用测试机可以用 `CLIVM_VPHONE_MAX` 调高。从同一份快照启动的手机会保留登录状态，但 `identifierForVendor` 也相同。
@@ -128,6 +125,8 @@ clivm deploy build/verify-lab.apk --artifact-source local-debug --wait-stable 2s
 若应用启动时崩溃或启动检查失败，**命令以退出码 2 结束，原会话仍可用**。查看 JSON 输出中的 `app_check`，核对失败阶段和原因。若采集成功，还能看到脱敏后的崩溃摘要和诊断截图路径。用 `clivm proc` 和 `clivm screenshot launch.png` 检查现场，再用 `clivm deploy` 部署修复版本。
 
 **查找会话。** `clivm ps --all` 汇总不同工作目录和本机各个 `clivmd` 套接字上的活跃会话，列出目标平台、工作目录、应用状态、SHA-256 摘要前缀、构建来源和租约到期时间。添加 `--json` 可查看完整字段和套接字路径。
+
+**延长会话。** 会话在 `clivm up` 后 2 小时结束。`clivm extend` 可再续同样长的时间，`clivm extend --ttl 6h` 保证至少还有 6 小时。最后 15 分钟内执行命令时会有提醒。会话结束或重置时，仍在进行的录屏会自动保存到 `~/.clivm/recordings`。
 
 **核验数据写入。** 部署后先用 `clivm ui --interactive` 刷新控件引用。以 [Android 版 Verify Lab](apps/verify-lab/android/) 为例，输入任务名并点击 **Add Task**。每次读取控件树后，用当前的输入框和按钮编号分别替换 `@e1` 和 `@e3`。最后一条查询应返回 `Demo`。示例要求 APK 可调试，宿主机和模拟器均有 `sqlite3`。导出 MP4 还需要带 libx264 的 FFmpeg。
 
@@ -163,6 +162,28 @@ clivm down
 ```
 
 检查 YAML 内容，在新会话中恢复初始数据后，运行 `clivm do repro.yaml` 回放操作。
+
+### 多设备测试
+
+`clivm up --as` 按名字各启动一台配置相同的设备，所有平台都支持。只要有一台启动失败，其余的也会结束，测试不会在设备不全的情况下运行。
+
+```sh
+clivm up --as sender,receiver
+clivm ui sender --interactive
+clivm deploy all build/app.apk
+clivm screenshot sender,receiver shot.png   # 生成 shot-sender.png 和 shot-receiver.png
+clivm down all
+```
+
+命令中需要会话 ID 的地方都可以写名字。写 `sender,receiver` 会对每台同时执行，`all` 表示在当前目录启动的全部会话。名字可以用中文。`clivm do` 的步骤用 `on` 指定在哪台设备上执行，可以在一台上操作、在另一台上检查：
+
+```yaml
+steps:
+  - on: sender
+    action: {kind: tap, target: {name: 发送}}
+  - on: receiver
+    expect: {kind: visible, expr: 你好, timeout_ms: 10000}
+```
 
 ## 何时需要截图补充控件树
 

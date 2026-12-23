@@ -321,8 +321,6 @@ func (r *Provider) Resume(ctx context.Context, id string) error {
 	return i.device.Socket.Send(ctx, map[string]any{"t": "resume"}, nil)
 }
 
-func (*Provider) FocusNativeWindow(context.Context, string) error { return errors.ErrUnsupported }
-
 func (*Provider) ResetScopes() []p.ResetScope {
 	return []p.ResetScope{p.ResetProcess, p.ResetAppData}
 }

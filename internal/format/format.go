@@ -139,7 +139,11 @@ func Render(v any, asJSON bool) (string, error) {
 					break
 				}
 			}
-			return clip(fmt.Sprintf("%s step=%d\n%s", header, selected+1, Action(x.StepResults[selected])), limit), nil
+			header += fmt.Sprintf(" step=%d", selected+1)
+			if selected < len(x.Sessions) {
+				header += " on=" + x.Sessions[selected]
+			}
+			return clip(header+"\n"+Action(x.StepResults[selected]), limit), nil
 		}
 	}
 	data, err := json.Marshal(v)

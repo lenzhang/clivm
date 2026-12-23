@@ -191,6 +191,7 @@ func (s *session) clock(ctx context.Context, req p.ClockRequest) (p.ClockRespons
 
 func (s *session) batch(ctx context.Context, req p.BatchRequest) (p.BatchResult, error) {
 	b := p.BatchResult{SessionID: s.info.Identity.SessionID, Epoch: s.info.Identity.Epoch, Total: len(req.Steps)}
+	s.ownID(&req.SessionID)
 	if req.SessionID != "" && req.SessionID != b.SessionID {
 		return b, invalid("session mismatch")
 	}
@@ -207,10 +208,14 @@ func (s *session) batch(ctx context.Context, req p.BatchRequest) (p.BatchResult,
 			b.AbortedAt = i + 1
 			break
 		}
+		if step.On != "" {
+			return b, invalid("steps with on are for clivm do, which sends them to their sessions")
+		}
 		var r p.ActionResult
 		switch {
 		case step.Action != nil:
 			action := *step.Action
+			s.ownID(&action.SessionID)
 			if step.Expect != nil {
 				action.Wait = p.WaitSpec{Mode: p.WaitUntil, Condition: step.Expect}
 			}

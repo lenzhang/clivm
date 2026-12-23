@@ -1,0 +1,57 @@
+name: Retry without runner
+
+# GitHub cancels a job that no macOS runner takes within 15 minutes. The run
+# then looks failed although nothing ran. This asks again, for up to 2 hours,
+# and leaves every run alone in which a step failed.
+on:
+  workflow_run:
+    workflows: [CI, Swift tools, Release]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  retry:
+    name: Ask again for runners
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      # No checkout: this job may write, and the run can come from a fork.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          MAIN: ${{ github.event.repository.default_branch }}
+        run: |
+          api="repos/$GH_REPO"
+          say() { echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"; }
+          for try in 1 2 3 4 5 6 7 8; do
+            # A job without steps never had a runner.
+            counts=$(gh api "$api/actions/runs/$RUN/jobs?filter=latest&per_page=100" --jq \
+              '[.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | (.steps | length) > 0] | "\(map(select(.)) | length) \(map(select(. | not)) | length)"')
+            read -r failed waiting <<< "$counts"
+            if [ "$failed" -gt 0 ]; then
+              say "$failed job(s) of run $RUN really failed. Not trying again."
+              exit 0
+            fi
+            if [ "$waiting" -eq 0 ]; then
+              say "Every job of run $RUN has run."
+              exit 0
+            fi
+            if [ "$EVENT" = push ] && [ "$BRANCH" = "$MAIN" ] && [ "$(gh api "$api/commits/$MAIN" --jq .sha)" != "$SHA" ]; then
+              say "$MAIN has a newer commit. Run $RUN stays as it is."
+              exit 0
+            fi
+            say "$waiting job(s) of run $RUN had no runner. Asking again ($try of 8)."
+            gh run rerun "$RUN" --failed
+            sleep 60
+            until [ "$(gh api "$api/actions/runs/$RUN" --jq .status)" = completed ]; do sleep 60; done
+          done
+          say "No runner for run $RUN. Its tests did not run, which says nothing about the code."
+          exit 1

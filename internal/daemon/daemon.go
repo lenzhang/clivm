@@ -59,6 +59,8 @@ type Daemon struct {
 	snapshotMu sync.RWMutex // keep a resolved snapshot live through lease publication
 	mu         sync.Mutex
 	sessions   map[string]*session
+	ended      []endedSession // the latest, oldest first
+	starting   map[sessionName]bool
 	ctx        context.Context
 	cancel     context.CancelFunc
 	wg         sync.WaitGroup
@@ -72,6 +74,7 @@ type session struct {
 	ops        sync.Mutex
 	mu         sync.Mutex
 	info       p.SessionInfo
+	name       sessionName
 	// published is the last SessionInfo copied while mu was held, so List
 	// does not wait for a long operation that holds mu.
 	published         atomic.Pointer[p.SessionInfo]
@@ -87,6 +90,7 @@ type session struct {
 	launchScreenshots []string
 	// created is set once the provider returns a handle to destroy.
 	created bool
+	lease   lease
 	ctx     context.Context
 	cancel  context.CancelFunc
 	done    chan struct{}
@@ -198,6 +202,11 @@ func (d *Daemon) Up(parent context.Context, req p.UpRequest) (p.SessionInfo, err
 	if err != nil {
 		return p.SessionInfo{}, err
 	}
+	name := sessionName{req.WorkspaceDir, req.SessionName}
+	if err := d.reserveName(name); err != nil {
+		return p.SessionInfo{}, err
+	}
+	defer d.releaseName(name)
 	var unavailable []string
 	for _, f := range d.registry.entries {
 		provider := f.runtime()
@@ -237,13 +246,13 @@ func (d *Daemon) Up(parent context.Context, req p.UpRequest) (p.SessionInfo, err
 			}
 		}
 		spec := providers.InstanceSpec{InstanceID: rand.Text(), CheckpointPath: checkpoint, Recipe: recipe, Cold: req.Cold, BootInstead: checkpoint != "" && recipe.Snapshot == "", Headless: req.Headless == nil || *req.Headless}
-		s := &session{arch: recipe.Arch, provider: provider, share: d.registry.Share, done: make(chan struct{})}
+		s := &session{name: name, arch: recipe.Arch, provider: provider, share: d.registry.Share, done: make(chan struct{})}
 		identity := p.IdentityTuple{SessionID: rand.Text(), InstanceID: spec.InstanceID, EnvironmentID: recipe.Name}
 		if identity.EnvironmentID == "" {
 			identity.EnvironmentID = rand.Text()
 		}
 		s.info = p.SessionInfo{
-			WorkspaceDir: req.WorkspaceDir, Snapshot: snap.Name, StartNote: note, Identity: identity, Phase: p.PhaseAllocating,
+			Name: name.name, WorkspaceDir: req.WorkspaceDir, Snapshot: snap.Name, StartNote: note, Identity: identity, Phase: p.PhaseAllocating,
 			Target: recipe.Target, Provider: provider.Name(), Execution: provider.ExecutionKind(),
 			AppID: recipe.AppID, ControlOwner: p.OwnerAgentControl, CreatedAt: time.Now(),
 		}
@@ -284,8 +293,7 @@ func (d *Daemon) Up(parent context.Context, req p.UpRequest) (p.SessionInfo, err
 			d.mu.Unlock()
 			return p.SessionInfo{}, errors.Join(context.Canceled, s.destroy())
 		}
-		s.info.ExpiresAt = time.Now().Add(duration)
-		s.ctx, s.cancel = context.WithDeadline(d.ctx, s.info.ExpiresAt)
+		s.startLease(d.ctx, duration)
 		s.publishLocked()
 		d.sessions[identity.SessionID] = s
 		info := s.info
@@ -544,7 +552,7 @@ func (s *session) reset(ctx context.Context, req p.ResetRequest) (p.SessionInfo,
 	if err := s.stopShare(ctx); err != nil {
 		return s.info, err
 	}
-	s.discardRecording()
+	s.keepRecording()
 	s.newEpoch()
 	s.info.ControlOwner = p.OwnerAgentControl
 	var err error
@@ -582,13 +590,14 @@ func (s *session) reset(ctx context.Context, req p.ResetRequest) (p.SessionInfo,
 func (d *Daemon) reap(s *session, id string) {
 	defer d.wg.Done()
 	<-s.ctx.Done()
+	s.lease.stop()
 	s.ops.Lock()
 	s.mu.Lock()
 	s.info.Phase = p.PhaseReleased
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	err := s.stopShare(ctx)
 	cancel()
-	s.discardRecording()
+	s.keepRecording()
 	if s.network.gate != nil {
 		err = errors.Join(err, s.network.gate.Close())
 	}
@@ -599,6 +608,7 @@ func (d *Daemon) reap(s *session, id string) {
 	d.mu.Lock()
 	d.cleanupErr = errors.Join(d.cleanupErr, s.err)
 	delete(d.sessions, id)
+	d.rememberLocked(endedSession{id, s.name, time.Now(), context.Cause(s.ctx) == errLeaseOver, s.info.SavedRecording})
 	close(s.done)
 	d.mu.Unlock()
 }

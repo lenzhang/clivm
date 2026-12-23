@@ -3,6 +3,7 @@ package main
 
 import (
 	"clivm/internal/upgrade"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,6 +30,8 @@ import (
 
 const usage = `clivm [--json] COMMAND [SESSION] [arguments] [flags]
 Session precedence is explicit ID or --session, CLIVM_SESSION, .clivm/current_session.
+SESSION is an ID, a name given with up --as, several as in sender,receiver (the command
+runs for each at the same time), or all: every session started in this directory.
   version | --version | -v
   upgrade (alias update) [--check] [--version TAG] [--dir PATH] [--repo OWNER/NAME]
       [--force] [--no-skill-refresh] [--no-restart]
@@ -59,13 +62,16 @@ Session precedence is explicit ID or --session, CLIVM_SESSION, .clivm/current_se
   up [recipe] [--target OS --provider NAME --snapshot NAME --app-id ID --artifact PATH] [--cold]
       Reports start=booted or start=continued (from saved memory, within seconds).
       --cold always boots: use it if the test depends on the boot itself.
+      --as sender,receiver starts a guest for each name. If one fails the others end again.
   ps [--all] | capabilities | proc | down
+  extend [SESSION] [--ttl 2h]         keep a session that would end soon
   ui [--interactive --find TEXT --within REF --since N --budget N]
   act [SESSION] tap REF|X,Y | type REF TEXT | key KEY | back | launch [APP]
   act [SESSION] swipe|scroll X1,Y1 X2,Y2
   act [SESSION] swipe|scroll (--from X,Y | --ref REF | --test-id ID | --name NAME) --to X,Y
       [--wait ack|settle --budget 300ms | --until kind:expr --timeout 5s]
   do FILE|- [--fail-fast=false]       events [--since CURSOR]
+      A step with "on: NAME" runs in that session, so one batch can drive several.
   deploy PATH [--mode upgrade|reinstall|clean|hot]
   up and deploy accept --wait-stable 1s --wait-foreground APP --wait-visible TEXT --artifact-source LABEL
       Exit 2 preserves the session when startup verification fails.
@@ -80,7 +86,7 @@ Session precedence is explicit ID or --session, CLIVM_SESSION, .clivm/current_se
   clock freeze RFC3339 | clock advance DURATION
   share [--mode view-only|interactive --ttl 2h --lan[=IP]] | share --stop
   share --export-repro FILE | share --clear-repro
-  preview [--focus]                   control agent|human|view|resync
+  control agent|human|view|resync
 Run clivm COMMAND --help for command flags.`
 
 type command struct {
@@ -92,6 +98,27 @@ type command struct {
 	json    bool
 	failed  bool
 	stdin   io.Reader
+	input   []byte // what was read from stdin
+	only    string // the session, for one of several
+	fanned  bool
+}
+
+func newCommand(ctx context.Context, name string, args []string, in io.Reader, asJSON bool) *command {
+	c := &command{ctx: ctx, args: args, stdin: in, json: asJSON, flags: flag.NewFlagSet(name, flag.ContinueOnError)}
+	c.flags.SetOutput(io.Discard)
+	c.flags.BoolVar(&c.json, "json", c.json, "print full JSON")
+	switch name {
+	case "doctor", "setup", "init", "skill", "version", "--version", "-v", "upgrade", "update":
+	default:
+		if cfg, err := bootstrap.LoadHostConfig(); err == nil {
+			client.UseLaunchd = cfg.InteractiveDaemon
+		}
+		c.daemon = client.New()
+		if name != "up" && name != "ps" {
+			c.flags.StringVar(&c.session, "session", "", "session ID or name, several separated by commas, or all of this directory")
+		}
+	}
+	return c
 }
 
 func main() {
@@ -103,9 +130,8 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer) int {
-	c := command{ctx: ctx, stdin: in}
-	if len(args) > 0 && args[0] == "--json" {
-		c.json = true
+	asJSON := len(args) > 0 && args[0] == "--json"
+	if asJSON {
 		args = args[1:]
 	}
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
@@ -113,21 +139,7 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		return 0
 	}
 	name := args[0]
-	c.args = args[1:]
-	c.flags = flag.NewFlagSet(name, flag.ContinueOnError)
-	c.flags.SetOutput(io.Discard)
-	c.flags.BoolVar(&c.json, "json", c.json, "print full JSON")
-	switch name {
-	case "doctor", "setup", "init", "skill", "version", "--version", "-v", "upgrade", "update":
-	default:
-		if cfg, err := bootstrap.LoadHostConfig(); err == nil {
-			client.UseLaunchd = cfg.InteractiveDaemon
-		}
-		c.daemon = client.New()
-		if name != "up" && name != "ps" {
-			c.flags.StringVar(&c.session, "session", "", "session ID")
-		}
-	}
+	c := newCommand(ctx, name, args[1:], in, asJSON)
 	result, err := c.execute(name)
 	if errors.Is(err, flag.ErrHelp) {
 		fmt.Fprintln(out, usage)
@@ -135,14 +147,21 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		c.flags.PrintDefaults()
 		return 0
 	}
+	var many *several
+	if errors.As(err, &many) {
+		result, err = c.each(name, many.refs)
+	}
+	if o, ok := result.(outcomes); ok && err == nil {
+		return o.print(c.json, out, stderr)
+	}
+	if !c.json {
+		// JSON callers read expires_at. A line on stderr could break those
+		// who join it with stdout.
+		fmt.Fprint(stderr, c.ending())
+	}
 	if err != nil {
 		if c.json {
-			api := p.APIError{Code: "cli", Message: err.Error()}
-			var remote *client.HTTPError
-			if errors.As(err, &remote) {
-				api = remote.APIError
-			}
-			_ = json.NewEncoder(stderr).Encode(api)
+			_ = json.NewEncoder(stderr).Encode(apiError(err))
 		} else {
 			fmt.Fprintln(stderr, "clivm:", err)
 		}
@@ -159,7 +178,11 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		return 1
 	}
 	fmt.Fprintln(out, text)
-	if c.failed {
+	return exitCode(name, result, c.failed)
+}
+
+func exitCode(name string, result any, failed bool) int {
+	if failed {
 		return 2
 	}
 	switch v := result.(type) {
@@ -216,7 +239,7 @@ func (c *command) operands(pos []string, n int) (string, []string, error) {
 	if len(pos) != n {
 		return "", nil, fmt.Errorf("%s expects %d arguments after optional session (see --help)", c.flags.Name(), n)
 	}
-	id, err := client.ResolveSession(c.session)
+	id, err := c.resolve()
 	return id, pos, err
 }
 
@@ -349,7 +372,7 @@ func (c *command) execute(name string) (any, error) {
 		return c.batch()
 	case "state", "fixture", "clock":
 		return c.nested(name)
-	case "capabilities", "ui", "events", "proc", "deploy", "reset", "share", "preview", "control", "down":
+	case "capabilities", "ui", "events", "proc", "deploy", "reset", "share", "control", "extend", "down":
 	default:
 		return nil, fmt.Errorf("unknown command %q (see clivm --help)", name)
 	}
@@ -357,7 +380,7 @@ func (c *command) execute(name string) (any, error) {
 	var ui p.UIQuery
 	var since uint64
 	var value, mode, app, relay, holder string
-	var focus, stop, clearRepro bool
+	var stop, clearRepro bool
 	var repro string
 	var ttl time.Duration
 	var viewers, lanPort int
@@ -390,8 +413,8 @@ func (c *command) execute(name string) (any, error) {
 		f.BoolVar(&stop, "stop", false, "revoke active share")
 		f.StringVar(&repro, "export-repro", "", "write human actions as a replayable batch")
 		f.BoolVar(&clearRepro, "clear-repro", false, "discard recorded input")
-	case "preview":
-		f.BoolVar(&focus, "focus", false, "request native focus from daemon")
+	case "extend":
+		f.DurationVar(&ttl, "ttl", 0, "keep the session at least this long from now (default the time it was started with)")
 	case "control":
 		f.StringVar(&value, "owner", "", "target owner")
 		f.StringVar(&holder, "holder", "", "control holder")
@@ -452,8 +475,8 @@ func (c *command) execute(name string) (any, error) {
 			if err != nil {
 				return nil, err
 			}
-			r.SavedPath = repro
-			return r, saveEvidence(repro, []byte(r.YAML))
+			r.SavedPath = c.outFile(repro)
+			return r, saveEvidence(r.SavedPath, []byte(r.YAML))
 		}
 		if stop {
 			return d.StopShare(ctx, sid)
@@ -465,20 +488,11 @@ func (c *command) execute(name string) (any, error) {
 			return nil, errors.New("--lan-port requires --lan")
 		}
 		return d.Share(ctx, sid, p.ShareRequest{Mode: p.ShareMode(mode), TTLSeconds: int(ttl / time.Second), MaxViewers: viewers, RelayURL: relay, LAN: string(lan), LANPort: lanPort})
-	case "preview":
-		if focus {
-			return d.PreviewFocus(ctx, sid)
+	case "extend":
+		if ttl != 0 && ttl < time.Second {
+			return nil, errors.New("session ttl must be at least 1s")
 		}
-		sessions, err := d.Sessions(ctx)
-		if err != nil {
-			return nil, err
-		}
-		for _, s := range sessions {
-			if s.Identity.SessionID == sid && s.PreviewURL != "" {
-				return map[string]string{"preview_url": s.PreviewURL}, nil
-			}
-		}
-		return nil, fmt.Errorf("session %s has no preview page. clivm share makes a link to its screen", sid)
+		return d.Extend(ctx, sid, p.ExtendRequest{TTLSeconds: int(ttl / time.Second)})
 	case "control":
 		owners := map[string]p.ControlOwner{"agent": p.OwnerAgentControl, "human": p.OwnerHumanControl, "view": p.OwnerHumanViewOnly, "resync": p.OwnerResyncUI}
 		owner := owners[value]
@@ -496,7 +510,7 @@ func (c *command) execute(name string) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return v, client.ForgetSession(sid)
+		return v, client.ForgetSession(cmp.Or(v.SessionID, sid))
 	}
 	return nil, errors.New("unhandled command")
 }
@@ -550,6 +564,7 @@ func (c *command) up() (any, error) {
 	recipe := f.String("recipe", "", "recipe file (defaults to clivm.yaml if present)")
 	require := f.String("require", "", "required capabilities, comma separated")
 	ttl := f.Duration("ttl", 0, "session lease duration")
+	as := f.String("as", "", "name for the session, to use instead of its ID in this directory. Several names, as in sender,receiver, start that many equal guests at the same time")
 	req.Headless = f.Bool("headless", true, "start in background")
 	f.StringVar(&req.Name, "name", "", "environment name")
 	f.StringVar(&req.Snapshot, "snapshot", "", "start from saved snapshot")
@@ -606,6 +621,11 @@ func (c *command) up() (any, error) {
 		return nil, errors.New("session ttl must be at least 1s")
 	}
 	req.LeaseTTLSeconds = int(*ttl / time.Second)
+	if names := list(*as); len(names) > 1 {
+		return c.upSeveral(req, names)
+	} else if len(names) == 1 {
+		req.SessionName = names[0]
+	}
 	s, err := c.daemon.Up(c.ctx, req)
 	if err != nil {
 		return nil, err

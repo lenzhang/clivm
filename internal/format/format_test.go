@@ -83,7 +83,7 @@ func TestEmptySessionTable(t *testing.T) {
 	s := p.SessionInfo{Identity: p.IdentityTuple{SessionID: "sample"}, Target: p.TargetHarmonyOS, Provider: "torture", Phase: p.PhaseLeased, AppStatus: p.AppStatusNone, WorkspaceDir: "project"}
 	got := SessionTable([]p.SessionInfo{s})
 	lines := strings.Split(got, "\n")
-	if len(lines) != 2 || strings.Join(strings.Fields(lines[0]), " ") != "SESSION TARGET PROVIDER PHASE APP_STATUS APP ARTIFACT WORKSPACE EXPIRES" || strings.Join(strings.Fields(lines[1]), " ") != "sample harmonyos torture LEASED none - - project -" {
+	if len(lines) != 2 || strings.Join(strings.Fields(lines[0]), " ") != "SESSION TARGET PROVIDER PHASE APP_STATUS APP ARTIFACT WORKSPACE EXPIRES NAME" || strings.Join(strings.Fields(lines[1]), " ") != "sample harmonyos torture LEASED none - - project - -" {
 		t.Fatal(got)
 	}
 }

@@ -606,9 +606,6 @@ func TestProviderContract(t *testing.T) {
 	if got := p.LifecycleCapabilities(); got != want {
 		t.Fatal(got)
 	}
-	if !errors.Is(p.FocusNativeWindow(t.Context(), "vm"), errors.ErrUnsupported) {
-		t.Fatal("expected headless provider")
-	}
 }
 
 type cloneRecorder struct {

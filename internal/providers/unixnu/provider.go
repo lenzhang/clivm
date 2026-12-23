@@ -74,7 +74,6 @@ func (*Provider) LifecycleCapabilities() protocol.LifecycleCapabilities {
 		ConcurrentMemoryFork: protocol.CapUnsupported,
 	}
 }
-func (*Provider) FocusNativeWindow(context.Context, string) error { return errors.ErrUnsupported }
 
 // The daemon can construct a separate provider for each session. Keep logical
 // port reservations until Destroy, even between process restarts.

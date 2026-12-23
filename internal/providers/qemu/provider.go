@@ -616,10 +616,6 @@ func (p *WindowsHVFProvider) Reset(ctx context.Context, id string, scope protoco
 	return p.withInstance(id, func(i *instance) error { return i.command(ctx, func(c *QMPClient) error { return c.SystemReset(ctx) }) })
 }
 
-func (*WindowsHVFProvider) FocusNativeWindow(context.Context, string) error {
-	return errors.ErrUnsupported
-}
-
 func (p *WindowsHVFProvider) VerifyRestoreBarrier(ctx context.Context, id string) (r providers.BarrierReport, err error) {
 	err = p.withInstance(id, func(i *instance) (err error) {
 		if p.cfg.Probe == nil {
