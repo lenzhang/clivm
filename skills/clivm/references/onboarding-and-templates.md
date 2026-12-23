@@ -175,7 +175,7 @@ restore after clivmd starts checks the snapshot's SHA-256 digests, about 40
 seconds for a 64 GB disk; later restores reuse them while the files stay
 unchanged.
 
-Windows (`qemu-hvf-win`) and OpenHarmony (`openharmony-qemu`) snapshots also
+Windows (`qemu-hvf-win`), OpenHarmony (`openharmony-qemu`) and `vphone` snapshots also
 hold the memory of the running guest, so a restore continues it. See
 [fast starts and real boots](#fast-starts-and-real-boots). The memory can hold
 secrets that the guest had in use. It stays in the snapshot directory and out
@@ -285,7 +285,8 @@ clivm up --target ios --provider vphone --artifact Demo.ipa --as sender,receiver
 ```
 
 - Start only as many as the test needs. A phone keeps about 3.4 GB of memory
-  (6 GB at most) until `clivm down`, and 4 processors busy while it boots.
+  (6 GB after a fast start or from a snapshot, which is also the most) until
+  `clivm down`, and 4 processors busy while it boots.
 - By default the phones get half of the Mac's memory, and no more processors
   than it has: 4 phones on a Mac with 18 cores and 64 GB. `clivm doctor` shows
   the number, and one more ends with `host_busy`. Half of the processors boot
@@ -296,6 +297,18 @@ clivm up --target ios --provider vphone --artifact Demo.ipa --as sender,receiver
   could be done on it meanwhile. Use that on a Mac that only runs tests, with
   2 processors for each phone, which has all eight ready sooner.
 - The app is open 20 to 28 seconds after `clivm up`, also with two at once.
+  `clivm setup --target ios --fast-start` has them continue a booted phone
+  instead: 5 to 7 seconds, and 9 for two at once on a busy Mac. The setup takes
+  about 2 minutes and 7 GB.
+- Phones that continue from one state, be it the fast start or a snapshot, have
+  their own data, network and random numbers, but the same UDID, and their Secure
+  Enclaves make the same keys in the same order. For tests of keys kept there,
+  passkeys or end-to-end encryption, start them with `--cold`. `start_note`
+  says so when two of them run.
+- `snapshot save` holds the phone for about 13 seconds, and it goes on with its
+  apps. The snapshot takes 6.5 GB, and the app is open 6 to 8 seconds after
+  `clivm up --snapshot NAME`. `--disk-only` leaves the memory out: the phone is
+  shut down and started again for it, and every restore boots.
 - Phones of one snapshot start with the same app data: the same sign-in,
   keychain and `identifierForVendor`. If a server must tell them apart, start
   them without the snapshot and deploy the app to each.
@@ -311,13 +324,14 @@ does:
 | HarmonyOS (`deveco-emu`) | continues the copy that `clivm setup --deveco` prepared | boots | boots |
 | Android | continues with fast start on, else boots | continues, or fails with the reason | boots; refused with `--snapshot` |
 | macOS (`apple-vz`) | boots | continues, with the app still running | boots; refused with `--snapshot` |
-| iOS (Simulator, `vphone`) | boots | boots | boots |
+| iOS (`vphone`) | continues with fast start on, else boots | continues on the Mac that saved it, else boots | boots the template or the snapshot's disk |
+| iOS (Simulator) | boots | boots | boots |
 
 `clivm reset device` reboots a Windows, OpenHarmony or DevEco guest with the
 disk of this session. On macOS it goes back to the template or snapshot, and on
 iOS it erases the simulator with its apps and data. Android refuses it.
 
-`clivm setup --target windows --fast-start` (or `harmonyos`, `android`) boots the template
+`clivm setup --target windows --fast-start` (or `harmonyos`, `android`, `ios` for `vphone`) boots the template
 once, lets it settle, saves that guest as the snapshot `fast-start-...` and has
 plain `clivm up` start from it. It holds no app and no data of a project.
 `--fast-start=false` turns it off and deletes the snapshot. For DevEco, repeat
@@ -332,12 +346,12 @@ and only one can run. An AVD set to Cold Boot ignores saved states: choose
 Quick Boot for it in Android Studio, or set `fastboot.forceColdBoot=no` in its
 `config.ini`.
 
-A saved memory state only fits the QEMU, guest settings, template and system
+A saved memory state only fits the QEMU or vphone-cli, guest settings, template and system
 version of the host it was made with. Otherwise the guest boots, and
 `start_note` gives the reason and the command that makes a new state:
 
 - The template has changed, or the snapshot is gone: repeat the setup.
-- The memory did not fit or failed: usual after an update of QEMU or the host's
+- The memory did not fit or failed: usual after an update of QEMU, vphone-cli or the host's
   system. Repeat the setup, or save the app snapshot again. Until then the
   snapshot boots from its disk, with its app and data.
 - Android: the AVD's settings or system image have changed, or the emulator did
@@ -346,7 +360,9 @@ version of the host it was made with. Otherwise the guest boots, and
   `clivm template prepare` again.
 
 Guests continued from one state start with the same random state and the same
-running processes. Their disks, ports and networks are separate.
+running processes. Their disks, ports and networks are separate. On `vphone`,
+apps started afterwards got different random numbers and UUIDs in tests, but
+the same keys from the Secure Enclave.
 
 ## Incremental loop
 

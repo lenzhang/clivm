@@ -160,7 +160,8 @@ type SessionInfo struct {
 	Name     string    `json:"name,omitempty"`
 	Snapshot string    `json:"snapshot,omitempty"`
 	Start    StartMode `json:"start,omitempty"`
-	// StartNote tells why a guest that was to continue booted instead.
+	// StartNote tells why a guest that was to continue booted instead, or
+	// what to know about one that did continue.
 	StartNote      string           `json:"start_note,omitempty"`
 	Identity       IdentityTuple    `json:"identity"`
 	Target         TargetOS         `json:"target"`

@@ -2,6 +2,7 @@ package vphone
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -152,13 +153,15 @@ func TestRealPhone(t *testing.T) {
 	})
 	took(t, "tap", func() error { tap(t, a, "btn_inc1"); return nil })
 	enter(t, a, "买牛奶 é🙂")
-	art := providers.SnapshotArtifact{}
 	dir := t.TempDir()
-	took(t, "snapshot", func() (err error) {
-		art, err = r.SaveSnapshot(ctx, "one", dir, providers.SnapshotSaveOptions{})
-		return
+	took(t, "snapshot", func() error {
+		art, err := r.SaveSnapshot(ctx, "one", dir, providers.SnapshotSaveOptions{})
+		if err == nil && art.Metadata["memory"] != "saved" {
+			r.ReleaseSnapshot(art.Metadata[SnapshotKey])
+			err = errors.New("the memory was not saved")
+		}
+		return err
 	})
-	defer r.ReleaseSnapshot(art.Metadata[SnapshotKey])
 	if !a.AppRunning(ctx) {
 		t.Error("the app does not run after the snapshot")
 	}

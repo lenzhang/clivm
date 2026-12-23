@@ -32,6 +32,9 @@ func TestMain(m *testing.M) {
 }
 
 func fakeCLI(args []string) error {
+	if args[0] == "boot" {
+		return fakeLoad(filepath.Dir(args[2]), args[5])
+	}
 	library := args[slices.Index(args, "--library-root")+1]
 	dir := func(name string) string { return filepath.Join(library, name) }
 	f, err := os.OpenFile(filepath.Join(library, "calls"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
@@ -79,37 +82,84 @@ func fakeCLI(args []string) error {
 		if _, err := os.Stat(dir("broken")); err == nil {
 			return errors.New("panic(cpu 0 caller 0x1): no such luck")
 		}
-		ln, err := net.Listen("unix", filepath.Join(dir(args[2]), "vphone.sock"))
+		return fakeGuest(dir(args[2]), 0)
+	}
+	return errors.New("unknown command")
+}
+
+// fakeLoad continues from a saved state, with the clock of back then.
+func fakeLoad(dir, state string) error {
+	if _, err := os.Stat(filepath.Join(state, "ram.base")); err != nil {
+		return fmt.Errorf("snapshot preflight failed: %w", err)
+	}
+	disk, err := os.ReadFile(filepath.Join(state, "disk.img"))
+	if err == nil {
+		err = os.WriteFile(filepath.Join(dir, "Disk.img"), disk, 0600)
+	}
+	if err != nil {
+		return err
+	}
+	return fakeGuest(dir, time.Hour)
+}
+
+func fakeGuest(dir string, late time.Duration) error {
+	ln, err := net.Listen("unix", filepath.Join(dir, "vphone.sock"))
+	if err != nil {
+		return err
+	}
+	for first := late == 0; ; {
+		conn, err := ln.Accept()
 		if err != nil {
 			return err
 		}
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
+		var msg struct{ T, Method, Path string }
+		line, _ := bufio.NewReader(conn).ReadBytes('\n')
+		json.Unmarshal(line, &msg)
+		result := "{}"
+		switch msg.Method {
+		case "device.screen":
+			result = `{"width":393,"height":852,"scale":3}`
+		case "apps.info":
+			result = `{"executable":"/App.app/App"}`
+		case "processes.list":
+			result = `{"processes":[{"pid":42,"bundle_id":"com.example.app"}]}`
+		case "apps.launch":
+			result = `{"pid":42}`
+		case "apps.terminate":
+			if err := os.WriteFile(filepath.Join(dir, "ended"), nil, 0600); err != nil {
 				return err
 			}
-			var msg struct{ T, Method string }
-			line, _ := bufio.NewReader(conn).ReadBytes('\n')
-			json.Unmarshal(line, &msg)
-			result := "{}"
-			switch msg.Method {
-			case "device.screen":
-				result = `{"width":393,"height":852,"scale":3}`
-			case "apps.info":
-				result = `{"running":true}`
-			case "apps.launch":
-				result = `{"pid":42}`
-			}
-			fmt.Fprintf(conn, "{\"ok\":true,\"result\":%s}\n", result)
-			if msg.T == "stop" {
-				ln.Close()
-				conn.Close()
-				return nil
-			}
-			conn.Close()
+		case "time.clock":
+			result = fmt.Sprintf(`{"time":%f}`, float64(time.Now().Add(-late).UnixMilli())/1000)
+			late = 0
 		}
+		if msg.T == "snapshot.save" {
+			err := os.Mkdir(msg.Path, 0700)
+			for from, to := range map[string]string{"Disk.img": "disk.img", "": "ram.base", "SEPStorage": "sep_storage.base", "nvram.bin": "nvram.base"} {
+				data, _ := os.ReadFile(filepath.Join(dir, from))
+				err = errors.Join(err, os.WriteFile(filepath.Join(msg.Path, to), data, 0600))
+			}
+			if err != nil {
+				fmt.Fprintf(conn, "{\"ok\":false,\"error\":%q}\n", err)
+				conn.Close()
+				continue
+			}
+		}
+		if msg.Method == "time.clock" && first {
+			// The time service starts late.
+			first = false
+			fmt.Fprintln(conn, `{"ok":false,"error":"timed did not answer within 3 seconds"}`)
+			conn.Close()
+			continue
+		}
+		fmt.Fprintf(conn, "{\"ok\":true,\"result\":%s}\n", result)
+		if msg.T == "stop" {
+			ln.Close()
+			conn.Close()
+			return nil
+		}
+		conn.Close()
 	}
-	return errors.New("unknown command")
 }
 
 func fake(t *testing.T, cfg Config) *Provider {
@@ -237,7 +287,8 @@ func TestPhonesAtOnce(t *testing.T) {
 	}
 }
 
-func TestSnapshot(t *testing.T) {
+// Without its memory, a snapshot is a copy of the machine.
+func TestDiskSnapshot(t *testing.T) {
 	t.Parallel()
 	r := fake(t, Config{Max: 2})
 	ctx := t.Context()
@@ -249,7 +300,7 @@ func TestSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	art, err := r.SaveSnapshot(ctx, "a", dir, providers.SnapshotSaveOptions{})
+	art, err := r.SaveSnapshot(ctx, "a", dir, providers.SnapshotSaveOptions{DiskOnly: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,6 +335,106 @@ func TestSnapshot(t *testing.T) {
 	}
 	if _, err := r.Create(ctx, spec); err == nil || !strings.Contains(err.Error(), "gone") {
 		t.Error("started from a snapshot that is gone:", err)
+	}
+}
+
+// A phone that runs is saved as it runs. Later ones continue from there, or
+// boot from the disk it had.
+func TestSavedState(t *testing.T) {
+	t.Parallel()
+	r := fake(t, Config{Max: 9})
+	ctx := t.Context()
+	var ids []string
+	defer func() {
+		var wg sync.WaitGroup
+		for _, id := range ids {
+			wg.Go(func() {
+				if err := r.Destroy(context.Background(), id); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+	}()
+	start := func(id, dir string, cold bool) (providers.BarrierReport, *phone) {
+		t.Helper()
+		_, err := r.Create(ctx, providers.InstanceSpec{InstanceID: id, CheckpointPath: dir, Cold: cold, Recipe: p.EnvironmentRecipe{AppID: "com.example.app"}})
+		if err == nil {
+			err = r.Start(ctx, id)
+		}
+		if err != nil {
+			t.Fatal(id, err)
+		}
+		ids = append(ids, id)
+		b, _ := r.VerifyRestoreBarrier(ctx, id) // there is no picture
+		if b.ClockSkewMS < -maxSkew || b.ClockSkewMS > maxSkew {
+			t.Error(id, "is ready with its clock off by", b.ClockSkewMS)
+		}
+		i, err := r.phone(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b, i
+	}
+	b, saved := start("saved", "", false)
+	if b.Continued || b.StartNote != "" {
+		t.Error(b)
+	}
+	if err := os.WriteFile(filepath.Join(saved.dir(), "Disk.img"), []byte("data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	art, err := r.SaveSnapshot(ctx, "saved", dir, providers.SnapshotSaveOptions{})
+	if err != nil || art.Metadata["memory"] != "saved" || art.Metadata[SnapshotKey] != "" || art.Portable {
+		t.Fatal(art, err)
+	}
+	if calls(t, r, "vm launch") != 1 || calls(t, r, "vm stop") != 0 {
+		t.Error("the phone was started again")
+	}
+	if err := r.SnapshotFits(dir); err != nil {
+		t.Error(err)
+	}
+	check := func(id string, cold, continued bool, note string) {
+		t.Helper()
+		b, i := start(id, dir, cold)
+		if b.Continued != continued || (note == "") != (b.StartNote == "") || !strings.Contains(b.StartNote, note) {
+			t.Errorf("%s: %+v", id, b)
+		}
+		if data, err := os.ReadFile(filepath.Join(i.dir(), "Disk.img")); err != nil || string(data) != "data" {
+			t.Errorf("%s has another disk: %q %v", id, data, err)
+		}
+		// The app that ran in the state starts anew.
+		if _, err := os.Stat(filepath.Join(i.dir(), "ended")); b.KeepApp != continued || (err == nil) != continued {
+			t.Errorf("%s: %+v, ended the app: %v", id, b, err)
+		}
+	}
+	check("first", false, true, "")
+	check("twin", false, true, "same keys")
+
+	r.MemoryMiB *= 2
+	if r.SnapshotFits(dir) == nil {
+		t.Error("the state fits a larger phone")
+	}
+	check("larger", false, false, "6144 MiB")
+	r.MemoryMiB /= 2
+
+	if err := os.Remove(filepath.Join(dir, stateDir, "ram.base")); err != nil {
+		t.Fatal(err)
+	}
+	check("broken", false, false, "could not load")
+
+	r.Template = "fedcba"
+	if err := r.SnapshotFits(dir); err == nil || !strings.Contains(err.Error(), "set up again") {
+		t.Error(err)
+	}
+	// An app snapshot goes on with the template it was made with.
+	check("cold", true, false, "")
+	r.Template = "abcdef012345"
+	if err := os.Chtimes(r.Binary, time.Time{}, time.Unix(1, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SnapshotFits(dir); err == nil || !strings.Contains(err.Error(), "vphone-cli has changed") {
+		t.Error(err)
 	}
 }
 

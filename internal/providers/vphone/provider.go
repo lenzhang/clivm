@@ -8,9 +8,9 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -96,7 +96,9 @@ func (r *Provider) library() string { return filepath.Join(r.Dir, "machines") }
 
 // base names the machine that sessions are copies of. It comes from the
 // template of that ID, has been started once and never runs again.
-func (r *Provider) base() string { return "clivm-base-" + r.Template }
+func (r *Provider) base() string { return baseOf(r.Template) }
+
+func baseOf(template string) string { return "clivm-base-" + template }
 
 var errUnsupported = errors.New("virtual iPhones require a Mac with an M2 or newer")
 
@@ -217,18 +219,26 @@ func (r *Provider) Create(ctx context.Context, s providers.InstanceSpec) (*provi
 			return nil, err
 		}
 	}
-	source := r.base()
+	i := &phone{r: r, name: newName()}
+	source, disk := r.base(), ""
 	if s.CheckpointPath != "" {
 		saved, err := readSnapshot(s.CheckpointPath)
 		if err != nil {
 			return nil, err
 		}
-		if _, err := os.Stat(filepath.Join(r.library(), saved, "Disk.img")); err != nil {
+		source = saved.Machine
+		if saved.State != nil {
+			source, disk = baseOf(saved.State.Template), filepath.Join(s.CheckpointPath, stateDir)
+			if err := saved.State.fits(r); err == nil && !s.Cold {
+				i.state, i.from, disk = disk, s.CheckpointPath, ""
+			} else if !s.Cold {
+				i.note = fmt.Sprintf("the memory in the snapshot was not used: %v. The phone booted from the snapshot's disk", err)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(r.library(), source, "Disk.img")); err != nil {
 			return nil, fmt.Errorf("the phone of this snapshot is gone: %w", err)
 		}
-		source = saved
 	}
-	i := &phone{r: r, name: newName()}
 	r.mu.Lock()
 	if r.phones[s.InstanceID] != nil {
 		r.mu.Unlock()
@@ -248,6 +258,9 @@ func (r *Provider) Create(ctx context.Context, s providers.InstanceSpec) (*provi
 	err := r.run(ctx, "vm", "clone", source, i.name, "--new-identity")
 	if err == nil {
 		err = r.run(ctx, "vm", "config", i.name, "--unlock-at-startup", "on", "--cpu", strconv.Itoa(r.CPUs), "--memory", strconv.Itoa(r.MemoryMiB))
+	}
+	if err == nil && disk != "" {
+		err = i.takeDisk(ctx, disk)
 	}
 	if err != nil {
 		err = errors.Join(err, i.remove(context.WithoutCancel(ctx)))
@@ -286,19 +299,37 @@ func (r *Provider) Start(ctx context.Context, id string) error {
 }
 
 // VerifyRestoreBarrier waits for the guest. Boot has already waited for its
-// daemon, which vphone keeps on the Mac's clock.
+// daemon, which sets the clock.
 func (r *Provider) VerifyRestoreBarrier(ctx context.Context, id string) (providers.BarrierReport, error) {
 	var b providers.BarrierReport
 	i, err := r.phone(id)
 	if err != nil {
 		return b, err
 	}
+	if i.continued {
+		// Before anything else depends on it. A phone that boots cannot tell
+		// the time this early.
+		if _, err = i.clock(ctx); err != nil {
+			return b, i.explain(err)
+		}
+	}
 	if err = i.device.Ready(ctx); err != nil {
 		return b, i.explain(err)
 	}
-	b.ChannelOK, b.NetworkResetOK = true, true
-	if b.ClockSkewMS, err = i.device.ClockSkew(ctx); err != nil {
+	if b.ClockSkewMS, err = i.clock(ctx); err != nil {
 		return b, i.explain(err)
+	}
+	b.ChannelOK, b.NetworkResetOK = true, true
+	b.Continued, b.KeepApp, b.StartNote = i.continued, i.continued, i.note
+	i.continued, i.note = false, ""
+	if b.Continued && i.device.App() != "" && i.device.AppRunning(ctx) {
+		// The app starts anew from its saved data, as after a boot.
+		if err = i.device.StopApp(ctx, i.device.App()); err != nil {
+			return b, i.explain(err)
+		}
+	}
+	if b.Continued && r.twins(i) {
+		b.StartNote = "another phone continued from the same saved state. They have the same UDID, and their Secure Enclaves make the same keys. Start them with --cold if that matters"
 	}
 	_, err = i.device.CaptureFrame(ctx, 0)
 	b.GraphicsCanaryOK = err == nil
@@ -361,9 +392,10 @@ func (r *Provider) Destroy(ctx context.Context, id string) error {
 	return nil
 }
 
-// A snapshot is a machine that never runs, in the same library, because only
-// there can vphone-cli copy it and only there does it share its disk with the
-// template. The snapshot's own folder names it.
+// A snapshot of a running phone has its state in the snapshot's own folder. One
+// without its memory is a machine that never runs, in the same library, because
+// only there can vphone-cli copy it and only there does it share its disk with
+// the template.
 const (
 	snapshotFile   = "vphone_snapshot.json"
 	snapshotPrefix = "clivm-snap-"
@@ -371,44 +403,47 @@ const (
 
 var snapshotName = regexp.MustCompile(`^` + snapshotPrefix + `[a-z2-7]{12}$`)
 
+// savedPhone has one of the two.
 type savedPhone struct {
-	Machine string `json:"machine"`
+	Machine string      `json:"machine,omitempty"`
+	State   *savedState `json:"state,omitempty"`
 }
 
-func readSnapshot(dir string) (string, error) {
-	data, err := os.ReadFile(filepath.Join(dir, snapshotFile))
-	if err != nil {
-		return "", err
-	}
-	var saved savedPhone
-	if err = json.Unmarshal(data, &saved); err != nil {
-		return "", err
-	}
-	if !snapshotName.MatchString(saved.Machine) {
-		return "", fmt.Errorf("invalid machine %q in the snapshot", saved.Machine)
-	}
-	return saved.Machine, nil
-}
-
-// SaveSnapshot shuts the phone down, copies it and boots it again, as its
-// disk and the state of its secure enclave must stop at the same moment.
-func (r *Provider) SaveSnapshot(ctx context.Context, id, dir string, _ providers.SnapshotSaveOptions) (out providers.SnapshotArtifact, err error) {
+func (r *Provider) SaveSnapshot(ctx context.Context, id, dir string, opts providers.SnapshotSaveOptions) (out providers.SnapshotArtifact, err error) {
 	i, err := r.phone(id)
 	if err != nil {
 		return out, err
 	}
-	name := snapshotPrefix + strings.ToLower(rand.Text()[:12])
-	data, err := json.Marshal(savedPhone{Machine: name})
+	out = providers.SnapshotArtifact{Provider: Name, Target: p.TargetIOS}
+	if !opts.DiskOnly {
+		if err = r.saveState(ctx, i, dir); err == nil {
+			out.Metadata = map[string]string{"memory": "saved"}
+			return out, nil
+		}
+		if ctx.Err() != nil {
+			return out, i.explain(err)
+		}
+		log.Printf("Saving a snapshot without the virtual iPhone's memory: %v", err)
+	}
+	name, err := r.saveDisk(ctx, i, dir)
 	if err != nil {
-		return out, err
+		return providers.SnapshotArtifact{}, err
 	}
+	out.Metadata = map[string]string{SnapshotKey: name}
+	return out, nil
+}
+
+// saveDisk shuts the phone down, copies it and boots it again, as its disk and
+// the state of its secure enclave must stop at the same moment.
+func (r *Provider) saveDisk(ctx context.Context, i *phone, dir string) (string, error) {
+	name := snapshotPrefix + strings.ToLower(rand.Text()[:12])
 	running := i.device.AppRunning(ctx)
-	if err = i.shutdown(ctx); err != nil {
-		return out, err
+	if err := i.shutdown(ctx); err != nil {
+		return "", err
 	}
-	err = r.run(ctx, "vm", "clone", i.name, name, "--new-identity")
+	err := r.run(ctx, "vm", "clone", i.name, name, "--new-identity")
 	if err == nil {
-		err = os.WriteFile(filepath.Join(dir, snapshotFile), data, 0600)
+		err = writeSnapshot(dir, savedPhone{Machine: name})
 	}
 	// The session goes on as it was, except that the app starts anew.
 	resume := context.WithoutCancel(ctx)
@@ -420,9 +455,9 @@ func (r *Provider) SaveSnapshot(ctx context.Context, id, dir string, _ providers
 		_, e = i.device.LaunchApp(resume, i.device.App())
 	}
 	if err = errors.Join(err, e); err != nil {
-		return out, errors.Join(err, (&phone{r: r, name: name}).remove(resume))
+		return "", errors.Join(err, (&phone{r: r, name: name}).remove(resume))
 	}
-	return providers.SnapshotArtifact{Provider: Name, Target: p.TargetIOS, Metadata: map[string]string{SnapshotKey: name}}, nil
+	return name, nil
 }
 
 // SnapshotKey is the metadata of a snapshot that names its machine.

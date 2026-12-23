@@ -84,7 +84,8 @@
 - **并发上限**：手机最多占用一半内存（每台按 6 GB 计），虚拟核总数不超过宿主机核数，18 核 64 GB 的 Mac 上是 4 台，超出时返回 `host_busy`。开机时 4 个虚拟核全部占满，所以同时开机的手机最多用一半核心，其余排队。实测 8 台能同时运行，但期间这台 Mac 做不了别的事，所以默认不放到这么多，专用测试机可以用 `CLIVM_VPHONE_MAX` 放开。
 - **归属与清理**：虚拟机以守护进程的进程号命名。守护进程意外退出后，下一个守护进程第一次启动手机时会清除它留下的虚拟机。
 - **接口**：全部通过虚拟机目录中的 Unix socket，每个请求一条连接，互不等待。触控使用 0–1 的归一化坐标，一步不到 1 ms；使用点坐标时客户机每次都要查询屏幕，一步要 57 ms。
-- **快照**：先关机再克隆，因为磁盘必须和安全隔区的状态停在同一时刻。快照对应的虚拟机留在同一个库里，最后一个引用它的快照删除时一并删除。
+- **快照**：用 vphone-cli 的 `snapshot.save` 保存运行中的手机：内存、磁盘、安全隔区和 NVRAM 停在同一时刻，手机停顿约 13 秒后继续运行。这些文件放在快照的 `memory/` 目录，磁盘与原机共享未修改的块。恢复时先克隆底板，再以 `boot --snapshot-load` 载入，约 2 秒后可以操作；守护进程等客户机校准时钟后才交付会话。状态只适用于相同的 macOS 版本、处理器、vphone-cli、虚拟核数和内存，`vphone_snapshot.json` 记录这些条件；不匹配或无法载入时，手机改用快照里的磁盘开机。`--disk-only`、快照目录与虚拟机库不在同一个卷、或空间不足时，沿用旧方式：关机后克隆，快照对应的虚拟机留在库里，最后一个引用它的快照删除时一并删除。
+- **同一状态的多台手机**：每台有自己的磁盘和网络。实测恢复后启动的应用得到的 UUID、随机数和 `identifierForVendor` 各不相同，但安全隔区的随机数状态也随快照保存，这些手机会依次生成相同的安全隔区密钥，UDID 也相同；vphone-cli 目前没有提供更换它们的接口。两台同时运行时 `start_note` 会提示，`--cold` 可以避免。载入会占满 6 GB 内存，完整开机约 3.4 GB。
 - **局限**：安装时会重新签名，签名、描述文件和权限有误也能装上；没有 App Store、Apple 推送、相机和 Face ID。`clivm capabilities` 会列出这些缺口。
 
 ### 3.2 Phase 2 扩展宿主机：Linux 与 Windows 开发机本地五端矩阵
@@ -184,9 +185,9 @@ clivm snapshot inspect app-v1.2
 ```
 
 - **恢复与隔离**。运行 `clivm up --snapshot app-v1.2`，或在项目配置 `clivm.yaml` 中设置 `snapshot: app-v1.2` 后运行 `clivm up`。存储层为每个会话创建独立的写时复制（CoW）克隆或 `qcow2` 增量盘。并行会话共享只读快照，写入仅对当前会话可见。macOS 例外：macOS 快照保存的是运行中的虚拟机，恢复时会带回它的机器标识，同一时间只能运行一份。因此同一快照（包括它的克隆）已在运行时，再次 `clivm up --snapshot` 会立即返回 `host_busy`。
-- **内存快照**。Windows（`qemu-hvf-win`）和 OpenHarmony（`openharmony-qemu`）的快照同时保存客户机的内存和设备状态，恢复时客户机接着运行，不再开机，恢复屏障随后校正时钟、重置网络，并重新启动应用。状态只适用于相同的 QEMU 版本、启动参数、固件和宿主机系统；不匹配、无法载入或未通过恢复屏障时，客户机改从快照的磁盘开机。`clivm snapshot save --disk-only` 只保存磁盘。
-- **快速启动**。`clivm setup --target windows|harmonyos|android --fast-start` 把模板启动一次并存成快照，之后不指定快照的 `clivm up` 都从它开始。守护进程核对模板文件的大小和修改时间，模板变化后照常开机。Android 没有模板目录，由 provider 的 `SnapshotFits` 核对 AVD 设置和系统镜像；恢复时沿用保存时的显卡模式（见快照的 `hardware.ini`），并用客户机内核的 `boot_id` 确认确实接着运行。从快速启动开始的 Android 会话以 `-read-only` 运行，不写入 AVD，可以并行。`clivm up --cold` 跳过该快照。
-- **启动方式**。`SessionInfo.start` 为 `continued`（从保存的内存接着运行）或 `booted`（真正开机），由恢复屏障的 `BarrierReport.Continued` 得出，只有 `reset device` 会改变它。本应接着运行却开了机时，`start_note` 说明原因。`UpRequest.cold` 经 `InstanceSpec.Cold` 传给 provider：QEMU 和 DevEco 忽略保存的内存，从磁盘开机；macOS 和 Android 的快照只能接着运行，因此拒绝该选项。
+- **内存快照**。Windows（`qemu-hvf-win`）、OpenHarmony（`openharmony-qemu`）和虚拟 iPhone（`vphone`，见 3.1 节）的快照同时保存客户机的内存和设备状态，恢复时客户机接着运行，不再开机，恢复屏障随后校正时钟、重置网络，并重新启动应用。状态只适用于相同的 QEMU 版本、启动参数、固件和宿主机系统；不匹配、无法载入或未通过恢复屏障时，客户机改从快照的磁盘开机。`clivm snapshot save --disk-only` 只保存磁盘。
+- **快速启动**。`clivm setup --target windows|harmonyos|android|ios --fast-start` 把模板启动一次并存成快照，之后不指定快照的 `clivm up` 都从它开始。守护进程核对模板文件的大小和修改时间，模板变化后照常开机。Android 没有模板目录，由 provider 的 `SnapshotFits` 核对 AVD 设置和系统镜像；恢复时沿用保存时的显卡模式（见快照的 `hardware.ini`），并用客户机内核的 `boot_id` 确认确实接着运行。iOS 的快速启动只用于 `vphone`，同样由 `SnapshotFits` 核对。从快速启动开始的 Android 会话以 `-read-only` 运行，不写入 AVD，可以并行。`clivm up --cold` 跳过该快照。
+- **启动方式**。`SessionInfo.start` 为 `continued`（从保存的内存接着运行）或 `booted`（真正开机），由恢复屏障的 `BarrierReport.Continued` 得出，只有 `reset device` 会改变它。本应接着运行却开了机时，`start_note` 说明原因；接着运行的客户机有需要注意的地方时也写在这里。`UpRequest.cold` 经 `InstanceSpec.Cold` 传给 provider：QEMU 和 DevEco 忽略保存的内存，从磁盘开机；macOS 和 Android 的快照只能接着运行，因此拒绝该选项。
 - **应用版本**。省略 `--artifact` 时直接启动预装应用。执行 `clivm up --snapshot app-v1.2 --artifact build/new.hap` 时，先恢复快照，再在该会话中升级应用。两种启动方式都要经过恢复屏障。
 - **本地克隆**。`clivm snapshot clone app-v1.2 app-v1.2-experiment` 创建独立命名的快照副本。CoW 共享未修改的磁盘块，实现零拷贝克隆。
 - **归档迁移**。用 `clivm snapshot export app-v1.2 ./app-v1.2.tar.gz` 导出可迁移的归档。复制到其他目录、NAS 或同事的电脑后，在目标端执行 `clivm snapshot import ./app-v1.2.tar.gz --name app-v1.2`，导入时校验 SHA-256。Android 快照例外：模拟器把磁盘状态存在 AVD 的 qcow2 里，CLIVM 的目录只有内存，因此拒绝导出；以 `-read-only` 运行的会话（从快照或快速启动开始）也不能再存快照，需用 `clivm up --cold` 开始。

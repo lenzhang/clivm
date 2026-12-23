@@ -66,7 +66,7 @@ of apksim, and go on with the emulator. Do not install apksim yourself unless
 the user asks. See [apksim](references/onboarding-and-templates.md#apksim).
 
 vphone (experimental) is the real iOS in a virtual machine. Every session is a
-new phone with its own UDID, network and data, so equal phones can run side by
+new phone with its own network and data, so equal phones can run side by
 side: start one `clivm up` for each, and address each by its session ID. It
 installs a build without checking its signature, profile or entitlements, and
 has no App Store, push from Apple's servers, camera or Face ID. Say so in your
@@ -107,15 +107,16 @@ Read `start` in the output of `up` or `ps --json` before you draw conclusions:
 - `continued`: the guest goes on from a saved memory state, on its own copy of
   the disk. It booted before that was saved, so boot-time programs have
   already run, uptime is not the session's age, and the clock has just been
-  set forward. On Windows, OpenHarmony and DevEco the app starts anew from
-  its saved data. This session is no evidence about booting.
+  set forward. On Windows, OpenHarmony, DevEco and vphone the app starts anew
+  from its saved data. This session is no evidence about booting.
 - `booted`: a real boot for this session.
-- `start_note` says why a guest booted although a faster start is set up. The
+- `start_note` on a `booted` guest says why it did not start faster. The
   session is as good as any other. Go on with the task, do not retry, and
-  pass the command it names on to the user.
+  pass the command it names on to the user. On a `continued` guest it says
+  what to watch out for: decide whether that matters to your test.
 
 Continued guests need about 3 seconds (Windows, OpenHarmony) or 4 to 8 (Android,
-DevEco). A
+DevEco, vphone). A
 boot takes 10 to 30 seconds, and minutes on a busy host, so allow `clivm up`
 at least 5 minutes before you call it stuck. If boots time out, look for the
 low priority warning of `clivm doctor` and tell the user about its fix.
@@ -123,12 +124,16 @@ low priority warning of `clivm doctor` and tell the user about its fix.
 If a failure in a continued guest may come from the guest rather than the app,
 such as a wrong time, a dead service or a lost connection, repeat it once with
 `--cold` and report both results. Use `--cold` too when several sessions must
-not share random state, as in tests of generated keys or IDs.
+not share random state, as in tests of generated keys or IDs. That holds above
+all for vphone: phones continued from one state have the same UDID, and their
+Secure Enclaves make the same keys, so two of them look like one device to a
+server or a peer that knows it by such a key. UUIDs and other random numbers
+differ.
 
-`clivm doctor --target windows` (or `harmonyos`, `android`) shows whether `fast start` is
+`clivm doctor --target windows` (or `harmonyos`, `android`, `ios`) shows whether `fast start` is
 on. If it is off or not usable and the task needs many starts, suggest
 `clivm setup --target windows --fast-start`. It boots a guest once, takes about
-2 minutes and 3 GB, and changes the default for every project on the host, so
+2 minutes and 3 GB (7 GB for `ios`, where it serves `--provider vphone`), and changes the default for every project on the host, so
 ask the user first. See [starts in detail](references/onboarding-and-templates.md#fast-starts-and-real-boots).
 
 ## Check startup before sending input

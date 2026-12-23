@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,10 +22,18 @@ type phone struct {
 	r      *Provider
 	name   string
 	device *apple.Phone
+	// from is the snapshot whose saved state the phone continued. The
+	// provider's mu guards it.
+	from string
 
 	// ops makes boots, stops and the end follow one another.
 	ops     sync.Mutex
 	removed bool
+	// state is the saved state that the next start continues from. continued
+	// tells that it did, and note why not, until the barrier has passed.
+	state     string
+	continued bool
+	note      string
 
 	mu   sync.Mutex
 	proc *process
@@ -33,7 +42,7 @@ type phone struct {
 func (i *phone) dir() string    { return filepath.Join(i.r.library(), i.name) }
 func (i *phone) socket() string { return filepath.Join(i.dir(), "vphone.sock") }
 
-// process is a running "vphone-cli vm launch", which ends with its machine.
+// process is a running vphone-cli, which ends with its machine.
 type process struct {
 	cmd  *exec.Cmd
 	out  tail
@@ -46,7 +55,8 @@ func (i *phone) current() *process {
 	return i.proc
 }
 
-// boot starts the machine and waits for the daemon in its guest.
+// boot starts the machine, or has it continue from its saved state, and waits
+// for the daemon in its guest.
 func (i *phone) boot(ctx context.Context) error {
 	i.ops.Lock()
 	defer i.ops.Unlock()
@@ -59,9 +69,33 @@ func (i *phone) boot(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	ctx, cancel := context.WithTimeout(ctx, i.r.BootTimeout)
+	if state := i.state; state != "" {
+		i.state = "" // later starts boot from the phone's own disk
+		err := i.launch(ctx, loadTimeout, "boot", "--config", filepath.Join(i.dir(), "config.plist"), "--headless", "--snapshot-load", state)
+		if err == nil {
+			i.continued = true
+			return nil
+		}
+		if ctx.Err() != nil {
+			return err
+		}
+		log.Printf("Booting a virtual iPhone from the disk of its snapshot: %v", err)
+		i.r.mu.Lock()
+		i.from = ""
+		i.r.mu.Unlock()
+		i.note = "vphone-cli could not load the memory in the snapshot, so the phone booted from the snapshot's disk. The log of clivmd has more"
+		if err = i.takeDisk(ctx, state); err != nil {
+			return err
+		}
+	}
+	return i.launch(ctx, i.r.BootTimeout, "vm", "launch", i.name, "--headless")
+}
+
+// launch runs the vphone-cli command that starts the machine. Hold ops.
+func (i *phone) launch(ctx context.Context, timeout time.Duration, args ...string) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	proc := &process{cmd: i.r.command(context.Background(), "vm", "launch", i.name, "--headless"), done: make(chan struct{})}
+	proc := &process{cmd: i.r.command(context.Background(), args...), done: make(chan struct{})}
 	proc.cmd.Stdout, proc.cmd.Stderr = &proc.out, &proc.out
 	ownGroup(proc.cmd)
 	if err := proc.cmd.Start(); err != nil {
