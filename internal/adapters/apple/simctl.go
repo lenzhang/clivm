@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image/png"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -389,8 +390,35 @@ func (s *Simulator) CaptureFrame(ctx context.Context, epoch uint64) (*p.FramePac
 	return &p.FramePacket{Epoch: epoch, SessionID: s.SessionID, FrameID: s.frames.Add(1), Format: "png", Width: cfg.Width, Height: cfg.Height, Scale: scale, Data: data, Captured: time.Now()}, nil
 }
 
-func (*Simulator) QuerySQLiteReadOnly(context.Context, string, string, string) ([]map[string]any, error) {
-	return nil, errors.ErrUnsupported
+// QuerySQLiteReadOnly reads the live database: the Simulator's files are files
+// of this Mac, and SQLite's locks hold between the app and the query.
+func (s *Simulator) QuerySQLiteReadOnly(ctx context.Context, root, db, sql string) ([]map[string]any, error) {
+	sql = strings.TrimSuffix(strings.TrimSpace(sql), ";")
+	if root != "" && root != "@sandbox" || strings.Contains(sql, ";") ||
+		!strings.HasPrefix(strings.ToLower(sql), "select ") && !strings.HasPrefix(strings.ToLower(sql), "with ") {
+		return nil, errors.New("expected @sandbox database and one SELECT")
+	}
+	roots, err := s.StateRoots(ctx, s.AppID)
+	if err != nil {
+		return nil, err
+	}
+	dir := roots[0].RealPath
+	if !filepath.IsAbs(dir) {
+		return nil, errors.New("invalid simulator data container")
+	}
+	// The app may have put a link there.
+	folder, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer folder.Close()
+	if st, err := folder.Stat(db); err != nil {
+		return nil, err
+	} else if !st.Mode().IsRegular() {
+		return nil, errors.New("expected a database file")
+	}
+	uri := (&url.URL{Scheme: "file", Path: filepath.Join(dir, filepath.FromSlash(db)), RawQuery: "mode=ro"}).String()
+	return adapters.QuerySQLite(ctx, uri, sql)
 }
 
 func (s *Simulator) DrainOSEvents(ctx context.Context, epoch, since uint64) ([]p.ObservedEvent, uint64, error) {
