@@ -27,6 +27,7 @@ CLIVM lets your coding agent verify a fresh app build locally on **macOS, Window
 | Android (emulator) | **5 s** | 20 s | 45–59 fps, 1.5–2.7 Mbit/s |
 | Android ([apksim](skills/clivm/references/onboarding-and-templates.md#apksim), experimental) | **2.5 s**, no guest to boot | – | – |
 | iOS Simulator (with [baguette](https://github.com/tddworks/baguette)) | – | 15 s | 57–59 fps, 2.4–2.8 Mbit/s |
+| iOS in a virtual machine, for device builds ([vphone](skills/clivm/references/onboarding-and-templates.md#vphone), experimental) | – | 25 s | 42 fps, 2.4 Mbit/s |
 | macOS (no app) | **8 s** from a snapshot | 18 s | – |
 
 Measured on 2026-12-23 with a Mac with M5 Pro and 64 GB, macOS 27.2, while other work ran on it. Times are typical values of repeated runs, from `clivm up` until the app has run for 1 second. A busy host takes longer. Fast start is set up once for each target, see [snapshots and fast start](#pre-installed-app-snapshots-and-zero-copy-cloning). Reading an Android UI tree takes 2.66 ms with FastUI and 1,904 ms with `uiautomator dump`.
@@ -67,6 +68,7 @@ export PATH="$PWD/bin:$PATH"
 | --- | --- | --- |
 | Android | `clivm setup --target android` | Android SDK and a test AVD (`CLIVM_ANDROID_AVD`). [`clivm-fastui.jar`](native/android-fastui/) is optional. UI reads fall back to UI Automator. |
 | iOS | `clivm setup --target ios` | Xcode Simulator runtime and `CLIVM_IOS_TEMPLATE_UDID`. Install [baguette](https://github.com/tddworks/baguette) for UI interaction and smooth sharing: `brew install baguette`. A WebDriverAgent at `CLIVM_IOS_WDA_URL` also works, for one session at a time. `deploy`, `screenshot`, `state sql` and `act launch` work through `simctl` alone. |
+| iOS device builds (experimental) | `clivm setup --target ios --vphone VPhone.bundle` | An `.ipa` needs `--provider vphone`, which runs iOS in a virtual machine with [vphone-cli](https://github.com/Lakr233/vphone-cli) on a Mac with an M2 or newer. Several equal phones can run at once, each with its own UDID and data. Signatures and entitlements are not checked. See [vphone](skills/clivm/references/onboarding-and-templates.md#vphone). |
 | macOS | `clivm setup --target macos --dir ~/.clivm/templates/macos` | A template from `clivm template prepare --target macos --name macos --download`, on macOS 27 or later. Prepare installs the newest macOS, creates its user without Setup Assistant, and installs and authorizes the [guest helper](native/macos-helper/). The default `apple-vz` runs it headlessly with the [VZ runner](native/macos-vz-runner/). For `unixnu-virt`, point setup at a UniXNU template |
 | Windows | `clivm setup --target windows --dir ./templates/windows` | QEMU, swtpm, `CLIVM_WIN_FIRMWARE` and a Windows ARM64 image with the guest helper. [Prepare an installed image](internal/providers/qemu/README.md#prepare-a-windows-template) with `clivm template prepare --target windows` |
 | HarmonyOS / OpenHarmony | `clivm setup --target harmonyos` | QEMU and `qemu-img`. Setup reuses a verified `hdc` from DevEco Studio or `CLIVM_HDC_PATH`. If the SDK download fails, setup keeps the downloaded QEMU images for the next run. |

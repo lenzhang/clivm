@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"clivm/internal/adapters"
 	p "clivm/internal/protocol"
 )
 
@@ -347,7 +348,12 @@ func (s *Simulator) InspectUI(ctx context.Context, epoch uint64, q p.UIQuery) (*
 	if err != nil {
 		return nil, err
 	}
-	tree := &p.UISnapshot{Epoch: epoch, Revision: rev, FocusedWindow: s.AppID, TotalNodes: len(nodes)}
+	return snapshotOf(nodes, rev, s.AppID, epoch, q), nil
+}
+
+// snapshotOf selects the elements that q asks for.
+func snapshotOf(nodes []*wdaNode, rev uint64, app string, epoch uint64, q p.UIQuery) *p.UISnapshot {
+	tree := &p.UISnapshot{Epoch: epoch, Revision: rev, FocusedWindow: app, TotalNodes: len(nodes)}
 	find := strings.ToLower(q.FindText)
 	for _, n := range nodes {
 		if q.Interactive && !n.Interactive || rev == q.SinceRev {
@@ -372,7 +378,7 @@ func (s *Simulator) InspectUI(ctx context.Context, epoch uint64, q p.UIQuery) (*
 		tree.Nodes = append(tree.Nodes, n.UINode)
 	}
 	tree.ReturnedNodes = len(tree.Nodes)
-	return tree, nil
+	return tree
 }
 
 func (w *WDAClient) tap(ctx context.Context, x, y float64) error {
@@ -424,16 +430,27 @@ func (s *Simulator) input() (simInput, p.InputMethod) {
 
 func (s *Simulator) PerformAction(ctx context.Context, epoch uint64, r p.ActionRequest) (p.ExecutionReport, error) {
 	input, method := s.input()
+	read := s.source
+	if s.Baguette != nil {
+		read = func(ctx context.Context) ([]*wdaNode, uint64, error) { return s.Baguette.recent(ctx, s.AppID) }
+	}
+	launch := func(ctx context.Context, app string) error {
+		_, err := s.LaunchApp(ctx, cmp.Or(app, s.AppID))
+		return err
+	}
+	return perform(ctx, epoch, r, input, method, read, launch)
+}
+
+// perform finds the target among the elements that read returns and touches
+// it. launch gets an empty name for the app of the session.
+func perform(ctx context.Context, epoch uint64, r p.ActionRequest, input simInput, method p.InputMethod,
+	read func(context.Context) ([]*wdaNode, uint64, error), launch func(context.Context, string) error) (p.ExecutionReport, error) {
 	report := p.ExecutionReport{Status: p.ExecFailed, InputMethod: method}
 	if r.Epoch != 0 && r.Epoch != epoch {
 		report.Status = p.ExecStaleRef
 		return report, nil
 	}
 	if r.Target != (p.Selector{}) && r.Kind != p.ActionLaunch && r.Kind != p.ActionKey {
-		read := s.source
-		if s.Baguette != nil {
-			read = func(ctx context.Context) ([]*wdaNode, uint64, error) { return s.Baguette.recent(ctx, s.AppID) }
-		}
 		nodes, _, err := read(ctx)
 		if err != nil {
 			return report, err
@@ -473,7 +490,7 @@ func (s *Simulator) PerformAction(ctx context.Context, epoch uint64, r p.ActionR
 	var err error
 	switch r.Kind {
 	case p.ActionLaunch:
-		_, err = s.LaunchApp(ctx, cmp.Or(r.Text, r.Target.Name, s.AppID))
+		err = launch(ctx, cmp.Or(r.Text, r.Target.Name))
 	case p.ActionSwipe, p.ActionScroll:
 		if r.From == nil || r.To == nil {
 			return report, errors.New("missing drag endpoints")
@@ -647,6 +664,18 @@ func (s *Simulator) InjectRemoteInput(ctx context.Context, ev p.RemoteInputEvent
 			return err
 		}
 	}
+	r, err := remoteAction(&s.gesture, ev, scale)
+	if err != nil || r == nil {
+		return err
+	}
+	_, err = s.PerformAction(ctx, 0, *r)
+	return err
+}
+
+// remoteAction turns the events of a share viewer into actions, for a device
+// that takes no single touches. It returns nil for an event that only becomes
+// one with a later event.
+func remoteAction(gesture *adapters.Gesture, ev p.RemoteInputEvent, scale float64) (*p.ActionRequest, error) {
 	point := func(x, y int) *p.Rect {
 		return &p.Rect{X: int(float64(x) / scale), Y: int(float64(y) / scale)}
 	}
@@ -654,14 +683,14 @@ func (s *Simulator) InjectRemoteInput(ctx context.Context, ev p.RemoteInputEvent
 	switch ev.Kind {
 	case "pointer_up", "tap":
 		r.Kind, r.From = p.ActionTap, point(ev.X, ev.Y)
-		if x, y, drag := s.gesture.Pointer(ev); drag {
+		if x, y, drag := gesture.Pointer(ev); drag {
 			r.Kind, r.From, r.To = p.ActionSwipe, point(x, y), point(ev.X, ev.Y)
 		}
 	case "pointer_down":
-		s.gesture.Pointer(ev)
-		return nil
+		gesture.Pointer(ev)
+		return nil, nil
 	case "pointer_move":
-		return nil
+		return nil, nil
 	case "text":
 		r.Kind, r.Text = p.ActionType, ev.Text
 	case "key":
@@ -669,8 +698,7 @@ func (s *Simulator) InjectRemoteInput(ctx context.Context, ev p.RemoteInputEvent
 	case "wheel":
 		r.Kind, r.From, r.To = p.ActionSwipe, point(ev.X, ev.Y), point(ev.X-ev.DeltaX, ev.Y-ev.DeltaY)
 	default:
-		return errors.ErrUnsupported
+		return nil, errors.ErrUnsupported
 	}
-	_, err := s.PerformAction(ctx, 0, r)
-	return err
+	return &r, nil
 }

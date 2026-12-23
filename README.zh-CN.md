@@ -27,6 +27,7 @@ CLIVM 让编程 Agent 在本机验证刚构建的 **macOS、Windows、iOS、Andr
 | Android（模拟器） | **5 秒** | 20 秒 | 45–59 帧/秒，1.5–2.7 Mbit/s |
 | Android（[apksim](skills/clivm/references/onboarding-and-templates.md#apksim)，实验功能） | **2.5 秒**，无需开机 | – | – |
 | iOS 模拟器（配合 [baguette](https://github.com/tddworks/baguette)） | – | 15 秒 | 57–59 帧/秒，2.4–2.8 Mbit/s |
+| 虚拟机里的 iOS，用于真机包（[vphone](skills/clivm/references/onboarding-and-templates.md#vphone)，实验功能） | – | 25 秒 | 42 帧/秒，2.4 Mbit/s |
 | macOS（未装应用） | 从快照恢复 **8 秒** | 18 秒 | – |
 
 2026-12-23 实测于 M5 Pro、64 GB 内存的 Mac（macOS 27.2），测试时机器上还有其他任务。时间为多次运行的典型值，从执行 `clivm up` 算起，到应用稳定运行 1 秒为止；主机繁忙时会更久。快速启动需为每个目标系统设置一次，见[快照与快速启动](#预装应用快照与零拷贝克隆)。读取一次 Android 控件树，FastUI 需 2.66 毫秒，`uiautomator dump` 需 1,904 毫秒。
@@ -67,6 +68,7 @@ export PATH="$PWD/bin:$PATH"
 | --- | --- | --- |
 | Android | `clivm setup --target android` | 安装 Android SDK，创建测试用 AVD（`CLIVM_ANDROID_AVD`）。[`clivm-fastui.jar`](native/android-fastui/) 为可选组件，未安装时用 UI Automator 读取控件树。 |
 | iOS | `clivm setup --target ios` | 在 Xcode 中安装模拟器运行时，设置 `CLIVM_IOS_TEMPLATE_UDID`。操作界面和流畅的画面分享需要安装 [baguette](https://github.com/tddworks/baguette)：`brew install baguette`。也可以用 `CLIVM_IOS_WDA_URL` 指向 WebDriverAgent，但同一时间只能操作一个会话。`deploy`、`screenshot`、`state sql` 和 `act launch` 只需 `simctl`。 |
+| iOS 真机包（实验功能） | `clivm setup --target ios --vphone VPhone.bundle` | 安装 `.ipa` 需要 `--provider vphone`，它用 [vphone-cli](https://github.com/Lakr233/vphone-cli) 在虚拟机里运行 iOS，要求 M2 或更新的 Mac。可以同时运行多台相同配置的手机，每台有自己的 UDID 和数据。不校验签名和权限。详见 [vphone](skills/clivm/references/onboarding-and-templates.md#vphone)。 |
 | macOS | `clivm setup --target macos --dir ~/.clivm/templates/macos` | 在 macOS 27 或更高版本上运行 `clivm template prepare --target macos --name macos --download` 生成模板。该命令安装本机支持的最新 macOS，跳过设置助理创建用户，并安装和授权[虚拟机内的辅助程序](native/macos-helper/)。默认的 `apple-vz` 通过 [VZ 运行器](native/macos-vz-runner/)在后台运行模板。使用 `unixnu-virt` 时，请将 setup 指向 UniXNU 模板 |
 | Windows | `clivm setup --target windows --dir ./templates/windows` | 安装 QEMU 和 swtpm，设置 `CLIVM_WIN_FIRMWARE`，准备装有辅助程序的 Windows ARM64 镜像。已装好的镜像可用 `clivm template prepare --target windows` [完成准备](internal/providers/qemu/README.md#prepare-a-windows-template) |
 | HarmonyOS / OpenHarmony | `clivm setup --target harmonyos` | 准备 QEMU 和 `qemu-img`。配置时会复用经验证可用的 `hdc`，可来自 DevEco Studio 或由 `CLIVM_HDC_PATH` 指定。若 SDK 下载失败，下次运行时会复用已下载的 QEMU 镜像。 |

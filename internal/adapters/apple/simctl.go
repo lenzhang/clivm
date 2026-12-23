@@ -87,9 +87,7 @@ type Simulator struct {
 	scaleRetry   time.Time
 	scaleBackoff time.Duration
 
-	crashMu     sync.Mutex
-	crashSeq    uint64
-	seenCrashes map[[32]byte]time.Time
+	crashes crashHistory
 
 	// logMu guards the cached crash-log scan that polling reads without
 	// blocking on simctl.
@@ -115,7 +113,7 @@ func (s *Simulator) DrainOSEventsCached(ctx context.Context, epoch, since uint64
 	if len(reports) == 0 && s.UDID != "" && s.AppID != "" && ctx.Err() == nil {
 		reports = s.cachedCrashLogs()
 	}
-	events, cursor := s.crashEvents(reports, epoch, since)
+	events, cursor := s.crashes.events(reports, epoch, since)
 	return events, cursor, nil
 }
 
@@ -436,40 +434,8 @@ func (s *Simulator) DrainOSEvents(ctx context.Context, epoch, since uint64) ([]p
 			s.storeLogReports(reports)
 		}
 	}
-	events, cursor := s.crashEvents(reports, epoch, since)
+	events, cursor := s.crashes.events(reports, epoch, since)
 	return events, cursor, nil
-}
-
-// crashEvents deduplicates reports and advances the cursor. The executor
-// retains event history; only fingerprints for the overlapping report and log
-// windows are kept, including across epoch changes.
-func (s *Simulator) crashEvents(reports []crashReport, epoch, since uint64) ([]p.ObservedEvent, uint64) {
-	s.crashMu.Lock()
-	defer s.crashMu.Unlock()
-	now := time.Now()
-	for key, expires := range s.seenCrashes {
-		if now.After(expires) {
-			delete(s.seenCrashes, key)
-		}
-	}
-	s.crashSeq = max(s.crashSeq, since)
-	var events []p.ObservedEvent
-	for _, report := range reports {
-		if _, seen := s.seenCrashes[report.key]; seen {
-			continue
-		}
-		if s.seenCrashes == nil {
-			s.seenCrashes = make(map[[32]byte]time.Time)
-		}
-		s.seenCrashes[report.key] = now.Add(crashWindow)
-		s.crashSeq++
-		events = append(events, p.ObservedEvent{
-			Seq: s.crashSeq, Epoch: epoch, Timestamp: report.at,
-			Category: "crash", Severity: "error", Attribution: p.AttrDirect,
-			Summary: report.summary,
-		})
-	}
-	return events, s.crashSeq
 }
 
 func (s *Simulator) storeLogReports(reports []crashReport) {

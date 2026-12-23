@@ -15,6 +15,7 @@ import (
 
 	p "clivm/internal/protocol"
 	"clivm/internal/providers/qemu"
+	"clivm/internal/providers/vphone"
 	"clivm/internal/storage"
 )
 
@@ -221,6 +222,9 @@ func (s *Store) Export(ctx context.Context, name, output string, standalone bool
 	if info.Provider == "android-avd" {
 		// The rest is its memory, which can hold secrets.
 		return result, fmt.Errorf("%w: %s cannot leave this computer, as the Android emulator keeps the disk's part of it in the AVD. Export the app's APK and test data instead", ErrInvalid, name)
+	}
+	if info.Provider == vphone.Name {
+		return result, fmt.Errorf("%w: %s cannot leave this computer, as it is a copy of the whole virtual iPhone, with Apple's software. Export the app's IPA and test data instead", ErrInvalid, name)
 	}
 	if output == "" {
 		return result, ErrInvalid

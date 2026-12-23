@@ -457,7 +457,8 @@ func (r *Provider) VerifyRestoreBarrier(ctx context.Context, id string) (provide
 			return b, err
 		}
 		if id != saved.BootID {
-			if err := booted("another kernel runs than the one saved"); err != nil {
+			// The emulator may have told why since the last look.
+			if err := booted(cmp.Or(emu.out.snapshotRefused(), "another kernel runs than the one saved")); err != nil {
 				return b, err
 			}
 		}

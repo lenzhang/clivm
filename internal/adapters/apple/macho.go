@@ -18,7 +18,7 @@ const (
 	PLATFORM_IOSSIMULATOR = 7
 )
 
-var ErrDeviceBuild = errors.New("apple-simctl: real-device iOS binary (PLATFORM_IOS), rebuild the .app for iOS Simulator (iphonesimulator SDK)")
+var ErrDeviceBuild = errors.New("apple-simctl: real-device iOS binary (PLATFORM_IOS), rebuild the .app for iOS Simulator (iphonesimulator SDK), or run this one on a virtual iPhone if clivm doctor lists vphone (clivm up --provider vphone)")
 
 // MachOPlatforms reads only headers and command prefixes. Unrelated load
 // commands are opaque, including commands from newer SDKs.

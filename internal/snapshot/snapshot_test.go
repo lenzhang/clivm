@@ -30,7 +30,7 @@ func TestStore(t *testing.T) {
 	t.Setenv("CLIVM_SNAPSHOT_DIR", root)
 	s := NewStore(ResolveRoot())
 	var released []string
-	s.ReleaseSimulator = func(id string) error { released = append(released, id); return nil }
+	s.Release = map[string]func(string) error{"apple-simctl": func(id string) error { released = append(released, id); return nil }}
 	for _, name := range []string{"", "import", ".", "..", "../oops", "/a", "-b", "a b", strings.Repeat("x", 65)} {
 		if ValidateName(name) == nil {
 			t.Errorf("accepted %q", name)
@@ -315,5 +315,36 @@ func TestCreateRace(t *testing.T) {
 	}
 	if !errors.Is(a, ErrExists) || b != nil {
 		t.Fatal(a, b)
+	}
+}
+
+// A virtual iPhone's snapshot is a machine of its own, which goes with the
+// last snapshot that names it.
+func TestVirtualPhone(t *testing.T) {
+	ctx := t.Context()
+	s := NewStore(t.TempDir())
+	var released []string
+	s.Release = map[string]func(string) error{
+		"apple-simctl": func(id string) error { t.Error("asked for simulator", id); return nil },
+		"vphone":       func(id string) error { released = append(released, id); return nil },
+	}
+	save := func(dir string) (providers.SnapshotArtifact, error) {
+		must(t, os.WriteFile(filepath.Join(dir, "vphone_snapshot.json"), []byte(`{"machine":"clivm-snap-a"}`), 0600))
+		return providers.SnapshotArtifact{Provider: "vphone", Target: p.TargetIOS, Metadata: map[string]string{"vphone_machine": "clivm-snap-a"}}, nil
+	}
+	_, err := s.Create(ctx, p.SnapshotInfo{Name: "one"}, "", save)
+	must(t, err)
+	_, err = s.Clone(ctx, "one", "two", "")
+	must(t, err)
+	if _, err = s.Export(ctx, "one", filepath.Join(t.TempDir(), "x.tgz"), false); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "IPA") {
+		t.Error(err)
+	}
+	must(t, s.Delete("one"))
+	if len(released) != 0 {
+		t.Error("deleted a machine that a snapshot still names")
+	}
+	must(t, s.Delete("two"))
+	if len(released) != 1 || released[0] != "clivm-snap-a" {
+		t.Error(released)
 	}
 }

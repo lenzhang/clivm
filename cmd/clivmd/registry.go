@@ -33,6 +33,7 @@ import (
 	"clivm/internal/providers/qemu"
 	"clivm/internal/providers/torture"
 	"clivm/internal/providers/unixnu"
+	"clivm/internal/providers/vphone"
 	"clivm/internal/share"
 	"clivm/internal/storage"
 	"clivm/sdk/app-bridge/goclient"
@@ -127,7 +128,7 @@ func (r tieredProvider) Create(ctx context.Context, spec providers.InstanceSpec)
 }
 
 func buildTieredRegistry(shareMgr *share.Manager, cfg unixnu.Config, tiers storage.TierConfig) daemon.Registry {
-	var reg daemon.Registry
+	reg := daemon.Registry{Release: map[string]func(string) error{}}
 	saved, err := bootstrap.LoadHostConfig()
 	if err != nil {
 		log.Printf("Ignoring host config: %v", err)
@@ -164,7 +165,7 @@ func buildTieredRegistry(shareMgr *share.Manager, cfg unixnu.Config, tiers stora
 	// 1. iOS Simulator (apple-simctl)
 	if udid := host.IOSTemplateUDID; udid != "" {
 		simProv := darwin.NewSimctlProvider(udid)
-		reg.ReleaseSimulator = simProv.ReleaseSnapshot
+		reg.Release["apple-simctl"] = simProv.ReleaseSnapshot
 		reg.Register(
 			runtimeFor(simProv, ""),
 			func(_ context.Context, h *providers.InstanceHandle) (adapters.DeviceAdapter, error) {
@@ -249,6 +250,17 @@ func buildTieredRegistry(shareMgr *share.Manager, cfg unixnu.Config, tiers stora
 		runtimeFor(sim, ""),
 		func(_ context.Context, h *providers.InstanceHandle) (adapters.DeviceAdapter, error) {
 			return sim.Adapter(h.InstanceID)
+		},
+		nil,
+	)
+
+	// Virtual iPhones, which run device builds, for requests that ask for them.
+	phones := vphone.New(bootstrap.VPhoneConfig(host))
+	reg.Release[vphone.Name] = phones.ReleaseSnapshot
+	reg.Register(
+		runtimeFor(phones, ""),
+		func(_ context.Context, h *providers.InstanceHandle) (adapters.DeviceAdapter, error) {
+			return phones.Adapter(h.InstanceID)
 		},
 		nil,
 	)

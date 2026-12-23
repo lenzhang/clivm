@@ -22,9 +22,14 @@ type HostConfig struct {
 	AndroidAVD       string `json:"android_avd,omitempty"`
 	AndroidFastUIJar string `json:"android_fastui_jar,omitempty"`
 	IOSTemplateUDID  string `json:"ios_template_udid,omitempty"`
-	WindowsTemplate  string `json:"windows_template_dir,omitempty"`
-	WindowsFirmware  string `json:"windows_firmware,omitempty"`
-	MacOSTemplate    string `json:"macos_template_dir,omitempty"`
+	// VPhoneBin is the vphone-cli that runs virtual iPhones. VPhoneDir has
+	// the phones, and VPhoneTemplate names what sessions are copies of.
+	VPhoneBin       string `json:"vphone_bin,omitempty"`
+	VPhoneDir       string `json:"vphone_dir,omitempty"`
+	VPhoneTemplate  string `json:"vphone_template,omitempty"`
+	WindowsTemplate string `json:"windows_template_dir,omitempty"`
+	WindowsFirmware string `json:"windows_firmware,omitempty"`
+	MacOSTemplate   string `json:"macos_template_dir,omitempty"`
 	// The snapshots of a freshly booted guest that clivm up starts from.
 	OpenHarmonyFastStart string `json:"openharmony_fast_start,omitempty"`
 	WindowsFastStart     string `json:"windows_fast_start,omitempty"`
@@ -123,6 +128,12 @@ func (cfg HostConfig) Effective() HostConfig {
 	cfg.AndroidAVD = first(os.Getenv("CLIVM_ANDROID_AVD"), cfg.AndroidAVD)
 	cfg.AndroidFastUIJar = first(os.Getenv("CLIVM_ANDROID_FASTUI_JAR"), cfg.AndroidFastUIJar)
 	cfg.IOSTemplateUDID = first(os.Getenv("CLIVM_IOS_TEMPLATE_UDID"), cfg.IOSTemplateUDID)
+	cfg.VPhoneDir = first(os.Getenv("CLIVM_VPHONE_DIR"), cfg.VPhoneDir)
+	if home, err := os.UserHomeDir(); err == nil && cfg.VPhoneDir == "" {
+		cfg.VPhoneDir = filepath.Join(home, ".clivm", "vphone")
+	}
+	cfg.VPhoneBin = first(os.Getenv("CLIVM_VPHONE_BIN"), cfg.VPhoneBin, installedVPhone(cfg.VPhoneDir))
+	cfg.VPhoneTemplate = first(os.Getenv("CLIVM_VPHONE_TEMPLATE"), cfg.VPhoneTemplate)
 	cfg.WindowsTemplate = first(os.Getenv("CLIVM_QEMU_TEMPLATE_DIR"), os.Getenv("CLIVM_WINDOWS_TEMPLATE_DIR"), cfg.WindowsTemplate)
 	cfg.WindowsFirmware = first(os.Getenv("CLIVM_QEMU_FIRMWARE"), os.Getenv("CLIVM_WIN_FIRMWARE"), cfg.WindowsFirmware)
 	cfg.MacOSTemplate = first(os.Getenv("CLIVM_UNIXNU_TEMPLATE_DIR"), os.Getenv("CLIVM_MACOS_TEMPLATE_DIR"), cfg.MacOSTemplate)

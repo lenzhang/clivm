@@ -273,6 +273,7 @@ func TestSnapshotRefused(t *testing.T) {
 		{"renderer", "WARNING      | The emulator is starting from scratch. Reason: different renderer configured", other, "different renderer configured"},
 		{"cold boot", "INFO    | ignoring -snapshot option due to the use of -no-snapshot", other, "runs without snapshots"},
 		{"silent", "INFO    | Boot completed", other, "another kernel"},
+		{"late", "INFO    | Boot completed", other, "different renderer configured"},
 		{"loaded", "INFO    | Successfully loaded snapshot 'clivm_v1' using 361 ms", testBootID, ""},
 	} {
 		for _, bootInstead := range []bool{false, true} {
@@ -290,13 +291,18 @@ done
 					switch args {
 					case "shell getprop sys.boot_completed":
 						// The emulator tells before the guest is up.
-						if log := r.emu.out.snapshotRefused(); (log == "") != (c.name == "silent" || c.name == "loaded") {
+						if log := r.emu.out.snapshotRefused(); (log == "") != (c.name == "silent" || c.name == "late" || c.name == "loaded") {
 							return []byte("0"), nil
 						}
 						return []byte("1"), nil
 					case "shell pm path android":
 						return []byte("package:/system/framework/framework-res.apk"), nil
 					case "shell cat /proc/sys/kernel/random/boot_id":
+						if c.name == "late" {
+							if err := os.WriteFile(r.emu.out.path, []byte("starting from scratch. Reason: "+c.want+"\n"), 0600); err != nil {
+								t.Error(err)
+							}
+						}
 						return []byte(c.bootID), nil
 					}
 					return nil, errors.New("end of test")

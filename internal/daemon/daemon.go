@@ -35,9 +35,10 @@ type AppFactory func(context.Context, *providers.InstanceHandle) (adapters.AppAd
 
 // Registry entries are tried in registration order when no provider is specified.
 type Registry struct {
-	entries          []factories
-	Share            ShareProvider
-	ReleaseSimulator func(string) error
+	entries []factories
+	Share   ShareProvider
+	// Release is that of snapshot.Store.
+	Release map[string]func(device string) error
 	// FastStart, if set, names the snapshot of a freshly booted guest that
 	// sessions of the target start from when the request names none.
 	FastStart func(p.TargetOS) string
@@ -95,7 +96,7 @@ type session struct {
 func New(registry Registry) *Daemon {
 	ctx, cancel := context.WithCancel(context.Background())
 	store := snapshot.NewStore(snapshot.ResolveRoot())
-	store.ReleaseSimulator = registry.ReleaseSimulator
+	store.Release = registry.Release
 	return &Daemon{registry: registry, snapshots: store, sessions: make(map[string]*session), ctx: ctx, cancel: cancel}
 }
 

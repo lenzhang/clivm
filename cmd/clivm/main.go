@@ -37,6 +37,9 @@ Session precedence is explicit ID or --session, CLIVM_SESSION, .clivm/current_se
       [--emulator-url URL --sdk-url URL | --from-emulator-zip PATH --from-sdk-archive PATH]
   setup --target harmonyos --deveco DEVICE [--dir PATH] [--force]  (DevEco Studio's emulator)
   setup --target windows|harmonyos|android --fast-start[=false]  (clivm up continues a booted guest)
+  setup --target ios --vphone VPHONE.BUNDLE [--dir PATH]
+      [--ios-version V | --iphone-ipsw FILE --cloudos-ipsw FILE]
+      (virtual iPhones that run device builds, with clivm up --provider vphone)
   setup --interactive-daemon[=false]  (macOS: launchd starts clivmd, at normal priority)
   init [--dir PATH --overwrite]
   skill list | skill install (--all | --agent NAME) [--project | --global]
@@ -244,10 +247,15 @@ func (c *command) execute(name string) (any, error) {
 		target := f.String("target", "all", "all, harmonyos, android, ios, macos or windows")
 		var opts bootstrap.SetupOptions
 		var fastStart *bool
+		var phone phoneOptions
 		if name == "setup" {
+			f.StringVar(&phone.tool, "vphone", "", "ios: build a virtual iPhone, which runs device builds (.ipa), with this VPhone.bundle of github.com/Lakr233/vphone-cli. It takes some ten minutes and 20 GB. Needs an M2 or newer")
+			f.StringVar(&phone.firmware.Version, "ios-version", "", "with --vphone: the version of iOS to download from Apple, about 13 GB (default "+defaultPhoneVersion+")")
+			f.StringVar(&phone.firmware.IPhoneIPSW, "iphone-ipsw", "", "with --vphone: file or URL of the iPhone's IPSW")
+			f.StringVar(&phone.firmware.CloudOSIPSW, "cloudos-ipsw", "", "with --vphone: file or URL of the cloudOS IPSW for --iphone-ipsw")
 			f.BoolVar(&opts.Download, "download", false, "allow large downloads with --target all (default uses local files and cache only). Explicit --target harmonyos or --target android downloads missing runtimes automatically")
 			f.StringVar(&opts.AVD, "avd", "", "use this Android AVD instead of discovering or creating one")
-			f.StringVar(&opts.Dir, "dir", "", "OpenHarmony install root or desktop template directory")
+			f.StringVar(&opts.Dir, "dir", "", "OpenHarmony install root, desktop template directory, or where virtual iPhones are kept (default ~/.clivm/vphone)")
 			f.StringVar(&opts.DevEco, "deveco", "", "harmonyos: also offer a copy of this device of DevEco Studio's emulator. Stop the device first. --dir names its directory if DevEco keeps it elsewhere")
 			f.StringVar(&opts.EmulatorURL, "emulator-url", "", "Oniro emulator ZIP URL")
 			f.StringVar(&opts.SDKURL, "sdk-url", "", "OpenHarmony SDK tar.gz URL")
@@ -286,6 +294,15 @@ func (c *command) execute(name string) (any, error) {
 				return nil, errors.New("--fast-start takes only --target and --dry-run")
 			}
 			return c.fastStart(opts.Target, *fastStart, opts.DryRun)
+		}
+		if phone != (phoneOptions{}) {
+			if err := phone.check(opts.Target); err != nil {
+				return nil, err
+			}
+			if (bootstrap.SetupOptions{Target: opts.Target, Dir: opts.Dir, DryRun: opts.DryRun}) != opts {
+				return nil, errors.New("--vphone takes only --target, --dir, --dry-run, --ios-version, --iphone-ipsw and --cloudos-ipsw")
+			}
+			return c.setupPhone(phone, opts.Dir, opts.DryRun)
 		}
 		report, err := bootstrap.Setup(ctx, opts)
 		if report.Saved {
