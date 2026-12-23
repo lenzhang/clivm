@@ -152,7 +152,7 @@ func call[T any](ctx context.Context, c *Client, method, sid, route string, in a
 	dec := json.NewDecoder(resp.Body)
 	dec.UseNumber()
 	if err := dec.Decode(&out); err != nil {
-		if err == io.EOF && (route == p.SubDown || route == p.SubPreviewFocus || method == "DELETE") {
+		if err == io.EOF && (route == p.SubDown || method == "DELETE") {
 			return out, nil
 		}
 		return out, fmt.Errorf("%s response: %w", path, err)
@@ -241,10 +241,6 @@ func (c *Client) StopShare(ctx context.Context, sid string) (json.RawMessage, er
 
 func (c *Client) Control(ctx context.Context, sid string, in p.ControlRequest) (p.SessionInfo, error) {
 	return call[p.SessionInfo](ctx, c, "POST", sid, p.SubControl, in)
-}
-
-func (c *Client) PreviewFocus(ctx context.Context, sid string) (json.RawMessage, error) {
-	return call[json.RawMessage](ctx, c, "POST", sid, p.SubPreviewFocus, struct{}{})
 }
 
 func (c *Client) Down(ctx context.Context, sid string) (json.RawMessage, error) {

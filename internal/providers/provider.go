@@ -78,7 +78,6 @@ type RuntimeProvider interface {
 	Resume(ctx context.Context, instanceID string) error
 	VerifyRestoreBarrier(ctx context.Context, instanceID string) (BarrierReport, error)
 	Reset(ctx context.Context, instanceID string, scope protocol.ResetScope) error
-	FocusNativeWindow(ctx context.Context, instanceID string) error
 	Destroy(ctx context.Context, instanceID string) error
 }
 

@@ -80,7 +80,7 @@ Session precedence is explicit ID or --session, CLIVM_SESSION, .clivm/current_se
   clock freeze RFC3339 | clock advance DURATION
   share [--mode view-only|interactive --ttl 2h --lan[=IP]] | share --stop
   share --export-repro FILE | share --clear-repro
-  preview [--focus]                   control agent|human|view|resync
+  control agent|human|view|resync
 Run clivm COMMAND --help for command flags.`
 
 type command struct {
@@ -349,7 +349,7 @@ func (c *command) execute(name string) (any, error) {
 		return c.batch()
 	case "state", "fixture", "clock":
 		return c.nested(name)
-	case "capabilities", "ui", "events", "proc", "deploy", "reset", "share", "preview", "control", "down":
+	case "capabilities", "ui", "events", "proc", "deploy", "reset", "share", "control", "down":
 	default:
 		return nil, fmt.Errorf("unknown command %q (see clivm --help)", name)
 	}
@@ -357,7 +357,7 @@ func (c *command) execute(name string) (any, error) {
 	var ui p.UIQuery
 	var since uint64
 	var value, mode, app, relay, holder string
-	var focus, stop, clearRepro bool
+	var stop, clearRepro bool
 	var repro string
 	var ttl time.Duration
 	var viewers, lanPort int
@@ -390,8 +390,6 @@ func (c *command) execute(name string) (any, error) {
 		f.BoolVar(&stop, "stop", false, "revoke active share")
 		f.StringVar(&repro, "export-repro", "", "write human actions as a replayable batch")
 		f.BoolVar(&clearRepro, "clear-repro", false, "discard recorded input")
-	case "preview":
-		f.BoolVar(&focus, "focus", false, "request native focus from daemon")
 	case "control":
 		f.StringVar(&value, "owner", "", "target owner")
 		f.StringVar(&holder, "holder", "", "control holder")
@@ -465,20 +463,6 @@ func (c *command) execute(name string) (any, error) {
 			return nil, errors.New("--lan-port requires --lan")
 		}
 		return d.Share(ctx, sid, p.ShareRequest{Mode: p.ShareMode(mode), TTLSeconds: int(ttl / time.Second), MaxViewers: viewers, RelayURL: relay, LAN: string(lan), LANPort: lanPort})
-	case "preview":
-		if focus {
-			return d.PreviewFocus(ctx, sid)
-		}
-		sessions, err := d.Sessions(ctx)
-		if err != nil {
-			return nil, err
-		}
-		for _, s := range sessions {
-			if s.Identity.SessionID == sid && s.PreviewURL != "" {
-				return map[string]string{"preview_url": s.PreviewURL}, nil
-			}
-		}
-		return nil, fmt.Errorf("session %s has no preview page. clivm share makes a link to its screen", sid)
 	case "control":
 		owners := map[string]p.ControlOwner{"agent": p.OwnerAgentControl, "human": p.OwnerHumanControl, "view": p.OwnerHumanViewOnly, "resync": p.OwnerResyncUI}
 		owner := owners[value]

@@ -177,7 +177,6 @@ type SessionInfo struct {
 	UIRevision     uint64           `json:"ui_revision"`
 	EventCursor    uint64           `json:"event_cursor"`
 	ClockSkewMS    int64            `json:"clock_skew_ms"`
-	PreviewURL     string           `json:"preview_url,omitempty"`
 	ShareURL       string           `json:"share_url,omitempty"`
 	CreatedAt      time.Time        `json:"created_at"`
 	ExpiresAt      time.Time        `json:"expires_at"`

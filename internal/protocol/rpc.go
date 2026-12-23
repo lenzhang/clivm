@@ -35,7 +35,6 @@ const (
 	SubProc          = "proc"          // GET -> ProcessGroupStatus
 	SubShare         = "share"         // POST: ShareRequest -> ShareLease; DELETE -> stop share
 	SubControl       = "control"       // POST: ControlRequest -> SessionInfo (single-writer lock transition)
-	SubPreviewFocus  = "preview/focus" // POST -> focus native window if available
 	SubDown          = "down"          // POST -> release/destroy session
 )
 

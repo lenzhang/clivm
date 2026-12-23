@@ -188,8 +188,6 @@ func (r *Provider) Pause(ctx context.Context, id string) error { return r.setRun
 
 func (r *Provider) Resume(ctx context.Context, id string) error { return r.Start(ctx, id) }
 
-func (*Provider) FocusNativeWindow(context.Context, string) error { return errors.ErrUnsupported }
-
 func (r *Provider) Reset(ctx context.Context, id string, scope p.ResetScope) error {
 	a, err := r.Instance(id)
 	if err != nil {

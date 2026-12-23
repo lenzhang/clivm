@@ -50,7 +50,6 @@ func (rt *runtimeStub) Reset(context.Context, string, p.ResetScope) error {
 	rt.resets.Add(1)
 	return nil
 }
-func (*runtimeStub) FocusNativeWindow(context.Context, string) error { return nil }
 func (rt *runtimeStub) Destroy(ctx context.Context, _ string) error {
 	rt.destroyed.Add(1)
 	return ctx.Err()
@@ -342,7 +341,6 @@ func TestHTTP(t *testing.T) {
 	}
 	post(p.SubDeploy, `{"artifact_path":"demo"}`, nil)
 	post(p.SubStateSQL, `{"query":"SELECT 1"}`, nil)
-	post(p.SubPreviewFocus, "", nil)
 	for _, route := range []string{p.SubFixture, p.SubClock} {
 		rpc(t, h, "POST", path+route, "{}", 501, nil)
 	}
