@@ -24,6 +24,7 @@ import (
 type Client struct {
 	base string
 	http *http.Client
+	dir  string // escaped, see p.HeaderWorkspace
 	ends atomic.Pointer[sessionEnd]
 }
 
@@ -89,7 +90,8 @@ func newClient(host, socket string, autostart bool) *Client {
 			return dialSocket(ctx, socket)
 		}
 	}
-	return &Client{base: strings.TrimRight(host, "/"), http: &http.Client{Transport: tr, Timeout: 2 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	dir, _ := os.Getwd()
+	return &Client{dir: url.PathEscape(dir), base: strings.TrimRight(host, "/"), http: &http.Client{Transport: tr, Timeout: 2 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
 // longRunning reports operations whose daemon work can outlast the default RPC
@@ -143,6 +145,9 @@ func call[T any](ctx context.Context, c *Client, method, sid, route string, in a
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if sid != "" {
+		req.Header.Set(p.HeaderWorkspace, c.dir)
 	}
 	httpClient := c.http
 	// Booting a guest, installing, restoring, snapshotting and waiting on a

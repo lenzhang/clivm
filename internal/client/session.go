@@ -27,7 +27,7 @@ func ResolveSession(explicit string) (string, error) {
 	if id == "" {
 		b, err := os.ReadFile(sessionFile)
 		if errors.Is(err, os.ErrNotExist) {
-			return "", errors.New("no session: run clivm up, pass a session ID or set CLIVM_SESSION")
+			return "", errors.New("no session: run clivm up, pass a session ID or name (clivm ps lists them), or set CLIVM_SESSION")
 		}
 		if err != nil {
 			return "", err
@@ -58,6 +58,14 @@ func SaveSession(id string) error {
 		return closeErr
 	}
 	return os.Rename(f.Name(), sessionFile)
+}
+
+// ClearSession leaves the directory without a default session.
+func ClearSession() error {
+	if err := os.Remove(sessionFile); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func ForgetSession(id string) error {

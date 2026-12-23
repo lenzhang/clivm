@@ -60,6 +60,7 @@ type Daemon struct {
 	mu         sync.Mutex
 	sessions   map[string]*session
 	ended      []endedSession // the latest, oldest first
+	starting   map[sessionName]bool
 	ctx        context.Context
 	cancel     context.CancelFunc
 	wg         sync.WaitGroup
@@ -73,6 +74,7 @@ type session struct {
 	ops        sync.Mutex
 	mu         sync.Mutex
 	info       p.SessionInfo
+	name       sessionName
 	// published is the last SessionInfo copied while mu was held, so List
 	// does not wait for a long operation that holds mu.
 	published         atomic.Pointer[p.SessionInfo]
@@ -200,6 +202,11 @@ func (d *Daemon) Up(parent context.Context, req p.UpRequest) (p.SessionInfo, err
 	if err != nil {
 		return p.SessionInfo{}, err
 	}
+	name := sessionName{req.WorkspaceDir, req.SessionName}
+	if err := d.reserveName(name); err != nil {
+		return p.SessionInfo{}, err
+	}
+	defer d.releaseName(name)
 	var unavailable []string
 	for _, f := range d.registry.entries {
 		provider := f.runtime()
@@ -239,13 +246,13 @@ func (d *Daemon) Up(parent context.Context, req p.UpRequest) (p.SessionInfo, err
 			}
 		}
 		spec := providers.InstanceSpec{InstanceID: rand.Text(), CheckpointPath: checkpoint, Recipe: recipe, Cold: req.Cold, BootInstead: checkpoint != "" && recipe.Snapshot == "", Headless: req.Headless == nil || *req.Headless}
-		s := &session{arch: recipe.Arch, provider: provider, share: d.registry.Share, done: make(chan struct{})}
+		s := &session{name: name, arch: recipe.Arch, provider: provider, share: d.registry.Share, done: make(chan struct{})}
 		identity := p.IdentityTuple{SessionID: rand.Text(), InstanceID: spec.InstanceID, EnvironmentID: recipe.Name}
 		if identity.EnvironmentID == "" {
 			identity.EnvironmentID = rand.Text()
 		}
 		s.info = p.SessionInfo{
-			WorkspaceDir: req.WorkspaceDir, Snapshot: snap.Name, StartNote: note, Identity: identity, Phase: p.PhaseAllocating,
+			Name: name.name, WorkspaceDir: req.WorkspaceDir, Snapshot: snap.Name, StartNote: note, Identity: identity, Phase: p.PhaseAllocating,
 			Target: recipe.Target, Provider: provider.Name(), Execution: provider.ExecutionKind(),
 			AppID: recipe.AppID, ControlOwner: p.OwnerAgentControl, CreatedAt: time.Now(),
 		}
@@ -601,7 +608,7 @@ func (d *Daemon) reap(s *session, id string) {
 	d.mu.Lock()
 	d.cleanupErr = errors.Join(d.cleanupErr, s.err)
 	delete(d.sessions, id)
-	d.rememberLocked(endedSession{id, time.Now(), context.Cause(s.ctx) == errLeaseOver, s.info.SavedRecording})
+	d.rememberLocked(endedSession{id, s.name, time.Now(), context.Cause(s.ctx) == errLeaseOver, s.info.SavedRecording})
 	close(s.done)
 	d.mu.Unlock()
 }

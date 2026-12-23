@@ -156,6 +156,8 @@ const (
 )
 
 type SessionInfo struct {
+	// Name can stand for the session ID in the directory WorkspaceDir.
+	Name     string    `json:"name,omitempty"`
 	Snapshot string    `json:"snapshot,omitempty"`
 	Start    StartMode `json:"start,omitempty"`
 	// StartNote tells why a guest that was to continue booted instead.

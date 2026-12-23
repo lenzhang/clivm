@@ -214,7 +214,7 @@ func TestDownContextLeavesTeardownRunning(t *testing.T) {
 	<-dev.entered
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	_, err = d.DownContext(ctx, sid)
+	_, err = d.DownContext(ctx, sid, "")
 	var api *apiError
 	if !errors.As(err, &api) || api.status != 504 || api.code != "teardown_pending" {
 		t.Fatal(err)

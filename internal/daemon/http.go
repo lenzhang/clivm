@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
+	"slices"
 	"strconv"
 	"time"
 
@@ -77,6 +79,7 @@ func (d *Daemon) List() []p.SessionInfo {
 			out = append(out, listed)
 		}
 	}
+	slices.SortStableFunc(out, func(a, b p.SessionInfo) int { return a.CreatedAt.Compare(b.CreatedAt) })
 	return out
 }
 
@@ -89,21 +92,21 @@ func (s *session) publishLocked() {
 }
 
 func (d *Daemon) Down(id string) error {
-	_, err := d.DownContext(context.Background(), id)
+	_, err := d.DownContext(context.Background(), id, "")
 	return err
 }
 
 // DownContext requests session teardown and waits for it until ctx ends.
 // Cancelling ctx does not cancel the teardown itself.
-func (d *Daemon) DownContext(ctx context.Context, id string) (p.DownResponse, error) {
-	s := d.lookup(id)
-	if s == nil {
-		return p.DownResponse{}, d.gone(id)
+func (d *Daemon) DownContext(ctx context.Context, id, workspace string) (p.DownResponse, error) {
+	s, err := d.find(id, workspace)
+	if err != nil {
+		return p.DownResponse{}, err
 	}
 	s.cancel()
 	select {
 	case <-s.done:
-		return p.DownResponse{OK: s.err == nil, SavedRecording: s.info.SavedRecording}, s.err
+		return p.DownResponse{OK: s.err == nil, SessionID: s.info.Identity.SessionID, SavedRecording: s.info.SavedRecording}, s.err
 	case <-ctx.Done():
 		return p.DownResponse{}, &apiError{504, "teardown_pending", "session teardown is still running"}
 	}
@@ -133,6 +136,15 @@ func (s *session) run(parent context.Context, op func(context.Context) (any, err
 	return result, err
 }
 
+// workspace is the directory that the caller works in, if it says so.
+func workspace(r *http.Request) string {
+	dir, err := url.PathUnescape(r.Header.Get(p.HeaderWorkspace))
+	if err != nil {
+		return ""
+	}
+	return dir
+}
+
 const sessionRoute = p.RouteSessionByID + "{sid}"
 
 // Decode before taking the session lock, and release it before writing the
@@ -143,9 +155,9 @@ func route[T any](mux *http.ServeMux, d *Daemon, method, path string, op func(*s
 		pattern += "/" + path
 	}
 	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-		s := d.lookup(r.PathValue("sid"))
-		if s == nil {
-			respond(w, nil, d.gone(r.PathValue("sid")))
+		s, err := d.find(r.PathValue("sid"), workspace(r))
+		if err != nil {
+			respond(w, nil, err)
 			return
 		}
 		epoch := s.generation.Load()
@@ -169,7 +181,7 @@ func route[T any](mux *http.ServeMux, d *Daemon, method, path string, op func(*s
 			return op(s, ctx, req, r)
 		})
 		if err == missing {
-			err = d.gone(r.PathValue("sid"))
+			err = d.gone(r.PathValue("sid"), workspace(r))
 		} else if end, soon := s.lease.expires(); soon {
 			w.Header().Set(p.HeaderSessionEnds, end.UTC().Format(time.RFC3339))
 		}
@@ -193,7 +205,7 @@ func (d *Daemon) Handler() http.Handler {
 		respond(w, info, err)
 	})
 	down := func(w http.ResponseWriter, r *http.Request) {
-		result, err := d.DownContext(r.Context(), r.PathValue("sid"))
+		result, err := d.DownContext(r.Context(), r.PathValue("sid"), workspace(r))
 		respond(w, result, err)
 	}
 	// This must not wait for a long operation, which it may be meant to save.
@@ -203,7 +215,7 @@ func (d *Daemon) Handler() http.Handler {
 			respond(w, nil, err)
 			return
 		}
-		info, err := d.Extend(r.PathValue("sid"), req)
+		info, err := d.Extend(r.PathValue("sid"), workspace(r), req)
 		respond(w, info, err)
 	})
 	mux.HandleFunc("POST "+sessionRoute+"/"+p.SubDown, down)
@@ -216,6 +228,7 @@ func (d *Daemon) Handler() http.Handler {
 		return s.exec.InspectUI(ctx, q)
 	})
 	route(mux, d, "POST", p.SubAct, func(s *session, ctx context.Context, q p.ActionRequest, _ *http.Request) (any, error) {
+		s.ownID(&q.SessionID)
 		return s.exec.Execute(ctx, q), nil
 	})
 	route(mux, d, "POST", p.SubDo, func(s *session, ctx context.Context, q p.BatchRequest, _ *http.Request) (any, error) {

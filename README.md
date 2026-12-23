@@ -91,13 +91,10 @@ clivm setup --target ios --vphone ~/.clivm/vphone/VPhone.bundle
 clivm up --target ios --provider vphone --artifact Demo.ipa
 ```
 
-**Several equal phones.** Every `clivm up` starts a new phone, so start one for each device your test needs and address it by its session ID.
+**Several equal phones.** Name one for each device your test needs. They start at the same time, and [one batch can drive them all](#tests-with-several-devices).
 
 ```sh
-for n in 1 2; do
-  clivm up --target ios --provider vphone --artifact Demo.ipa --json > phone$n.json &
-done
-wait
+clivm up --target ios --provider vphone --artifact Demo.ipa --as sender,receiver
 ```
 
 A phone uses about 3.4 GB of memory and has your app open after 20 to 28 seconds, also with two starting together. The default limit keeps the Mac usable: 4 phones with 18 cores and 64 GB. `clivm doctor --target ios` shows yours, and `CLIVM_VPHONE_MAX` raises it on a Mac that only runs tests. Phones started from one snapshot keep its sign-in, but also share `identifierForVendor`.
@@ -165,6 +162,28 @@ clivm down
 ```
 
 Review the YAML, restore the initial state in a new session and run `clivm do repro.yaml` to replay it.
+
+### Tests with several devices
+
+`clivm up --as` starts one equal guest for each name, on every platform. If one cannot start, the others end again, so a test never runs with half of its devices.
+
+```sh
+clivm up --as sender,receiver
+clivm ui sender --interactive
+clivm deploy all build/app.apk
+clivm screenshot sender,receiver shot.png   # shot-sender.png, shot-receiver.png
+clivm down all
+```
+
+Use a name wherever a command takes a session ID. A list such as `sender,receiver` runs the command for each at the same time, and `all` means every session started in this directory. In a batch for `clivm do`, `on` says where a step runs, so you can act on one device and check another:
+
+```yaml
+steps:
+  - on: sender
+    action: {kind: tap, target: {name: Send}}
+  - on: receiver
+    expect: {kind: visible, expr: Hello, timeout_ms: 10000}
+```
 
 ## When to use a screenshot
 

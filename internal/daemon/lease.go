@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -57,7 +58,7 @@ func (s *session) extend(ttl time.Duration) error {
 }
 
 // Extend answers with the session as it was last listed.
-func (d *Daemon) Extend(id string, req p.ExtendRequest) (p.SessionInfo, error) {
+func (d *Daemon) Extend(id, workspace string, req p.ExtendRequest) (p.SessionInfo, error) {
 	var duration time.Duration
 	if req.TTLSeconds != 0 {
 		var err error
@@ -65,9 +66,9 @@ func (d *Daemon) Extend(id string, req p.ExtendRequest) (p.SessionInfo, error) {
 			return p.SessionInfo{}, err
 		}
 	}
-	s := d.lookup(id)
-	if s == nil {
-		return p.SessionInfo{}, d.gone(id)
+	s, err := d.find(id, workspace)
+	if err != nil {
+		return p.SessionInfo{}, err
 	}
 	if err := s.extend(duration); err != nil {
 		return p.SessionInfo{}, err
@@ -101,6 +102,7 @@ func (s *session) showLeaseLocked() {
 // endedSession is what is left to say about a session that is gone.
 type endedSession struct {
 	id             string
+	name           sessionName
 	at             time.Time
 	expired        bool
 	savedRecording string
@@ -117,14 +119,14 @@ func (d *Daemon) rememberLocked(e endedSession) {
 }
 
 // gone answers a request for a session that does not exist, or no longer.
-func (d *Daemon) gone(id string) error {
+func (d *Daemon) gone(ref, workspace string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	for _, e := range d.ended {
-		if e.id != id {
+	for _, e := range slices.Backward(d.ended) {
+		if e.id != ref && (ref == "" || e.name != sessionName{workspace, ref}) {
 			continue
 		}
-		msg := fmt.Sprintf("session %s ended at %s", id, e.at.Format("15:04:05"))
+		msg := fmt.Sprintf("session %s ended at %s", ref, e.at.Format("15:04:05"))
 		if e.expired {
 			msg += ", when its lease ran out. clivm extend keeps a session longer, clivm up --ttl starts one with more time"
 		}

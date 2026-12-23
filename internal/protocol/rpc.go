@@ -1,6 +1,12 @@
 package protocol
 
-import "time"
+import (
+	"fmt"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
 
 // Default daemon endpoints & environment variables.
 const (
@@ -43,6 +49,24 @@ const (
 // when it runs out (RFC 3339).
 const HeaderSessionEnds = "Clivm-Session-Ends"
 
+// HeaderWorkspace is the path-escaped directory of the caller, in which the
+// session names it uses were given.
+const HeaderWorkspace = "Clivm-Workspace"
+
+// AllSessions stands for every session of a directory in the CLI.
+const AllSessions = "all"
+
+// CheckSessionName accepts letters of any script, digits, - and _. A name
+// goes into file names and lists, and must not look like an ID.
+func CheckSessionName(name string) error {
+	bad := func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '-' && r != '_' }
+	n := utf8.RuneCountInString(name)
+	if n == 0 || n > 25 || name[0] == '-' || name == AllSessions || !utf8.ValidString(name) || strings.IndexFunc(name, bad) >= 0 {
+		return fmt.Errorf("invalid session name %q: use up to 25 letters, digits, - and _, and not %q", name, AllSessions)
+	}
+	return nil
+}
+
 // ExtendRequest makes a session last at least TTLSeconds from now, or as long
 // again as it was granted if that is 0.
 type ExtendRequest struct {
@@ -50,7 +74,8 @@ type ExtendRequest struct {
 }
 
 type DownResponse struct {
-	OK bool `json:"ok"`
+	OK        bool   `json:"ok"`
+	SessionID string `json:"session_id,omitempty"`
 	// SavedRecording is that of SessionInfo.
 	SavedRecording string `json:"saved_recording,omitempty"`
 }
@@ -66,6 +91,7 @@ type UpRequest struct {
 	// the template, or the disk of Snapshot.
 	Cold                bool               `json:"cold,omitempty"`
 	Name                string             `json:"name,omitempty"`
+	SessionName         string             `json:"session_name,omitempty"`
 	RecipePath          string             `json:"recipe_path,omitempty"`
 	Recipe              *EnvironmentRecipe `json:"recipe,omitempty"`
 	Target              TargetOS           `json:"target,omitempty"`
@@ -83,6 +109,9 @@ type UpRequest struct {
 }
 
 type BatchStep struct {
+	// On names the session of the step, for clivm do. The daemon runs the
+	// steps of one session.
+	On     string              `json:"on,omitempty"`
 	Action *ActionRequest      `json:"action,omitempty"`
 	Expect *AssertionCondition `json:"expect,omitempty"`
 }
@@ -100,6 +129,8 @@ type BatchResult struct {
 	Total       int            `json:"total"`
 	AbortedAt   int            `json:"aborted_at,omitempty"` // 1-based index when FailFast stops
 	StepResults []ActionResult `json:"step_results"`
+	// Sessions names the session of each step result if they differ.
+	Sessions []string `json:"sessions,omitempty"`
 }
 
 type EventsResponse struct {

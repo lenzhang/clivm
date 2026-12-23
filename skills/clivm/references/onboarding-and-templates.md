@@ -278,10 +278,10 @@ Whether you may use it that way is for you to decide.
 ### Several phones at once
 
 Each `clivm up` starts a phone with its own UDID, network and data, and a copy
-takes little disk. Start several together, and address each by its session ID:
+takes little disk. Start several together, and address each by its name:
 
 ```sh
-for n in 1 2 3; do clivm up --target ios --provider vphone --artifact Demo.ipa --json > phone$n.json & done; wait
+clivm up --target ios --provider vphone --artifact Demo.ipa --as sender,receiver
 ```
 
 - Start only as many as the test needs. A phone keeps about 3.4 GB of memory

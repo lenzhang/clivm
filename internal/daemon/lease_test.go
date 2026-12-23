@@ -199,7 +199,7 @@ func TestEndedSessionsAreForgotten(t *testing.T) {
 	for i := range maxEnded + 5 {
 		d.rememberLocked(endedSession{id: string(rune('a' + i))})
 	}
-	if len(d.ended) != maxEnded || d.gone("a") != error(missing) {
+	if len(d.ended) != maxEnded || d.gone("a", "") != error(missing) {
 		t.Fatal(len(d.ended))
 	}
 }

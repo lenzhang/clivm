@@ -167,6 +167,17 @@ clivm ps --all --json</code></pre>
 clivm extend --ttl 6h</code></pre>
       <p data-en="To test iOS alongside Android, start another session. It becomes the directory default. An explicit ID or --session takes precedence over CLIVM_SESSION, which in turn overrides the saved ID.">如需同时测试 iOS，可启动另一个会话。新会话将成为当前目录的默认会话。命令中直接指定的 ID 或 --session 优先级最高，其次为环境变量 CLIVM_SESSION，最后为当前目录保存的 ID。</p>
       <pre><code>clivm up recipes/ios.yaml</code></pre>
+      <h3 data-en="Test with several devices">多设备测试</h3>
+      <p data-en="clivm up --as starts one equal guest for each name at the same time. If one cannot start, the others end again. Use a name wherever a command takes a session ID, a list such as sender,receiver to run the command for each, or all for every session started in this directory.">clivm up --as 按名字同时启动多台配置相同的设备。只要有一台启动失败，其余的也会结束。命令中需要会话 ID 的地方都可以写名字，写 sender,receiver 会对每台执行，all 表示在当前目录启动的全部会话。</p>
+      <pre><code>clivm up --as sender,receiver
+clivm ui sender --interactive
+clivm down all</code></pre>
+      <p data-en="In a batch for clivm do, on says where a step runs. You can act on one device and check another.">在 clivm do 的批处理文件中，用 on 指定步骤在哪台设备上执行，可以在一台上操作、在另一台上检查。</p>
+      <pre><code>steps:
+  - on: sender
+    action: {kind: tap, target: {name: Send}}
+  - on: receiver
+    expect: {kind: visible, expr: Hello, timeout_ms: 10000}</code></pre>
       <p data-en="On the default local socket, clivm starts clivmd on first use. Set CLIVM_NO_AUTOSTART=1 to manage the service yourself. If you set a custom CLIVM_SOCKET, enable automatic startup explicitly with CLIVM_AUTOSTART=1.">默认情况下，clivm 首次连接本机套接字时会自动启动 clivmd。若需手动管理后台服务，可设置 CLIVM_NO_AUTOSTART=1。通过 CLIVM_SOCKET 自定义套接字路径后，需显式设置 CLIVM_AUTOSTART=1 才能启用自动启动。</p>
       <h3 data-en="Find the text field and Save button">定位输入框和保存按钮</h3>
       <p data-en="This example enters Demo, taps Save and waits for Saved to appear. Run clivm ui --interactive to list actionable controls. If a system dialog blocks the form, dismiss it and read the tree again. Omit --interactive to include static text. You can also search by label or inspect a single container.">本例在表单中输入 Demo，点击 Save 并等待 Saved 提示。先用 clivm ui --interactive 列出可操作控件。若系统弹窗遮挡表单，请先处理弹窗，再读取控件树。查询静态提示文字时，省略 --interactive。也可按文本搜索或限定查询范围为某个容器。</p>

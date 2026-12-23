@@ -204,7 +204,7 @@ func (c *command) snapshot() (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return d.SaveSnapshot(ctx, sid, p.SnapshotSaveRequest{Name: rest[0], Description: *desc, DiskOnly: *diskOnly})
+		return d.SaveSnapshot(ctx, sid, p.SnapshotSaveRequest{Name: c.outName(rest[0]), Description: *desc, DiskOnly: *diskOnly})
 	case op == "list" && len(args) == 0:
 		return d.ListSnapshots(ctx, p.TargetOS(*target))
 	case op == "inspect" && len(args) == 1:
