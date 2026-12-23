@@ -205,6 +205,19 @@ article.panel p { font-size: 14px }
 .legacy i { width: 100%; background: #545f91; box-shadow: none }
 .diagram { border-radius: 13px; border: 1px solid #576bea40; background: #131a33; color: #a1b4ff; font: 13px/1.7 var(--mono); text-align: center; padding: 16px 8px; margin: 20px 0 }
 .diagram span { color: #92dbff }
+/* Measured figures */
+.figures { display: grid; gap: 12px; margin: 28px 0 16px }
+.figures .panel { padding: 18px 23px 22px }
+.figures .stat { display: block; width: fit-content; font-size: 46px; letter-spacing: -.04em; margin-bottom: 4px }
+.figures span { display: block; color: #b3bed1; font-size: 14px; text-wrap: balance }
+table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums }
+th, td { padding: 12px 18px; text-align: left; font-weight: 450; border-top: 1px solid var(--line); color: #c6d7ff }
+td { color: var(--muted); white-space: nowrap }
+td:nth-child(2) { color: #f1f5f9; font-weight: 600 }
+thead th { border-top: 0; color: var(--muted); font-size: 13px; white-space: nowrap }
+@media (max-width: 500px) {
+  .scroll.panel th, .scroll.panel td { padding: 11px 9px; font-size: 13px }
+}
 /* Platform coverage */
 .platform-grid { display: grid; gap: 12px; margin-top: 24px }
 .platform-grid article.panel {
@@ -300,6 +313,7 @@ footer .brand { font-size: 17px }
   #chapters button { justify-content: start; gap: 14px; border-color: transparent; border-radius: 10px }
   #chapters button:enabled:hover, #picker button:hover { background: #1a2231 }
   .cards { grid-template-columns: 1fr 1fr; gap: 22px }
+  .figures { grid-template-columns: repeat(3, 1fr); gap: 16px }
   .docs { grid-template-columns: 215px minmax(0,800px); gap: 7%; justify-content: center; padding-top: 55px }
   .mobile-toc { display: none }
   .sidebar { position: sticky; top: 108px; display: flex; flex-direction: column; align-self: start; max-height: calc(100vh - 130px); overflow: auto; border-left: 1px solid var(--line) }

@@ -10,10 +10,25 @@ CLIVM lets your coding agent verify a fresh app build locally on **macOS, Window
 
 ![Verify Lab running side by side on a macOS desktop and an Android phone](./site/assets/demos/hero-dual-poster.png)
 
+- **Ready in seconds.** `clivm up` continues an already booted guest from saved memory. Windows and OpenHarmony run your app after about 2.4 seconds instead of 15 and 12.
+- **Watch and operate at close to 60 fps.** A shared screen stays smooth while you drag windows or scroll lists. Apple's media engine compresses the picture, and a still screen sends nothing.
 - **Read native UI trees on all five platforms.** `clivm ui` reads each platform’s semantic tree directly. Agents act on short references without sending a screenshot to a vision model at every step.
 - **Reuse a pre-installed app.** Save a snapshot after sign-in, then start isolated sessions in parallel or clone the snapshot locally with copy-on-write.
 - **Check what actually changed.** Simulate a weak network or a one-off HTTP failure, then query SQLite in the app sandbox to see what the app saved.
 - **Hand off a live session.** Browser takeover pauses agent input. After the tester releases control, the agent can read the updated UI and replay the exported steps.
+
+## Performance
+
+| Guest | `clivm up` with fast start | Full boot | Dragging on a shared screen |
+| --- | --- | --- | --- |
+| Windows 11 | **2.4 s** | 15 s | 58–59 fps, 3.2 Mbit/s |
+| OpenHarmony | **2.4 s** | 12 s | 57–58 fps, 0.9 Mbit/s |
+| HarmonyOS (DevEco Emulator) | **6 s** | 26 s | 58–59 fps, 5.9 Mbit/s |
+| Android (emulator) | **5 s** | 20 s | 45–59 fps, 1.5–2.7 Mbit/s |
+| Android ([apksim](skills/clivm/references/onboarding-and-templates.md#apksim), experimental) | **2.5 s**, no guest to boot | – | – |
+| macOS (no app) | **8 s** from a snapshot | 18 s | – |
+
+Measured on 2026-12-23 with a Mac with M5 Pro and 64 GB, macOS 27.2, while other work ran on it. Times are typical values of repeated runs, from `clivm up` until the app has run for 1 second. A busy host takes longer. Fast start is set up once for each target, see [snapshots and fast start](#pre-installed-app-snapshots-and-zero-copy-cloning). Reading an Android UI tree takes 2.66 ms with FastUI and 1,904 ms with `uiautomator dump`.
 
 ## Install
 
