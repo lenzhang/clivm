@@ -2,6 +2,7 @@
 package darwin
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,9 +23,12 @@ import (
 type SimctlProvider struct {
 	TemplateUDID string
 	WDAURL       string
-	Run          apple.Runner
-	mu           sync.Mutex
-	devices      map[string]*simctlDevice
+	// Baguette is the command that reads and touches the screen when no
+	// WebDriverAgent is configured. Empty means to look for it.
+	Baguette string
+	Run      apple.Runner
+	mu       sync.Mutex
+	devices  map[string]*simctlDevice
 }
 
 type simctlDevice struct {
@@ -64,6 +68,7 @@ func (r *SimctlProvider) Create(ctx context.Context, s providers.InstanceSpec) (
 	if wdaURL != "" {
 		device.WDA = &apple.WDAClient{BaseURL: wdaURL, BundleID: device.AppID}
 	}
+	bin := cmp.Or(r.Baguette, apple.BaguettePath())
 	if s.Recipe.ArtifactPath != "" {
 		if _, err := device.ValidateBundle(ctx, s.Recipe.ArtifactPath); err != nil {
 			return nil, err
@@ -104,6 +109,9 @@ func (r *SimctlProvider) Create(ctx context.Context, s providers.InstanceSpec) (
 		r.devices = make(map[string]*simctlDevice)
 	}
 	device.UDID = udid
+	if device.WDA == nil && bin != "" {
+		device.Baguette = apple.NewBaguette(bin, udid)
+	}
 	r.devices[s.InstanceID] = &simctlDevice{Simulator: device, pending: pending}
 	return &providers.InstanceHandle{InstanceID: s.InstanceID, ProviderName: r.Name(), Target: p.TargetIOS, Execution: r.ExecutionKind(), ControlEndpoint: udid, WorkDir: s.WorkDir}, nil
 }
@@ -258,6 +266,7 @@ func (r *SimctlProvider) Reset(ctx context.Context, id string, scope p.ResetScop
 		}
 		_, err = s.LaunchApp(ctx, s.AppID)
 	case p.ResetDevice:
+		s.Baguette.Close()
 		if _, err = r.Run.Simctl(ctx, "shutdown", s.UDID); err != nil {
 			return err
 		}
@@ -278,6 +287,7 @@ func (r *SimctlProvider) Destroy(ctx context.Context, id string) error {
 	if s == nil {
 		return errors.New("unknown simulator")
 	}
+	s.Baguette.Close()
 	// delete also works for clones that have never booted.
 	if _, err := r.Run.Simctl(ctx, "delete", s.UDID); err != nil {
 		return err
@@ -364,6 +374,7 @@ func (r *SimctlProvider) SaveSnapshot(ctx context.Context, id, dir string, opts 
 	if s == nil {
 		return out, errors.New("unknown simulator")
 	}
+	s.Baguette.Close()
 	if _, err = r.Run.Simctl(ctx, "shutdown", s.UDID); err != nil {
 		return out, err
 	}

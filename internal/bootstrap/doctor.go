@@ -15,6 +15,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"clivm/internal/adapters/apple"
 	"clivm/internal/protocol"
 	"clivm/internal/providers/android"
 	"clivm/internal/providers/apksim"
@@ -294,8 +295,10 @@ func inspect(ctx context.Context, target protocol.TargetOS, cfg HostConfig) (Tar
 		}
 		if strings.TrimSpace(os.Getenv("CLIVM_IOS_WDA_URL")) != "" {
 			r.Tasks["interact"] = capability("WDA")
+		} else if apple.BaguettePath() != "" {
+			r.Tasks["interact"] = capability("baguette")
 		} else {
-			r.Tasks["interact"] = capability("WDA", "WebDriverAgent (set CLIVM_IOS_WDA_URL)")
+			r.Tasks["interact"] = capability("baguette", "baguette (brew install baguette), or a WebDriverAgent (set CLIVM_IOS_WDA_URL)")
 		}
 	case protocol.TargetMacOS, protocol.TargetWindows:
 		dir, staged := findTemplate(target, cfg)

@@ -246,6 +246,7 @@ func TestDoctorIOSInteraction(t *testing.T) {
 [ "$*" = "simctl list devices available -j" ]
 echo '{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-18-0":[{"udid":"SIM","name":"CLIVM-iPhone","isAvailable":true}]}}'`)
 	script(t, "bin/axe", "exit 1")
+	t.Setenv("CLIVM_BAGUETTE", filepath.Join(t.TempDir(), "none")) // not the one of this computer
 	d, err := Doctor(t.Context(), protocol.TargetIOS)
 	must(t, err)
 	ios := d.Targets[0]
@@ -255,11 +256,16 @@ echo '{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-18-0":[{"udid":"SIM","
 	for _, name := range []string{"boot", "deploy", "screenshot", "sqlite"} {
 		checkTask(t, ios, name, "ready", "simctl")
 	}
-	checkTask(t, ios, "interact", "missing", "WDA", "WebDriverAgent (set CLIVM_IOS_WDA_URL)")
-	checkText(t, d.String(), "boot:ready", "interact:missing", "WebDriverAgent", "CLIVM_IOS_WDA_URL")
+	checkTask(t, ios, "interact", "missing", "baguette", "baguette (brew install baguette), or a WebDriverAgent (set CLIVM_IOS_WDA_URL)")
+	checkText(t, d.String(), "boot:ready", "interact:missing", "brew install baguette", "CLIVM_IOS_WDA_URL")
 	data, err := json.Marshal(ios)
 	must(t, err)
-	checkText(t, string(data), `"tasks":`, `"interact":{"status":"missing","backend":"WDA","requires":`)
+	checkText(t, string(data), `"tasks":`, `"interact":{"status":"missing","backend":"baguette","requires":`)
+	script(t, "bin/baguette", "exit 0")
+	t.Setenv("CLIVM_BAGUETTE", "")
+	d, err = Doctor(t.Context(), protocol.TargetIOS)
+	must(t, err)
+	checkTask(t, d.Targets[0], "interact", "ready", "baguette")
 	t.Setenv("CLIVM_IOS_WDA_URL", "http://127.0.0.1:8100")
 	d, err = Doctor(t.Context(), protocol.TargetIOS)
 	must(t, err)

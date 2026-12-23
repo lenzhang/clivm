@@ -72,9 +72,12 @@ type Simulator struct {
 	DiagnosticReportsDir   string
 	Run                    Runner
 	Injection              *inject.DarwinInjectConfig
-	WDA                    *WDAClient
-	frames                 atomic.Uint64
-	pid                    atomic.Int64
+	// Baguette and WDA read the screen and touch it. Baguette is used if both
+	// are set. Without either only simctl's own functions work.
+	Baguette *Baguette
+	WDA      *WDAClient
+	frames   atomic.Uint64
+	pid      atomic.Int64
 	// frameSize holds the last screenshot as width<<32 | height and scale
 	// the derived pixels per point as float64 bits. See screenScale.
 	frameSize, scale atomic.Uint64
@@ -121,14 +124,17 @@ var _ adapters.DeviceAdapter = (*Simulator)(nil)
 func (*Simulator) Name() string { return "apple-simctl" }
 
 func (s *Simulator) Capabilities(ctx context.Context) map[string]p.CapabilityDescriptor {
-	wda := p.CapConditional
-	if s.WDA != nil {
-		wda = p.CapAvailable
+	ui, source := p.CapConditional, "baguette"
+	if s.WDA != nil || s.Baguette != nil {
+		ui = p.CapAvailable
+	}
+	if s.WDA != nil && s.Baguette == nil {
+		source = "WDA"
 	}
 	return map[string]p.CapabilityDescriptor{
 		"capture.screenshot": {Status: p.CapAvailable, Source: "simctl"},
-		"ui.tree":            {Status: wda, Source: "WDA"},
-		"ui.interact":        {Status: wda, Source: "WDA"},
+		"ui.tree":            {Status: ui, Source: source},
+		"ui.interact":        {Status: ui, Source: source},
 		"state.roots":        {Status: p.CapAvailable, Source: "simctl"},
 	}
 }
