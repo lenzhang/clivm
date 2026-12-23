@@ -290,10 +290,9 @@ clivm template pull registry demo --dst templates</code></pre>
       <pre><code>clivm template warm --name ready</code></pre>
       <h3 data-en="Keep read-only images on a NAS">在 NAS 上共享只读镜像</h3>
       <p data-en="Give each base image version its own read-only directory on the NAS. Each machine writes its qcow2 overlays to a local SSD. Keep the base mounted and unchanged until all dependent VMs are gone. For an upgrade, create a v2 directory alongside v1.">多台主机共用镜像时，可将各版本存放在独立的只读目录中，qcow2 增量盘写入各主机的本地 SSD。只要仍有虚拟机依赖旧版本，就需保持其挂载路径和文件内容不变。升级时新建 v2 目录，避免修改正在使用的 v1。</p>
-      <p data-en="Before starting clivmd, adapt these paths for your shared templates, local working files and long-term archive.">启动 clivmd 前，请按本机实际路径设置以下目录，分别用于存放共享模板、临时文件和需长期归档的录屏等文件。</p>
+      <p data-en="Before starting clivmd, adapt these paths for your shared templates and local working files.">启动 clivmd 前，请按本机实际路径设置以下目录，分别用于存放共享模板和临时文件。</p>
       <pre><code>export CLIVM_TEMPLATE_DIR="$HOME/mounts/nas/templates/v1"
-export CLIVM_EPHEMERAL_DIR="$HOME/.cache/clivm"
-export CLIVM_ARCHIVE_DIR="$HOME/clivm-evidence"</code></pre>
+export CLIVM_EPHEMERAL_DIR="$HOME/.cache/clivm"</code></pre>
       <p data-en="Passing --work-dir to clivmd overrides the temporary directory. To use separate template directories for QEMU and UniXNU-Virt, set CLIVM_QEMU_TEMPLATE_DIR and CLIVM_UNIXNU_TEMPLATE_DIR respectively.">若启动 clivmd 时指定了 --work-dir，临时文件将写入该目录。也可通过 CLIVM_QEMU_TEMPLATE_DIR 和 CLIVM_UNIXNU_TEMPLATE_DIR 分别指定 QEMU 和 UniXNU-Virt 的模板目录。</p>
     </section>
     <section id="share">

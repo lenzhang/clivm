@@ -114,7 +114,7 @@ func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		resp = response(rule.Status, headers, []byte(rule.Body))
 	case u.Host == g.address || (!connect && !r.URL.IsAbs() && g.upstream == nil):
-		err = errors.New("reverse gateway needs an upstream")
+		err = errors.New("reverse gateway needs an upstream: start clivmd with CLIVM_NET_UPSTREAM, or use the forward proxy")
 	case connect:
 		if g.tunnel(w, r, &trace, action.kbps) {
 			return

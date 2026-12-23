@@ -296,7 +296,31 @@ func (d *Daemon) Up(parent context.Context, req p.UpRequest) (p.SessionInfo, err
 	if len(unavailable) > 0 {
 		return p.SessionInfo{}, unsupported(strings.Join(unavailable, "; "))
 	}
-	return p.SessionInfo{}, unsupported("no registered provider for requested target")
+	return p.SessionInfo{}, d.noProvider(recipe.Target, req.Provider)
+}
+
+// noProvider says what to do when no provider serves a request. Providers are
+// registered from the saved configuration when the daemon starts.
+func (d *Daemon) noProvider(target p.TargetOS, name string) error {
+	var known []string
+	for _, f := range d.registry.entries {
+		provider := f.runtime()
+		if target == "" || slices.Contains(provider.SupportedTargets(), target) {
+			known = append(known, provider.Name())
+		}
+	}
+	what, option := "a guest", ""
+	if target != "" {
+		what, option = string(target), " --target "+string(target)
+	}
+	msg := "nothing is set up to run " + what
+	if name != "" {
+		msg = fmt.Sprintf("provider %s is not set up to run %s", name, what)
+		if len(known) > 0 {
+			msg += fmt.Sprintf(" (this clivmd has %s)", strings.Join(known, ", "))
+		}
+	}
+	return unsupported(fmt.Sprintf("%s. Run clivm doctor%s, then clivm setup%s. If that is done, end the other sessions and restart clivmd, which reads the configuration when it starts", msg, option, option))
 }
 
 func repeatFastStart(target p.TargetOS) string {

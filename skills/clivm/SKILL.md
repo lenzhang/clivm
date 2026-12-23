@@ -182,7 +182,8 @@ SQLite with WAL support. Check the reported consistency before asserting.
 For expiry tests, use `clivm clock freeze 2026-01-01T00:00:00Z` then
 `clivm clock advance 1h`. Check `clivm proc` and event evidence on crashes.
 
-`clivm preview` prints a URL. Share only when authorized, e.g.
+To let a person watch or operate the screen, share it. Share only when
+authorized, e.g.
 `clivm share --mode view-only --ttl 15m`. Keep lease URLs private.
 Pause during `HUMAN_CONTROL` and `RESYNC_UI`. Refresh UI after release. Revoke with
 `clivm share --stop` and release a disposable session with `clivm down`

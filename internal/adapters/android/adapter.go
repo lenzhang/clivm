@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"image/png"
@@ -383,15 +382,7 @@ func (a *Adapter) QuerySQLiteReadOnly(ctx context.Context, root, db, sql string)
 		return nil, err
 	}
 	uri := (&url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: "immutable=1"}).String()
-	raw, err := exec.CommandContext(ctx, "sqlite3", "-init", os.DevNull, "-safe", "-readonly", "-json", uri, sql).Output()
-	if err != nil {
-		return nil, err
-	}
-	var rows []map[string]any
-	if len(raw) > 0 {
-		err = json.Unmarshal(raw, &rows)
-	}
-	return rows, err
+	return adapters.QuerySQLite(ctx, uri, sql)
 }
 
 func (a *Adapter) BindSession(sessionID string) {

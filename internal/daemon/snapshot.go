@@ -3,7 +3,10 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 
 	p "clivm/internal/protocol"
 	"clivm/internal/providers"
@@ -58,14 +61,18 @@ func (d *Daemon) DeleteSnapshot(name string) error {
 	d.snapshotMu.Lock()
 	defer d.snapshotMu.Unlock()
 	d.mu.Lock()
-	for _, s := range d.sessions {
+	var users []string
+	for id, s := range d.sessions {
 		// Snapshot is immutable from publication through destruction.
 		if s.info.Snapshot == name {
-			d.mu.Unlock()
-			return snapshotError(snapshot.ErrInUse)
+			users = append(users, id)
 		}
 	}
 	d.mu.Unlock()
+	if len(users) > 0 {
+		slices.Sort(users)
+		return snapshotError(fmt.Errorf("%w: %s started from %s. End it with clivm down SESSION first", snapshot.ErrInUse, strings.Join(users, ", "), name))
+	}
 	return snapshotError(d.snapshots.Delete(name))
 }
 

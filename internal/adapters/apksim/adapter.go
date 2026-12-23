@@ -3,7 +3,6 @@ package apksim
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -11,7 +10,6 @@ import (
 	"image/png"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -426,17 +424,5 @@ func (a *Adapter) QuerySQLiteReadOnly(ctx context.Context, root, db, sql string)
 		return nil, errors.New("expected a database file")
 	}
 	uri := (&url.URL{Scheme: "file", Path: filepath.Join(dir, filepath.FromSlash(db)), RawQuery: "mode=ro"}).String()
-	out, err := exec.CommandContext(ctx, "sqlite3", "-init", os.DevNull, "-safe", "-readonly", "-json", uri, sql).Output()
-	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			err = fmt.Errorf("sqlite3: %.300s", bytes.TrimSpace(exit.Stderr))
-		}
-		return nil, err
-	}
-	var rows []map[string]any
-	if len(out) > 0 {
-		err = json.Unmarshal(out, &rows)
-	}
-	return rows, err
+	return adapters.QuerySQLite(ctx, uri, sql)
 }

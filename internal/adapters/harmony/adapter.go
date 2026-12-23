@@ -4,13 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"image/png"
 	"io"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -496,14 +494,5 @@ func (a *HarmonyAdapter) QuerySQLiteReadOnly(ctx context.Context, root, db, quer
 	if err != nil {
 		return nil, fmt.Errorf("receive sandbox database: %w", err)
 	}
-	// Disable startup scripts and CLI extensions. SQL never reaches a shell.
-	raw, err := exec.CommandContext(ctx, "sqlite3", "-init", os.DevNull, "-safe", "-readonly", "-json", local, query).Output()
-	if err != nil {
-		return nil, fmt.Errorf("query sandbox database: %w", err)
-	}
-	rows := []map[string]any{}
-	if len(bytes.TrimSpace(raw)) != 0 {
-		err = json.Unmarshal(raw, &rows)
-	}
-	return rows, err
+	return adapters.QuerySQLite(ctx, local, query)
 }

@@ -179,9 +179,12 @@ func TestOptIn(t *testing.T) {
 	d := New(reg)
 	defer d.Close()
 	for _, req := range []p.UpRequest{{Target: p.TargetIOS}, {}} {
-		if s, err := d.Up(t.Context(), req); err == nil {
-			t.Fatal(s)
+		if s, err := d.Up(t.Context(), req); err == nil || !strings.Contains(err.Error(), "clivm setup") {
+			t.Fatal(s, err)
 		}
+	}
+	if _, err := d.Up(t.Context(), p.UpRequest{Target: p.TargetIOS, Provider: "other"}); err == nil || !strings.Contains(err.Error(), "other") || !strings.Contains(err.Error(), rt.Name()) {
+		t.Fatal(err)
 	}
 	if s, err := d.Up(t.Context(), p.UpRequest{Target: p.TargetIOS, Provider: rt.Name()}); err != nil || s.Provider != rt.Name() {
 		t.Fatal(s, err)

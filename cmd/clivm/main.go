@@ -461,7 +461,7 @@ func (c *command) execute(name string) (any, error) {
 				return map[string]string{"preview_url": s.PreviewURL}, nil
 			}
 		}
-		return nil, fmt.Errorf("preview unavailable for %s", sid)
+		return nil, fmt.Errorf("session %s has no preview page. clivm share makes a link to its screen", sid)
 	case "control":
 		owners := map[string]p.ControlOwner{"agent": p.OwnerAgentControl, "human": p.OwnerHumanControl, "view": p.OwnerHumanViewOnly, "resync": p.OwnerResyncUI}
 		owner := owners[value]

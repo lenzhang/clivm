@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"os"
 	"strconv"
@@ -22,7 +23,7 @@ func (n *sessionNetwork) start() error {
 	}
 	g, err := netgate.NewGate(os.Getenv("CLIVM_NET_UPSTREAM"))
 	if err != nil {
-		return err
+		return fmt.Errorf("CLIVM_NET_UPSTREAM of clivmd: %w", err)
 	}
 	n.gate = g
 	n.status = p.NetStatusResponse{NetProxyURL: g.URL(), NetGatewayURL: g.URL(), Profile: "normal"}
