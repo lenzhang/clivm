@@ -25,6 +25,7 @@ func TestMemoryStaysLocal(t *testing.T) {
 	info, err := s.Create(ctx, p.SnapshotInfo{Name: "warm", Provider: "qemu-hvf-win", Target: p.TargetWindows}, "", func(dir string) (providers.SnapshotArtifact, error) {
 		must(t, os.Mkdir(filepath.Join(dir, qemu.MemoryDir), 0700))
 		must(t, os.WriteFile(filepath.Join(dir, qemu.MemoryDir, "state"), []byte("secret"), 0600))
+		must(t, os.WriteFile(filepath.Join(dir, qemu.MemoryDir, "disk.img"), make([]byte, 1<<20), 0600))
 		return providers.SnapshotArtifact{Metadata: map[string]string{"memory": "saved"}}, os.WriteFile(filepath.Join(dir, "disk"), []byte("disk"), 0600)
 	})
 	must(t, err)
@@ -38,15 +39,27 @@ func TestMemoryStaysLocal(t *testing.T) {
 		}
 		return err == nil
 	}
-	_, err = s.Clone(ctx, "warm", "copy", "")
+	copied, err := s.Clone(ctx, "warm", "copy", "")
 	must(t, err)
+	// Its size is reported without the phone's disk, and only outside the manifest.
+	small := func(n int64) bool { return n > 0 && n < 1<<20 }
+	listed, err := s.List("")
+	must(t, err)
+	inspected, err := s.Inspect("warm")
+	must(t, err)
+	if len(listed) != 2 || !small(info.MemoryBytes) || !small(copied.MemoryBytes) || !small(listed[0].MemoryBytes) || !small(inspected.MemoryBytes) {
+		t.Fatal(info.MemoryBytes, copied.MemoryBytes, listed, inspected.MemoryBytes)
+	}
+	if b, err := os.ReadFile(filepath.Join(s.root, "copy", manifest)); err != nil || strings.Contains(string(b), "memory_bytes") {
+		t.Fatal(string(b), err)
+	}
 	if !state(filepath.Join(s.root, "copy")) {
 		t.Fatal("a clone in the same store lost the memory")
 	}
 	out := filepath.Join(t.TempDir(), "out")
 	r, err := s.Export(ctx, "warm", out, false)
 	must(t, err)
-	if state(out) || r.Snapshot.Metadata["memory"] != "" {
+	if state(out) || r.Snapshot.Metadata["memory"] != "" || r.Snapshot.MemoryBytes != 0 {
 		t.Fatal(r)
 	}
 	bundle := out + ".tar.gz"
