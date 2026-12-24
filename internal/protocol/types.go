@@ -535,7 +535,8 @@ type SnapshotInfo struct {
 	ParentSnapshot string            `json:"parent_snapshot,omitempty"`
 	Description    string            `json:"description,omitempty"`
 	Portable       bool              `json:"portable"`
-	SizeBytes      int64             `json:"size_bytes"`
+	SizeBytes      int64             `json:"size_bytes"`             // of Files
+	MemoryBytes    int64             `json:"memory_bytes,omitempty"` // disk space of the saved memory, which is not in Files
 	Files          []SnapshotFile    `json:"files,omitempty"`
 	Metadata       map[string]string `json:"metadata,omitempty"`
 	CreatedAt      time.Time         `json:"created_at"`

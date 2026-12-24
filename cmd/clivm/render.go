@@ -19,6 +19,9 @@ import (
 
 func snapshotLine(s p.SnapshotInfo) string {
 	line := fmt.Sprintf("%s %s %s %d bytes %s", s.Name, s.Target, s.Provider, s.SizeBytes, s.CreatedAt.Format("2006-01-02T15:04:05Z07:00"))
+	if s.MemoryBytes > 0 {
+		line += fmt.Sprintf(" memory=%.1fGB", float64(s.MemoryBytes)/1e9)
+	}
 	if s.AppID != "" {
 		line += " app=" + s.AppID
 	}

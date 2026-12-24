@@ -164,7 +164,8 @@ in the same session.
 On all five platforms, save a prepared session with
 `clivm snapshot save app-v1.2 --description "Pre-installed v1.2 with onboarding completed"`.
 Before reuse, run `clivm snapshot list` and `clivm snapshot inspect app-v1.2`.
-Confirm the target and app match the task.
+Confirm the target and app match the task. `memory=` (`memory_bytes` in JSON) is
+the disk space of the saved memory, on top of the size in bytes.
 
 - On Android, start the session that you save with `clivm up --cold`. Part of
   the snapshot stays in the AVD, so it works only there and has no export.

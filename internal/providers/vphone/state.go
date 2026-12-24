@@ -22,9 +22,9 @@ import (
 // but does not read all of it to check it, and never exports it.
 const stateDir = qemu.MemoryDir
 
-// diskFiles has, by their name in a saved state, the files that a phone boots
+// DiskFiles has, by their name in a saved state, the files that a phone boots
 // from. They only fit together.
-var diskFiles = map[string]string{"disk.img": "Disk.img", "sep_storage.base": "SEPStorage", "nvram.base": "nvram.bin"}
+var DiskFiles = map[string]string{"disk.img": "Disk.img", "sep_storage.base": "SEPStorage", "nvram.base": "nvram.bin"}
 
 // savedState tells which machine a saved state fits. vphone-cli refuses it on
 // any other.
@@ -110,7 +110,7 @@ func (r *Provider) saveState(ctx context.Context, i *phone, dir string) error {
 
 // takeDisk has the next boot start from the disk of a saved state.
 func (i *phone) takeDisk(ctx context.Context, state string) error {
-	for from, to := range diskFiles {
+	for from, to := range DiskFiles {
 		to = filepath.Join(i.dir(), to)
 		if err := os.Remove(to); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err

@@ -146,7 +146,29 @@ func (s *Store) inspect(name string) (p.SnapshotInfo, error) {
 func (s *Store) Inspect(name string) (p.SnapshotInfo, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.inspect(name)
+	info, err := s.inspect(name)
+	if err == nil {
+		info.MemoryBytes = memorySize(filepath.Join(s.root, name))
+	}
+	return info, err
+}
+
+// memorySize is the disk space that the saved memory in a snapshot's directory
+// takes. The manifest leaves it out, because it only has what can be exported.
+// The disk that an iPhone's state contains does not count: it is a clone of the
+// template's and shares nearly all of its blocks.
+func memorySize(dir string) (n int64) {
+	dir = filepath.Join(dir, qemu.MemoryDir)
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if _, disk := vphone.DiskFiles[e.Name()]; disk || !e.Type().IsRegular() {
+			continue
+		}
+		if fi, err := e.Info(); err == nil {
+			n += diskSize(fi)
+		}
+	}
+	return n
 }
 
 func (s *Store) Resolve(name string) (p.SnapshotInfo, string, error) {
@@ -227,6 +249,7 @@ func (s *Store) list(target p.TargetOS) ([]p.SnapshotInfo, error) {
 			return nil, err
 		}
 		if target == "" || target == info.Target {
+			info.MemoryBytes = memorySize(filepath.Join(s.root, e.Name()))
 			out = append(out, info)
 		}
 	}
@@ -457,6 +480,7 @@ func (s *Store) build(ctx context.Context, fill func(string) (p.SnapshotInfo, er
 		os.RemoveAll(dir)
 		return zero, "", err
 	}
+	info.MemoryBytes = memorySize(dir)
 	return info, dir, nil
 }
 

@@ -222,7 +222,7 @@ clivm up --snapshot app-v1.2
 clivm up --snapshot app-v1.2 --artifact build/new.hap
 ```
 
-A snapshot of Windows (`qemu-hvf-win`), OpenHarmony (`openharmony-qemu`) or a virtual iPhone (`vphone`) also keeps the memory of the running guest. On the Mac that saved it, a restore continues that guest instead of booting, and the app itself starts anew. It runs after about 3 seconds, or 6 to 8 on a virtual iPhone. The memory adds up to a few GB to the snapshot, and 6.5 GB for an iPhone. `clivm snapshot save --disk-only` leaves it out, and exports never contain it.
+A snapshot of Windows (`qemu-hvf-win`), OpenHarmony (`openharmony-qemu`) or a virtual iPhone (`vphone`) also keeps the memory of the running guest. On the Mac that saved it, a restore continues that guest instead of booting, and the app itself starts anew. It runs after about 3 seconds, or 6 to 8 on a virtual iPhone. The memory adds up to a few GB to the snapshot, and 6.5 GB for an iPhone. `clivm snapshot list` shows it as `memory=`. `clivm snapshot save --disk-only` leaves it out, and exports never contain it.
 
 Plain `clivm up` can start as fast. This boots the template once, saves the running guest as a snapshot and starts later sessions from it:
 
